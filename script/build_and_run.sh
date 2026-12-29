@@ -24,10 +24,6 @@ set -euo pipefail
 #                           with the production app identity; install preserves the destination identity
 #        ICLOUD_PROVISIONING_PROFILE  optional override for the development provisioning profile;
 #                         otherwise the newest matching installed profile is selected automatically
-#        QUOTABAR_GOOGLE_PRIVATE_ACCESS  "1" builds a private owner binary that reads Antigravity's
-#                         live limits (local language server, Keychain login, Google Cloud Code).
-#                         Google's terms prohibit that for third-party apps, so it is off by default
-#                         and refused with RELEASE=1. See docs/providers/antigravity.md.
 #        QUOTABAR_LOCAL_PROVIDERS  "1" compiles local provider overrides from
 #                         Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.
 #        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
@@ -41,10 +37,14 @@ MODE="${1:-run}"
 # point ROOT_DIR (and dist/, .build) at the wrong directory.
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-# A local owner profile keeps flags such as QUOTABAR_GOOGLE_PRIVATE_ACCESS across rebuilds from
+# A local owner profile keeps local build flags across rebuilds from
 # any checkout, so a plain `install` cannot silently change the installed app's flavor. It is
 # sourced before the defaults below, so `: "${VAR:=value}"` assignments there lose to an explicit
 # environment variable but win over a built-in default.
+if [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
+  echo "Private Google access is unavailable in this public repository." >&2
+  exit 1
+fi
 LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-$HOME/.config/quotabar/build.env}"
 # The install override comes from the command line only, never from the profile.
 ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
@@ -170,12 +170,8 @@ else
   fi
 fi
 if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
-  if [ "$RELEASE" = "1" ]; then
-    echo "QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 cannot be combined with RELEASE=1: public builds must follow Google's terms" >&2
-    exit 1
-  fi
-  echo "==> private owner build: Antigravity live limits enabled (not for distribution)"
-  SWIFT_BUILD_FLAGS+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
+  echo "Private Google access is unavailable in this public repository." >&2
+  exit 1
 fi
 if [ "$RELEASE" = "1" ]; then
   RELEASE_TAG="$(git -C "$ROOT_DIR" describe --exact-match --tags HEAD 2>/dev/null || true)"
@@ -193,9 +189,6 @@ else
 fi
 
 DIST_DIR="$ROOT_DIR/dist"
-if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
-  DIST_DIR="$DIST_DIR/local-google"
-fi
 APP_BUNDLE="$DIST_DIR/$APP_DISPLAY.app"
 STAGING_APP_BUNDLE="$DIST_DIR/.$APP_DISPLAY.staging.$$"
 DIST_BACKUP_BUNDLE="$DIST_DIR/.$APP_DISPLAY.backup.$$"
@@ -243,7 +236,7 @@ assert_install_replacement_allowed() {
         exit 1
         ;;
       *)
-        echo "refusing to replace an owner build with Google live limits ($INSTALL_DEST, marker: $installed_google) with a public build; rebuild with QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 or set ALLOW_PUBLIC_OVER_PRIVATE=1" >&2
+        echo "refusing to replace an owner build with Google live limits ($INSTALL_DEST, marker: $installed_google) with a public build; use the separate owner checkout or set ALLOW_PUBLIC_OVER_PRIVATE=1 for an intentional replacement" >&2
         exit 1
         ;;
     esac
@@ -634,24 +627,14 @@ fi
 # Code=5 / POSIX 163, "Launchd job spawn failed"). So the group is added only once a profile has been
 # resolved above; dev builds fall back to the implicit group derived from the bundle id.
 #
-# Deriving the group from BUNDLE_ID rather than hardcoding it also keeps a dev bundle and a production
-# bundle in different groups, so they cannot read or overwrite each other's keychain items.
+# The profile's own application identifier names that group (see render_icloud_entitlements.sh), so a dev
+# bundle and a production bundle stay in different groups and cannot read each other's keychain items.
 #
 # Note the code, not this entitlement, is what stops the refresh-time Keychain dialogs: provider reads
 # go through `readGenericPasswordForRefresh`, which is silent unless the user asked for a refresh.
-DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-LD48G22523}"
-if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]+$ ]]; then
-  echo "invalid DEVELOPMENT_TEAM: $DEVELOPMENT_TEAM" >&2
-  exit 1
-fi
 RESOLVED_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
 /bin/cp "$SIGN_ENTITLEMENTS" "$RESOLVED_ENTITLEMENTS"
-if [ -n "$ICLOUD_PROVISIONING_PROFILE" ]; then
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups array" "$RESOLVED_ENTITLEMENTS" >/dev/null
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $DEVELOPMENT_TEAM.$BUNDLE_ID" \
-    "$RESOLVED_ENTITLEMENTS" >/dev/null
-  echo "==> keychain access group: $DEVELOPMENT_TEAM.$BUNDLE_ID"
-else
+if [ -z "$ICLOUD_PROVISIONING_PROFILE" ]; then
   echo "==> no provisioning profile: omitting keychain-access-groups (unclaimed groups block launch)"
 fi
 

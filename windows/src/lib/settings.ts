@@ -267,8 +267,8 @@ export const TIME_FORMAT_OPTIONS: { value: TimeFormatMode; label: string }[] = [
 
 const store = new LazyStore(SETTINGS_STORE_PATH, { defaults: {}, autoSave: false });
 
-// QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor, Freebuff.
-const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor", "freebuff"]);
+// QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor.
+const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor"]);
 
 export { DEFAULT_ENABLED_PLUGINS };
 
@@ -520,29 +520,6 @@ export function listNewlyBundledPluginIds(
 ): string[] {
   const seen = new Set(storedOrder.map((id) => id.trim()).filter(Boolean));
   return plugins.map((p) => p.id).filter((id) => id && !seen.has(id));
-}
-
-/** On first-run onboarding, enable starter trio + any provider that already probed successfully. */
-export function enableDetectedProvidersOnOnboarding(
-  settings: PluginSettings,
-  pluginStates: Record<string, { data?: unknown; error?: string | null } | undefined>,
-): PluginSettings {
-  const toEnable = new Set<string>()
-  for (const id of settings.order) {
-    const baseId = getBaseProviderId(id, settings)
-    if (DEFAULT_ENABLED_PLUGINS.has(baseId)) {
-      toEnable.add(id)
-      continue
-    }
-    const state = pluginStates[id]
-    if (state?.data && !state?.error) {
-      toEnable.add(id)
-    }
-  }
-  return {
-    ...settings,
-    disabled: settings.disabled.filter((id) => !toEnable.has(id)),
-  }
 }
 
 export function arePluginSettingsEqual(
@@ -1135,7 +1112,7 @@ export async function saveTotalSpendMetric(value: string): Promise<void> {
   await saveSettingWithRollback(TOTAL_SPEND_METRIC_KEY, value);
 }
 
-export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+async function readTokenSpeedView(): Promise<TokenSpeedView> {
   const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
   return {
     focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
@@ -1143,8 +1120,18 @@ export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
   };
 }
 
-export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
-  await saveSettingWithRollback(TOKEN_SPEED_VIEW_KEY, view);
+export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+  await pendingSettingsWrite;
+  return readTokenSpeedView();
+}
+
+export async function saveTokenSpeedView(changes: Partial<TokenSpeedView>): Promise<TokenSpeedView> {
+  let view!: TokenSpeedView;
+  await saveSettings(async () => {
+    view = { ...await readTokenSpeedView(), ...changes };
+    return [[TOKEN_SPEED_VIEW_KEY, view]];
+  });
+  return view;
 }
 
 export async function loadShowAccountIdentity(): Promise<boolean> {

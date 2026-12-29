@@ -1,7 +1,7 @@
 import { familyName, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendRow } from "@/lib/spend-rows"
 import type { TotalSpendMetric } from "@/lib/total-spend"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
 
 export const TOKEN_TIMELINE_RANGES = ["30 Days", "90 Days", "All Time"] as const
 export type TokenTimelineRange = (typeof TOKEN_TIMELINE_RANGES)[number]
@@ -114,7 +114,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
   const byDay = new Map<string, Map<string, DayProviderTotal>>()
   const names = new Map<string, string>()
   for (const row of rows) {
-    if (row.dayKey > todayKey || !/^\d{4}-\d{2}-\d{2}$/.test(row.dayKey) || timelineDayKey(fromKey(row.dayKey)) !== row.dayKey) continue
+    if (row.dayKey > todayKey || !isUsageDayKey(row.dayKey)) continue
     const tokens =
       row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
     const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null

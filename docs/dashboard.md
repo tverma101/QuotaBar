@@ -8,7 +8,7 @@ The top bar switches between **Usage**, **History**, and **Speed**. Press **⌘1
 
 ## First launch
 
-A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registered Codex account cards on. Other providers stay off until you enable them in **Customize**. Opening Customize checks for supported local setups and marks matching rows, but discovery never chooses or enables provider cards. A one-time card at the top of the dashboard points to **Customize** and stays until you close it with its ✕ button.
+A fresh install starts with Claude, Codex, Grok Build, and any registered Codex account cards on. Other providers stay off until you enable them in **Customize**. Opening Customize checks for supported local setups and marks matching rows, but discovery never chooses or enables provider cards. A one-time card at the top of the dashboard points to **Customize** and stays until you close it with its ✕ button.
 
 Providers added by future updates also start off. Updates preserve your saved provider choices, and a provider never turns on just because its CLI or app is installed. See [Which Providers Are On](provider-enablement.md) for the full lifecycle.
 
@@ -93,9 +93,11 @@ rescan instead of reusing the current snapshot.
 Opening Token Speed or clicking its refresh button reads local files. A result from the last 20
 seconds is shown again without rereading, unless the day has changed: the Today and Yesterday
 buckets move at midnight, so a result from before it is rescanned. After you first use Token Speed, opening the popover also
-reads it slowly in the background, on a small share of the CPU, so the screen opens faster. If you switch to it
+reads it slowly in the background, on a small share of the CPU, so the screen opens faster. Closing the popover cancels an unfinished read-ahead; an already-running synchronous local scan may finish, but the cancelled report is not shown. If you switch to it
 first, it finishes at full speed. Files that haven’t changed since they were last read are not read
-again, even after you restart QuotaBar. Token Speed makes no
+again, even after you restart QuotaBar. After Token Speed has been idle for ten minutes with the
+popover closed, a maintenance refresh releases its cached detail once in-flight scans finish. It loads
+again from disk on the next open. Token Speed makes no
 provider requests.
 
 ## Rows
@@ -154,7 +156,7 @@ Select **Customize** in the top bar or press **Return** from Usage. Open **Menu 
 
 **Enabled Providers** lists the providers on your dashboard and **Available Providers** lists the rest. Turn a provider off to stop its refreshes and hide its menu bar metrics while keeping its setup; its dashboard card stays visible with last-known data unless **Show Turned-Off Providers** is off (Settings → Usage & Spend). Drag enabled providers by their grip to reorder them, or use **Move Up** and **Move Down** in the row’s context menu. Open a provider to edit its details.
 
-Claude sources and Codex accounts share a row that reports how many are enabled. Open the row and select an account or source to change its settings. Use the row’s context menu to enable or disable the whole group. Dragging a grouped row moves the whole family. A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registered Codex account cards on.
+Claude sources and Codex accounts share a row that reports how many are enabled. Open the row and select an account or source to change its settings. Use the row’s context menu to enable or disable the whole group. Dragging a grouped row moves the whole family. A fresh install starts with Claude, Codex, Grok Build, and any registered Codex account cards on.
 
 In the provider detail, **Always Visible** metrics appear on the dashboard card and **On Demand** metrics appear behind its caret. If the only metrics available to the card are On Demand, the dashboard shows them directly. Use a metric’s switch to show it on the dashboard and its star to pin it to the menu bar. Drag a metric into the other section or use its context menu to move it. OpenRouter and Z.ai also have an **API Key** section for managing the provider’s key.
 
@@ -201,6 +203,6 @@ In **Customize**, switch a provider on or off, or open its details to choose whi
 
 The spend card shows **API Cost** and **Tokens** together. Click the two amounts to swap which one is in focus; QuotaBar remembers it, and Usage History follows. Each provider’s line shows both amounts, with a dash for one it doesn’t have. Several Claude or Codex accounts share one line; click it to see each account.
 
-**Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card shows both totals the same way. Use the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider. Several Claude or Codex accounts share one card; click its name to see each account’s total. A recorded day keeps its total when its log files are later deleted or rotated. Turn on **Save History** in **Settings → Privacy & History** to collect data.
+**Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card shows both totals the same way. Use the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider. Several Claude or Codex accounts share one card; click its name to see each account’s total. A recorded day keeps its total when its log files are later deleted or rotated. Rows with impossible calendar dates are excluded from history totals. Turn on **Save History** in **Settings → Privacy & History** to collect data.
 
-**Token Speed** shows how fast each model replies, using timing your tools already saved on this PC. It makes no network requests. Each card shows one model at a time, starting with the most used; click another model to switch the figures and the line to it. Click the two figures to swap **Speed** and **Response Time**. Choose Today, 7 Days, or 30 Days; QuotaBar remembers the period and the focus. Point at the line to read any moment. It covers enabled Claude, Codex, Antigravity, Freebuff, Muse Code, OpenCode, and Z.ai (ZCode) providers, timed as described under [Token Speed](#token-speed). Custom periods and custom providers are macOS only. It’s part of the Modern layout; if you use Classic, choose **Modern** in **Settings** first.
+**Token Speed** shows how fast each model replies, using timing your tools already saved on this PC. It makes no network requests. Returning to a recently read provider selection keeps its results; a delayed scan of another selection does not replace them. Each card shows one model at a time, starting with the most used; click another model to switch the figures and the line to it. Click the two figures to swap **Speed** and **Response Time**. Choose Today, 7 Days, or 30 Days; QuotaBar remembers the period and the focus. Point at the line to read any moment. It covers enabled Claude, Codex, Antigravity, Freebuff, Muse Code, OpenCode, and Z.ai (ZCode) providers, timed as described under [Token Speed](#token-speed). Custom periods and custom providers are macOS only. It’s part of the Modern layout; if you use Classic, choose **Modern** in **Settings** first.

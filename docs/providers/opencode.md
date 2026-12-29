@@ -51,7 +51,8 @@ example a second account's key from another machine) with a label, remove them, 
 the card shows. Saved keys are stored in QuotaBar's Application Support folder; the `auth.json` keys
 themselves are listed read-only. The list reloads when the section opens and after an edit. Tapping a
 key row pins the card to that key's account — the meters swap to its numbers — and tapping **Show All
-Accounts** unpins back to one row per distinct account. Adding or removing a key rebuilds those account
+Accounts** unpins back to one row per distinct account. The checkmark follows the effective selection,
+including Show All Accounts when a previously pinned key is no longer available. Adding or removing a key rebuilds those account
 rows and refreshes OpenCode without repeating the startup account scan. Removing the pinned key clears
 the selection automatically. The spend tiles are local to this Mac, so they do not change when you swap
 accounts.
@@ -67,7 +68,7 @@ keys. Routine startup inventories those Go keys only while the OpenCode provider
 The keys are used only in the request to OpenCode's usage endpoint and are never persisted in logs.
 
 On macOS, set `QUOTABAR_OPENCODE_HISTORY_DIRS` to a comma-separated list of absolute
-data directories to include additional local OpenCode profiles in history. QuotaBar
+data directories to include additional local OpenCode profiles in history and Token Speed. QuotaBar
 counts linked copies of the same database once. The primary data directory and saved
 QuotaBar keys still determine the Go account meters.
 
@@ -221,7 +222,7 @@ its own row instead of being listed twice, once as Other and again under it.
 
 QuotaBar reads both the legacy `message` table and the newer `session_message` table. During
 migration it combines them by message ID, preferring the newer copy so a turn counts once. The
-usage probe and Go cycle anchor use the same schema detection. Provider-reported zero cost stays
+usage probe and Go cycle anchor use the same schema detection; that detection memo keeps at most 64 database-path entries per process, and an evicted path is re-probed on its next scan. Provider-reported zero cost stays
 zero, including free models; missing costs keep measured tokens with incomplete cost. For large
 `session_message` databases, QuotaBar keeps a persisted frozen-prefix fold and bounded recent tail
 in its local scan cache: when the database grows, a metadata aggregate verifies the unchanged prefix
@@ -304,16 +305,3 @@ cached-input, output, reasoning, and total fields in one structural walk; OpenCo
 provider-stamped, successful rows it owns. Lines for other providers cost almost nothing because they are
 rejected before token accounting. A line the writer had not finished is carried to the next read rather
 than parsed, and a truncated line is skipped rather than turned into a short row.
-
-## Keeping VM Box History Separate
-
-QuotaBar includes VM Box's OpenCode receipts by default. If you account for those receipts
-separately, save this preference in the production macOS app's settings domain:
-
-```sh
-defaults write com.tverma101.quotabar quotabar.vmBoxIncludeOpenCode -bool false
-```
-
-On the next refresh, OpenCode keeps its local and synced history while excluding VM Box receipts.
-Other providers still receive their VM Box history. Set the preference to `true` to include those
-OpenCode receipts again.

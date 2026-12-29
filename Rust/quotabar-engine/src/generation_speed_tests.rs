@@ -38,6 +38,7 @@ fn request(home: &TempDir) -> ScanRequest {
         window: window(),
         request_id: None,
         include_points: true,
+        packed_points: false,
         enabled_sources: None,
         capy_calls: Vec::new(),
         background: false,
@@ -59,6 +60,23 @@ fn supplied_capy_calls_are_timed_by_model_and_period() {
     assert_eq!(capy.yesterday.tokens, 80.0);
     assert_eq!(capy.point_models, ["a", "b"]);
     assert!(capy.writing.is_empty(), "too few calls to estimate");
+    request.enabled_sources = Some(Vec::new());
+    assert_eq!(
+        scan_report(&request, &CancelToken::new())
+            .unwrap()
+            .capy
+            .today
+            .samples,
+        0
+    );
+    request.enabled_sources = Some(vec!["capy".to_owned()]);
+    assert_eq!(
+        scan_report(&request, &CancelToken::new())
+            .unwrap()
+            .capy
+            .today,
+        capy.today
+    );
 }
 
 #[test]
@@ -836,6 +854,58 @@ fn opencode_legacy_store_without_v2_tables_is_unsupported() {
 }
 
 #[test]
+fn opencode_speed_uses_all_configured_history_profiles() {
+    let home = TempDir::new().unwrap();
+    let primary = home.path().join(".local/share/opencode");
+    let extra = home.path().join("extra");
+    fs::create_dir_all(&primary).unwrap();
+    fs::create_dir_all(&extra).unwrap();
+    let stable = primary.join("opencode.db");
+    let preview = extra.join("opencode-next.db");
+    fs::write(&stable, "").unwrap();
+    fs::write(&preview, "").unwrap();
+    let profile = extra.to_string_lossy();
+    let databases = opencode::databases(home.path(), &|name| {
+        (name == "QUOTABAR_OPENCODE_HISTORY_DIRS").then(|| format!(" {profile},\n{profile} "))
+    })
+    .unwrap();
+    assert_eq!(
+        databases,
+        [
+            stable.canonicalize().unwrap(),
+            preview.canonicalize().unwrap()
+        ]
+    );
+}
+
+#[test]
+fn opencode_speed_distinguishes_missing_and_unreadable_history() {
+    let home = TempDir::new().unwrap();
+    let mut request = request(&home);
+    request.enabled_sources = Some(vec!["opencode".to_owned()]);
+    let cancel = CancelToken::new();
+    assert!(scan_report(&request, &cancel)
+        .unwrap()
+        .opencode
+        .issue
+        .is_none());
+
+    let directory = home.path().join(".local/share/opencode");
+    fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    fs::write(directory, "").unwrap();
+    assert_eq!(
+        scan_report(&request, &cancel).unwrap().opencode.issue,
+        Some(ReadIssue::Unavailable)
+    );
+    request.enabled_sources = Some(Vec::new());
+    assert!(scan_report(&request, &cancel)
+        .unwrap()
+        .opencode
+        .issue
+        .is_none());
+}
+
+#[test]
 fn points_are_left_out_unless_requested() {
     let home = TempDir::new().unwrap();
     let path = home.path().join(".pi/agent/sessions/s.jsonl");
@@ -854,6 +924,55 @@ fn points_are_left_out_unless_requested() {
     let value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["pi"]["points"], json!([]));
     assert_eq!(value["pi"]["pointModels"], json!([]));
+}
+
+#[test]
+fn packed_points_carry_the_same_values_as_the_arrays() {
+    use base64::Engine as _;
+    let window = window();
+    let mut reading = Reading::default();
+    for (offset, output_tokens) in [(10, 200), (20, i64::from(u32::MAX) + 5)] {
+        reading.add(
+            &Sample {
+                finished_ms: window.today_ms + offset,
+                duration_ms: 2_000,
+                output_tokens,
+                model: Some("a".into()),
+                prompt: None,
+            },
+            window,
+        );
+    }
+    let plain = serde_json::to_value(&reading).unwrap();
+    assert!(
+        plain.get("packedPoints").is_none(),
+        "arrays stay the default"
+    );
+
+    reading.pack_points();
+    let packed = serde_json::to_value(&reading).unwrap();
+    assert_eq!(packed["points"], json!([]));
+    assert_eq!(packed["pointModels"], json!(["a"]));
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(packed["packedPoints"].as_str().unwrap())
+        .unwrap();
+    let mut expected = Vec::new();
+    for (offset, tokens) in [(10, 200), (20, i64::from(u32::MAX) + 5)] {
+        expected.extend((window.today_ms + offset).to_le_bytes());
+        expected.extend(2_000u32.to_le_bytes());
+        expected.extend(tokens.to_le_bytes());
+        expected.extend(0u32.to_le_bytes());
+        expected.extend(2_000u32.to_le_bytes());
+    }
+    assert_eq!(bytes, expected);
+    assert_eq!(bytes.len(), 2 * 28);
+    assert_eq!(plain["points"][1][2], json!(i64::from(u32::MAX) + 5));
+    assert_eq!(plain["today"], packed["today"]);
+    assert_eq!(plain["week"], packed["week"]);
+    assert_eq!(
+        plain["today"]["tokens"].as_f64(),
+        Some((i64::from(u32::MAX) + 205) as f64)
+    );
 }
 
 #[test]

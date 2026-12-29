@@ -1,7 +1,7 @@
 # Freebuff
 
 On macOS, public QuotaBar builds show measured Freebuff Desktop token usage and previously
-saved receipts. Freebuff is enabled by default and can be hidden in Customize. Without a
+saved receipts. Freebuff starts off on a new install; turn it on in Customize. Without a
 local quota recipe, the card displays saved measurements. To enable live quotas and session
 timers, add a [custom provider quota recipe](../cli.md#custom-provider-quotas-on-macos).
 QuotaBar uses the existing Freebuff sign-in. Hosted history also needs the existing
@@ -67,6 +67,9 @@ You do not need to sign in. QuotaBar reads Freebuff Desktop's history on this PC
 
 If you are also signed in to the Freebuff CLI, a full refresh adds runs that happened in a cloud box.
 An expired CLI login is skipped, and the tokens from this PC stay visible.
+If a recent Desktop manager receipt is unreadable, valid measured tokens stay visible with an
+incomplete-history warning. If no measured usage remains, QuotaBar reports an unreadable history
+rather than zero tokens.
 
 | Card says | What to do |
 |---|---|

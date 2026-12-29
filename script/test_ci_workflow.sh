@@ -63,7 +63,12 @@ require_contract(rust_job.is_a?(Hash) && rust_job["needs"] == "route" && rust_jo
                  rust_job["runs-on"] == "macos-26" && rust_job["timeout-minutes"] == 30,
                  "Rust port job must run beside the check job on the same routing")
 rust_steps = rust_job["steps"]
-{ "route" => workflow.dig("jobs", "route", "steps"), "check" => steps, "rust" => rust_steps }.each do |name, job_steps|
+scripts_job = workflow.dig("jobs", "scripts")
+require_contract(scripts_job.is_a?(Hash) && !scripts_job.key?("if") && !scripts_job.key?("needs") &&
+                 scripts_job["runs-on"] == "ubuntu-24.04" &&
+                 scripts_job["steps"].any? { |step| step["run"] == "bash script/test_suites.sh --scripts" },
+                 "script and workflow checks must run on Linux for every change")
+{ "scripts" => scripts_job["steps"], "route" => workflow.dig("jobs", "route", "steps"), "check" => steps, "rust" => rust_steps }.each do |name, job_steps|
   require_contract(job_steps.is_a?(Array) && !job_steps.empty?, "#{name} job steps")
   checkout = job_steps.find { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/checkout@") }
   require_contract(checkout && checkout.dig("with", "persist-credentials") == false,

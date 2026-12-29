@@ -1,9 +1,8 @@
 import Foundation
 
-/// The Antigravity widget IDs and metric labels, shared by `AntigravityProvider.widgetDescriptors`
-/// and `AntigravityUsageMapper` so both sides of the exact-string label binding
-/// (`WidgetDescriptor.metricLabel` == `MetricLine.label`, resolved in `WidgetDataStore.data(for:)`)
-/// come from one place — label drift there is a silent "No data" failure.
+/// The Antigravity widget IDs and metric labels. Each label must match the engine's metric line exactly
+/// (`WidgetDescriptor.metricLabel` == `MetricLine.label`, resolved in `WidgetDataStore.data(for:)`) —
+/// label drift there is a silent "No data" failure.
 ///
 /// Antigravity merged its quota pools on 2026-05-19: Gemini Pro and Flash now draw from one shared
 /// pool, every non-Gemini model (Claude, GPT-OSS) shares a second, and each pool has a rolling 5-hour
@@ -17,6 +16,9 @@ enum AntigravityMetric {
     static let argonWeeklyID = "antigravity.argonWeekly"
     static let claudeID = "antigravity.claude"
     static let claudeWeeklyID = "antigravity.claudeWeekly"
+
+    /// QuotaBar never reads Antigravity's login, so saved limits carry this fixed stamp.
+    static let unresolvedCacheIdentityKey = "antigravity-unresolved"
 
     static let sessionLabel = "Session"
     static let weeklyLabel = "Weekly"

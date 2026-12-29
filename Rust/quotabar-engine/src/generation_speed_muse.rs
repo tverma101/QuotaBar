@@ -133,6 +133,21 @@ fn completion(line: &[u8]) -> Option<Completion> {
         .then(|| Completion(id.to_owned(), sample))
 }
 
+static NATIVE: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
+static FALLBACK: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
+static CONFIGURED: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
+
+/// Release every shared scanner's rows. The scan store keeps them on disk for the next read.
+pub(super) fn clear_cache() -> bool {
+    let mut released = true;
+    for scanner in [&NATIVE, &FALLBACK, &CONFIGURED] {
+        if let Some(scanner) = scanner.get() {
+            released &= scanner.release_memory();
+        }
+    }
+    released
+}
+
 pub(super) fn scan(
     home: &Path,
     environment: &dyn Fn(&str) -> Option<String>,
@@ -140,8 +155,6 @@ pub(super) fn scan(
     cancel: &CancelToken,
     use_shared_cache: bool,
 ) -> Result<Reading, Cancelled> {
-    static NATIVE: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
-    static FALLBACK: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
     let local;
     let (native_cache, fallback_cache) = if use_shared_cache {
         (
@@ -435,7 +448,6 @@ fn configured_scanner<'a>(
     use_shared_cache: bool,
     native_cache: &'a IncrementalScanner<TimingParser>,
 ) -> &'a IncrementalScanner<TimingParser> {
-    static CONFIGURED: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
     if use_shared_cache {
         CONFIGURED.get_or_init(|| {
             IncrementalScanner::new(

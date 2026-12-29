@@ -41,20 +41,32 @@ struct DailyEntry {
 }
 
 fn normalize_day_key(raw: &str) -> Option<String> {
+    use chrono::{DateTime, NaiveDate, NaiveDateTime};
     let s = raw.trim();
-    if s.len() >= 10 && s.as_bytes().get(4) == Some(&b'-') {
-        return Some(s[..10].to_string());
+    // Accept complete, explicit calendar dates rather than collecting unrelated
+    // digits from a malformed plugin result. Keep legacy compact/slash dates.
+    for format in ["%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"] {
+        if let Ok(date) = NaiveDate::parse_from_str(s, format)
+            && date.format(format).to_string() == s
+        {
+            return Some(date.format("%Y-%m-%d").to_string());
+        }
     }
-    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        return Some(format!(
-            "{}-{}-{}",
-            &digits[0..4],
-            &digits[4..6],
-            &digits[6..8]
-        ));
+
+    // Timestamp-shaped daily input retains its written calendar day, as before.
+    // Validate the whole timestamp and use a checked UTF-8 slice for the prefix.
+    let prefix = s.get(..10)?;
+    let date = NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()?;
+    if date.format("%Y-%m-%d").to_string() != prefix {
+        return None;
     }
-    None
+    let valid_timestamp = DateTime::parse_from_rfc3339(s)
+        .is_ok_and(|timestamp| timestamp.date_naive() == date)
+        || ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"]
+            .iter()
+            .any(|format| NaiveDateTime::parse_from_str(s, format)
+                .is_ok_and(|timestamp| timestamp.date() == date));
+    valid_timestamp.then(|| prefix.to_string())
 }
 
 fn entry_cost(entry: &DailyEntry) -> Option<f64> {
@@ -282,6 +294,52 @@ mod tests {
     }
 
     #[test]
+    fn ingest_validates_calendar_dates_without_inventing_dates_from_prose() {
+        let dir = tempfile::tempdir().unwrap();
+        write_settings(dir.path(), true);
+        let payload = r#"{"displayName":"Fixture","daily":[
+            {"date":"2024-02-29","totalTokens":10},
+            {"date":"20241231","totalTokens":20},
+            {"date":"2026-03-01T23:30:00-08:00","totalTokens":30},
+            {"date":"2026/03/02","totalTokens":40},
+            {"date":"2026-03-03 00:15:30","totalTokens":50},
+            {"date":"2026-03-04T00:15:30.123","totalTokens":60},
+            {"date":"2026-03-05T99:99:99","totalTokens":900},
+            {"date":"2026-02-29","totalTokens":900},
+            {"date":"2026-04-31","totalTokens":900},
+            {"date":"2026-13-01","totalTokens":900},
+            {"date":"year2026 month05 day01","totalTokens":900},
+            {"date":"2026-05-03junk","totalTokens":900}
+        ]}"#;
+        ingest_json(dir.path(), "fixture", payload).unwrap();
+        let rows = list_all(dir.path()).unwrap();
+        let dates_and_tokens: Vec<_> = rows.iter().map(|r| (r.day_key.as_str(), r.total_tokens)).collect();
+        assert_eq!(dates_and_tokens, [
+            ("2026-03-04", Some(60)),
+            ("2026-03-03", Some(50)),
+            ("2026-03-02", Some(40)),
+            ("2026-03-01", Some(30)),
+            ("2024-12-31", Some(20)),
+            ("2024-02-29", Some(10)),
+        ]);
+    }
+
+    #[test]
+    fn malformed_unicode_day_cannot_abort_valid_sibling_ingestion() {
+        let dir = tempfile::tempdir().unwrap();
+        write_settings(dir.path(), true);
+        let payload = r#"{"displayName":"Fixture","daily":[
+            {"date":"2026-12-0é","totalTokens":900},
+            {"date":"2026-12-03","totalTokens":10}
+        ]}"#;
+        ingest_json(dir.path(), "fixture", payload).unwrap();
+        let rows = list_all(dir.path()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].day_key, "2026-12-03");
+        assert_eq!(rows[0].total_tokens, Some(10));
+    }
+
+    #[test]
     fn ingest_skipped_when_persist_disabled() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_settings(dir.path(), false);
@@ -289,6 +347,29 @@ mod tests {
         ingest_json(dir.path(), "claude", payload).unwrap();
         let rows = list_recent(dir.path(), 10, None).unwrap();
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn history_reads_only_saved_daily_rows_and_leaves_external_files_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let external = dir.path().join("external-usage.json");
+        let external_payload = r#"{ "displayName": "Other Device", "daily": [{ "date": "2026-05-01", "totalTokens": 9999 }] }"#;
+        std::fs::write(&external, external_payload).unwrap();
+        let local = r#"{ "displayName": "Claude", "source": "local_logs", "daily": [{ "date": "2026-05-01", "totalTokens": 100 }] }"#;
+        ingest_json(dir.path(), "claude", local).unwrap();
+
+        for rows in [
+            list_all(dir.path()).unwrap(),
+            list_recent_days(dir.path(), 10).unwrap(),
+            list_recent(dir.path(), 10, None).unwrap(),
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].instance_id, "claude");
+            assert_eq!(rows[0].total_tokens, Some(100));
+            assert_eq!(rows[0].source, "local_logs");
+        }
+        assert_eq!(std::fs::read_to_string(&external).unwrap(), external_payload);
     }
 
     #[test]

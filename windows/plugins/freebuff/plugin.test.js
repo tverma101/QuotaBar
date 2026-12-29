@@ -1,3 +1,5 @@
+// @vitest-environment node
+import { DatabaseSync } from "node:sqlite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { makeCtx } from "../test-helpers.js"
 
@@ -31,6 +33,33 @@ function mockDesktop(ctx, rows) {
     sql.includes("sqlite_schema") ? "[]" : JSON.stringify(rows))
 }
 
+/** Execute the actual plugin SQL against a synthetic Desktop schema. */
+function sqliteDesktop(ctx, { withValidUsage }) {
+  const db = new DatabaseSync(":memory:")
+  ctx.host.fs.writeText(DB_PATH, "")
+  ctx.host.sqlite.query.mockImplementation((path, sql) => {
+    expect(path).toBe(DB_PATH)
+    return JSON.stringify(db.prepare(sql).all())
+  })
+  db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, harness_id TEXT);
+    CREATE TABLE messages (thread_id TEXT, seq INTEGER, request_id TEXT, ts INTEGER, metrics_json TEXT, role TEXT);
+    CREATE TABLE auto_run_decision_receipts (thread_id TEXT, id TEXT, created_at INTEGER, manager_json TEXT);
+    INSERT INTO threads VALUES ('thread', 'codebuff'), ('other', 'other');`)
+  const stamp = new Date(2026, 1, 2, 10).getTime()
+  const insertManager = db.prepare("INSERT INTO auto_run_decision_receipts VALUES (?, ?, ?, ?)")
+  insertManager.run("thread", "malformed", stamp, "{not-json")
+  if (withValidUsage) {
+    db.prepare("INSERT INTO messages VALUES ('thread', 1, NULL, ?, ?, 'assistant')")
+      .run(stamp, JSON.stringify({ usage: { inputTokens: 3, outputTokens: 1 } }))
+    insertManager.run("thread", "valid", stamp, JSON.stringify({ harnessId: "codebuff", startedAt: stamp,
+      usage: { inputTokens: 7, outputTokens: 2 } }))
+    insertManager.run("thread", "wrong-harness", stamp, JSON.stringify({ harnessId: "other",
+      usage: { inputTokens: 500, outputTokens: 2 } }))
+    insertManager.run("other", "wrong-thread", stamp, "{not-json")
+  }
+  return db
+}
+
 const value = (result, label) => result.lines.find((line) => line.label === label)?.value
 
 describe("freebuff plugin", () => {
@@ -59,6 +88,72 @@ describe("freebuff plugin", () => {
     expect(result.warning).toBeUndefined()
     expect(result.lines.map((line) => line.label)).toEqual(["Today", "Last 30 Days"])
     expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("keeps valid Desktop messages and manager receipts when one manager row is malformed", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    const db = sqliteDesktop(ctx, { withValidUsage: true })
+    try {
+      const result = (await loadPlugin()).probe(ctx)
+      expect(value(result, "Today")).toBe("13 tokens")
+      expect(value(result, "Last 30 Days")).toBe("13 tokens")
+      expect(result.warning).toMatch(/history is incomplete/i)
+      const reads = ctx.host.sqlite.query.mock.calls.length
+      const cached = (await loadPlugin()).probe(ctx)
+      expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(reads)
+      expect(value(cached, "Last 30 Days")).toBe("13 tokens")
+      expect(cached.warning).toMatch(/history is incomplete/i)
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally {
+      db.close()
+    }
+  })
+
+  it("does not report zero tokens when the only local manager receipt is malformed", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    const db = sqliteDesktop(ctx, { withValidUsage: false })
+    try {
+      const plugin = await loadPlugin()
+      expect(() => plugin.probe(ctx)).toThrow("could not be read")
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally {
+      db.close()
+    }
+  })
+
+  it("does not mark manager receipts older than the rolling window as current incomplete usage", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    const db = sqliteDesktop(ctx, { withValidUsage: true })
+    try {
+      db.prepare("UPDATE auto_run_decision_receipts SET created_at = ? WHERE id = 'malformed'")
+        .run(new Date(2025, 11, 1, 10).getTime())
+      const result = (await loadPlugin()).probe(ctx)
+      expect(value(result, "Last 30 Days")).toBe("13 tokens")
+      expect(result.warning).toBeUndefined()
+    } finally {
+      db.close()
+    }
+  })
+
+  it("reads legacy Desktop databases without a manager receipt table", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    const db = sqliteDesktop(ctx, { withValidUsage: true })
+    try {
+      db.exec("DROP TABLE auto_run_decision_receipts")
+      const result = (await loadPlugin()).probe(ctx)
+      expect(value(result, "Today")).toBe("4 tokens")
+      expect(result.warning).toBeUndefined()
+    } finally {
+      db.close()
+    }
   })
 
   it("explains what to do when this PC has no history", async () => {

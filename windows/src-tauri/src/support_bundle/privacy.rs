@@ -310,10 +310,10 @@ fn process_log_tail_for_bundle(
     enabled_plugin_instance_ids: Option<&HashSet<String>>,
     aliases: &mut AccountAliases,
 ) -> String {
-    let lines: Vec<&str> = raw.lines().collect();
-    let start = lines.len().saturating_sub(RAW_TAIL_MAX_LINES);
-    let filtered: Vec<String> = lines[start..]
+    let lines: Vec<&str> = raw.lines().rev().take(RAW_TAIL_MAX_LINES).collect();
+    let filtered: Vec<String> = lines
         .iter()
+        .rev()
         .filter(|line| !is_support_bundle_log_noise(line))
         .filter(|line| {
             enabled_plugin_instance_ids
@@ -345,19 +345,38 @@ fn process_log_tail_for_bundle(
     truncate_chars_with_note(&redacted, OUT_MAX_CHARS)
 }
 
+/// Read no more than the captured length, rejecting a truncated snapshot.
+/// Incomplete final writes may not have the delimiter needed to identify an
+/// account name. Only send complete UTF-8 rows to the existing redactor.
+fn read_complete_log_snapshot(file: &mut impl std::io::Read, len: u64) -> Option<String> {
+    if len > LOG_FILE_MAX_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0; usize::try_from(len).ok()?];
+    file.read_exact(&mut bytes).ok()?;
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |i| i + 1);
+    std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+}
+
 pub(super) fn read_log_tail_redacted(
     path: &Path,
     enabled_plugin_instance_ids: Option<&HashSet<String>>,
     aliases: &mut AccountAliases,
 ) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() > LOG_FILE_MAX_BYTES {
+    // A single handle supplies both the captured length and the bytes. Never
+    // follow appends beyond that length or a replacement path after rotation.
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > LOG_FILE_MAX_BYTES {
         return Some(format!(
             "(log file >{}MiB, tail omitted; use Copy log path locally)",
             LOG_FILE_MAX_BYTES / (1024 * 1024)
         ));
     }
-    let raw = fs::read_to_string(path).ok()?;
+    let raw = read_complete_log_snapshot(&mut file, len)?;
     Some(process_log_tail_for_bundle(
         &raw,
         enabled_plugin_instance_ids,
