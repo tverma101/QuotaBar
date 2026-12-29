@@ -93,7 +93,7 @@ OAuth exchange has been removed.
 
 1. Create an API key in the Command Code dashboard.
 2. **Add account** → paste in **Access token**.
-3. Env fallback: `COMMAND_CODE_API_KEY`. See [command-code.md](./command-code.md).
+3. The base account can use `COMMAND_CODE_API_KEY`, then the CLI auth file. Additional accounts require their own saved key. See [command-code.md](./command-code.md).
 
 ### Copilot
 
@@ -245,7 +245,7 @@ No credentials — dev/testing only.
 | Antigravity IDE | — (not bundled) | — | Use local Antigravity history |
 | Claude | OAuth access | OAuth refresh | `~/.claude/.credentials.json` |
 | Codex | OAuth access | OAuth refresh | `~/.codex/auth.json`, etc. |
-| Command Code | API key | — | `COMMAND_CODE_API_KEY` |
+| Command Code | API key | — | Base only: `COMMAND_CODE_API_KEY`, then CLI auth file |
 | Copilot | GitHub token | — | `gh auth` keychain |
 | CrofAI | API key | — | `CROFAI_API_KEY` |
 | Cursor / Nightly | JWT access | JWT refresh | `state.vscdb`, CLI keychain |
