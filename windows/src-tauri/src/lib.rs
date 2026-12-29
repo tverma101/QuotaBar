@@ -348,6 +348,7 @@ pub struct SaveProviderAccountRequest {
     pub instance_id: String,
     pub base_provider_id: String,
     pub label: String,
+    pub mode: provider_accounts::AccountSaveMode,
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
     pub session_key: Option<String>,
@@ -614,38 +615,23 @@ fn save_provider_account(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    let mut credential = provider_accounts::ProviderCredential {
-        access_token: account.access_token,
-        refresh_token: account.refresh_token,
-        session_key: account.session_key,
-        expires_at: account.expires_at,
-    };
-    let existing = provider_accounts::get_account(&app_data_dir, account.instance_id.trim())
-        .map_err(|e| e.to_string())?;
-    let codex_home = existing.as_ref().and_then(|entry| entry.codex_home.clone());
-    if let Some(existing) = existing {
-        if !credential.is_empty() && codex_home.is_some() {
-            return Err("Manage this account's login in its Codex home.".into());
-        }
-        if credential.is_empty() {
-            credential = existing.credential;
-        }
-    }
-    let provider_account = provider_accounts::ProviderAccount {
-        instance_id: account.instance_id.trim().to_string(),
-        base_provider_id: account.base_provider_id.trim().to_string(),
-        label: account.label.trim().to_string(),
-        credential,
-        codex_home,
-    };
-    if provider_account.instance_id.is_empty()
-        || provider_account.base_provider_id.is_empty()
-        || provider_account.label.is_empty()
-    {
-        return Err("provider account requires instanceId, baseProviderId, and label".into());
-    }
-    provider_accounts::upsert_account(&app_data_dir, provider_account.clone())
-        .map_err(|e| e.to_string())?;
+    let provider_account = provider_accounts::save_account(
+        &app_data_dir,
+        provider_accounts::ProviderAccount {
+            instance_id: account.instance_id,
+            base_provider_id: account.base_provider_id,
+            label: account.label,
+            credential: provider_accounts::ProviderCredential {
+                access_token: account.access_token,
+                refresh_token: account.refresh_token,
+                session_key: account.session_key,
+                expires_at: account.expires_at,
+            },
+            codex_home: None,
+        },
+        account.mode,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(ProviderAccountInfo {
         instance_id: provider_account.instance_id,
         base_provider_id: provider_account.base_provider_id,

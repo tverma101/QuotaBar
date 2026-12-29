@@ -22,6 +22,16 @@ interface UseAppUpdateReturn {
 const UPDATER_CHECKS_ENABLED =
   import.meta.env.PROD || import.meta.env.VITE_UPDATER_IN_DEV === "true"
 
+// Each Tauri Update owns a native metadata resource and potentially the entire downloaded
+// installer. Dropping its JavaScript reference alone does not release either resource.
+async function closeUpdate(update: Update) {
+  try {
+    await update.close()
+  } catch (error) {
+    console.error("Failed to close update:", error)
+  }
+}
+
 export function useAppUpdate(): UseAppUpdateReturn {
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ status: "idle" })
   const statusRef = useRef<UpdateStatus>({ status: "idle" })
@@ -43,6 +53,7 @@ export function useAppUpdate(): UseAppUpdateReturn {
     // Keep a ready banner sticky until install — but allow a later check to clear it
     // when the channel reports no update (#882 resolved banner).
     const stickyReady = statusRef.current.status === "ready"
+    const previous = updateRef.current
 
     // Clear any pending up-to-date timeout
     if (upToDateTimeoutRef.current !== null) {
@@ -53,8 +64,12 @@ export function useAppUpdate(): UseAppUpdateReturn {
     if (!stickyReady) setStatus({ status: "checking" })
     try {
       const update = await check()
-      inFlightRef.current.checking = false
-      if (!mountedRef.current) return
+      // The ready banner permits a manual install during a re-check. Never replace its
+      // native handle or progress with a result that arrives after that install starts.
+      if (!mountedRef.current || inFlightRef.current.installing || updateRef.current !== previous) {
+        if (update) await closeUpdate(update)
+        return
+      }
       if (!update) {
         updateRef.current = null
         setStatus({ status: "up-to-date" })
@@ -62,13 +77,14 @@ export function useAppUpdate(): UseAppUpdateReturn {
           upToDateTimeoutRef.current = null
           if (mountedRef.current) setStatus({ status: "idle" })
         }, 3000)
+        if (previous) await closeUpdate(previous)
         return
       }
       if (update) {
         if (stickyReady && statusRef.current.status === "ready") {
           if (update.version === statusRef.current.version) {
             // Each check returns a fresh handle. Keep the one that downloaded the installer.
-            await update.close().catch((error) => console.error("Close duplicate update:", error))
+            await closeUpdate(update)
             return
           }
         }
@@ -80,6 +96,8 @@ export function useAppUpdate(): UseAppUpdateReturn {
         let downloadedBytes = 0
 
         try {
+          if (previous) await closeUpdate(previous)
+          if (!mountedRef.current) return
           await update.download((event) => {
             if (!mountedRef.current) return
             if (event.event === "Started") {
@@ -105,13 +123,18 @@ export function useAppUpdate(): UseAppUpdateReturn {
           setStatus({ status: "error", message: "Download failed" })
         } finally {
           inFlightRef.current.downloading = false
+          if (!mountedRef.current || statusRef.current.status !== "ready") {
+            updateRef.current = null
+            await closeUpdate(update)
+          }
         }
       }
     } catch (err) {
-      inFlightRef.current.checking = false
       if (!mountedRef.current) return
       console.error("Update check failed:", err)
       if (!stickyReady) setStatus({ status: "error", message: "Update check failed" })
+    } finally {
+      inFlightRef.current.checking = false
     }
   }, [setStatus])
 
@@ -129,6 +152,13 @@ export function useAppUpdate(): UseAppUpdateReturn {
       clearInterval(intervalId)
       if (upToDateTimeoutRef.current !== null) {
         clearTimeout(upToDateTimeoutRef.current)
+      }
+      // An in-flight download or install is responsible for releasing its own resource
+      // when it settles; closing during native IPC could invalidate an active installer.
+      const update = updateRef.current
+      if (update && !inFlightRef.current.downloading && !inFlightRef.current.installing) {
+        updateRef.current = null
+        void closeUpdate(update)
       }
     }
   }, [checkForUpdates])
@@ -149,6 +179,8 @@ export function useAppUpdate(): UseAppUpdateReturn {
       console.error("Update install failed:", err)
       setStatus({ status: "error", message: "Install failed" })
     } finally {
+      updateRef.current = null
+      await closeUpdate(update)
       inFlightRef.current.installing = false
     }
   }, [setStatus])

@@ -61,6 +61,10 @@ bodies are never logged in full; on an HTTP error the app may record a redacted,
 preview at Debug to aid diagnosis — run through the same redaction first. The redaction rules match the
 original app's, and a test suite guards them.
 
+Windows support reports keep the existing 2 MiB log limit. They read only the captured file length
+from one open handle and omit an incomplete final row rather than publishing a partial log entry.
+Oversized logs remain omitted.
+
 ## Write path
 
 The shared file sink queues open, appends, and rotation on a serial background queue, so a slow disk

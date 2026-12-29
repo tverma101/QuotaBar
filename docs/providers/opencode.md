@@ -68,7 +68,7 @@ keys. Routine startup inventories those Go keys only while the OpenCode provider
 The keys are used only in the request to OpenCode's usage endpoint and are never persisted in logs.
 
 On macOS, set `QUOTABAR_OPENCODE_HISTORY_DIRS` to a comma-separated list of absolute
-data directories to include additional local OpenCode profiles in history. QuotaBar
+data directories to include additional local OpenCode profiles in history and Token Speed. QuotaBar
 counts linked copies of the same database once. The primary data directory and saved
 QuotaBar keys still determine the Go account meters.
 

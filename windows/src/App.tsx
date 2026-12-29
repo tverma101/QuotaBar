@@ -469,6 +469,7 @@ function App() {
       instanceId: string
       baseProviderId: string
       label: string
+      mode: "create" | "update" | "base"
       accessToken?: string | null
       refreshToken?: string | null
       sessionKey?: string | null
@@ -478,6 +479,7 @@ function App() {
           instanceId: args.instanceId,
           baseProviderId: args.baseProviderId,
           label: args.label,
+          mode: args.mode,
           accessToken: args.accessToken ?? null,
           refreshToken: args.refreshToken ?? null,
           sessionKey: args.sessionKey ?? null,
@@ -509,6 +511,7 @@ function App() {
           instanceId,
           baseProviderId,
           label,
+          mode: "create",
           accessToken: input.accessToken,
           refreshToken: input.refreshToken,
           sessionKey: input.sessionKey,
@@ -584,6 +587,7 @@ function App() {
         instanceId: id,
         baseProviderId,
         label,
+        mode: isBase ? "base" : "update",
         accessToken: input.accessToken,
         refreshToken: input.refreshToken,
         sessionKey: input.sessionKey,
@@ -628,6 +632,17 @@ function App() {
       const instance = pluginSettings.providerInstances?.[id]
       if (!instance) return
       if (!trimmedLabel) return
+      try {
+        await saveProviderAccountCredentials({
+          instanceId: id,
+          baseProviderId: instance.baseProviderId,
+          label: trimmedLabel,
+          mode: "update",
+        })
+      } catch (error) {
+        console.error("Failed to rename provider account:", error)
+        return
+      }
       const nextSettings = {
         ...pluginSettings,
         providerInstances: {
@@ -639,22 +654,9 @@ function App() {
       await savePluginSettings(nextSettings).catch((error) => {
         console.error("Failed to save plugin settings for provider account rename:", error)
       })
-      await invoke("save_provider_account", {
-        account: {
-          instanceId: id,
-          baseProviderId: instance.baseProviderId,
-          label: trimmedLabel,
-          accessToken: null,
-          refreshToken: null,
-          sessionKey: null,
-          expiresAt: null,
-        },
-      }).catch((error) => {
-        console.error("Failed to rename provider account:", error)
-      })
       scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
     }),
-    [pluginSettings, scheduleTrayIconUpdate, setPluginSettings]
+    [pluginSettings, saveProviderAccountCredentials, scheduleTrayIconUpdate, setPluginSettings]
   )
 
   const handleRemoveProviderAccount = useCallback(

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, expect, it, vi } from "vitest"
 
 const { invoke, saveView } = vi.hoisted(() => ({ invoke: vi.fn(), saveView: vi.fn(async () => {}) }))
@@ -104,4 +104,56 @@ it("reuses a fresh result when the screen reopens", async () => {
   render(<TokenSpeedView providers={providers} />)
   await waitFor(() => expect(screen.getByRole("region", { name: "Claude" })).toBeInTheDocument())
   expect(invoke).toHaveBeenCalledTimes(1)
+})
+
+it.each(["success", "failure"])("keeps a newly requested fresh source when an obsolete scan ends in %s", async (outcome) => {
+  const claudeOnly = [{ baseProviderId: "claude" }]
+  const codexOnly = [{ baseProviderId: "codex" }]
+  type Report = Awaited<ReturnType<typeof report>>
+  let finish!: (value: Report) => void
+  let fail!: (reason: Error) => void
+  const delayed = new Promise<Report>((resolve, reject) => { finish = resolve; fail = reject })
+  invoke.mockImplementationOnce(report).mockReturnValueOnce(delayed)
+
+  const { rerender } = render(<TokenSpeedView providers={claudeOnly} />)
+  await screen.findByRole("region", { name: "Claude" })
+  rerender(<TokenSpeedView providers={codexOnly} />)
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2))
+  rerender(<TokenSpeedView providers={claudeOnly} />)
+  await screen.findByRole("region", { name: "Claude" })
+  expect(screen.getByRole("button", { name: "Refresh Token Speed" })).toBeEnabled()
+
+  await act(async () => {
+    if (outcome === "failure") fail(new Error("obsolete source failed"))
+    else {
+      const obsolete = await report("scan_generation_speed", { window: { nowMs: Date.now() } })
+      finish({ ...obsolete, claude: { ...obsolete.claude, points: [], pointModels: [] } })
+    }
+  })
+  expect(screen.getByRole("region", { name: "Claude" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Refresh Token Speed" })).toBeEnabled()
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(useGenerationSpeedStore.getState().scannedSources).toBe("claude")
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
+it("keeps a pending manual refresh for the same source when reopening", async () => {
+  const claudeOnly = [{ baseProviderId: "claude" }]
+  type Report = Awaited<ReturnType<typeof report>>
+  let finish!: (value: Report) => void
+  invoke.mockImplementationOnce(report).mockReturnValueOnce(new Promise<Report>((resolve) => { finish = resolve }))
+  const first = render(<TokenSpeedView providers={claudeOnly} />)
+  await screen.findByRole("region", { name: "Claude" })
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Token Speed" }))
+  expect(screen.getByRole("button", { name: "Reading Local Timing" })).toBeDisabled()
+  first.unmount()
+  render(<TokenSpeedView providers={claudeOnly} />)
+  expect(screen.getByRole("button", { name: "Reading Local Timing" })).toBeDisabled()
+  await act(async () => {
+    const fresh = await report("scan_generation_speed", { window: { nowMs: Date.now() } })
+    finish({ ...fresh, claude: { ...fresh.claude, points: [], pointModels: [] } })
+  })
+  expect(screen.getByText("No Timed Responses")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Refresh Token Speed" })).toBeEnabled()
+  expect(invoke).toHaveBeenCalledTimes(2)
 })

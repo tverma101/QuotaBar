@@ -73,6 +73,8 @@ into the app. If the signature does not match, nothing is installed. The footer 
 is closed and restarts in the tray. Each version is tried automatically once; if it is offered again,
 QuotaBar asks instead. The downloaded installer stays
 available if a later check offers the same version again or temporarily cannot reach the feed.
+If the feed withdraws or supersedes it, the app releases that staged installer. A check result
+that arrives during an install does not interrupt the install.
 
 Use the workflows to edit the feed. Publishing a GitHub release runs **Update Feed**, which:
 

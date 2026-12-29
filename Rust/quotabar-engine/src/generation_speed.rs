@@ -432,7 +432,6 @@ pub fn scan_report(
         .flat_map(|root| [root.join("sessions"), root.join("archived_sessions")])
         .collect::<Vec<_>>();
     let pi_root = crate::providers::pi::sessions_directory(&home, &environment);
-    let opencode_databases = opencode::databases(&home, &environment);
     let freebuff_roots = freebuff::project_roots(&home, &environment);
 
     let want_claude = request.should_scan("claude");
@@ -480,7 +479,13 @@ pub fn scan_report(
                 })
             });
             let opencode = want_opencode.then(|| {
-                scope.spawn(|| opencode::scan(&opencode_databases, window, cancel, saved))
+                scope.spawn(|| match opencode::databases(&home, &environment) {
+                    Ok(databases) => opencode::scan(&databases, window, cancel, saved),
+                    Err(_) => Ok(Reading {
+                        issue: Some(ReadIssue::Unavailable),
+                        ..Reading::default()
+                    }),
+                })
             });
             let pi = want_pi.then(|| {
                 scope.spawn(|| {
@@ -543,7 +548,11 @@ pub fn scan_report(
         opencode,
         pi,
         zcode,
-        capy: read_calls(&request.capy_calls, window),
+        capy: if request.should_scan("capy") {
+            read_calls(&request.capy_calls, window)
+        } else {
+            Reading::default()
+        },
         custom_providers,
         custom_unavailable,
     };

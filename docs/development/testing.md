@@ -14,13 +14,17 @@ bash script/test_suites.sh --build
 
 The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure. Hosted macOS CI uses three, one per core.
 
+Run only the script, workflow, and Python checks with `bash script/test_suites.sh --scripts`. They need no Swift or Rust build. CI runs them on Linux for every change, so the macOS job skips them with `QUOTABAR_SCRIPT_CHECKS=0`.
+
 Set `QUOTABAR_SPLIT_TESTS=1`, as CI does, to run the Swift tests as two halves at the same time. The second half runs everything the first leaves out, and a failure in either fails the run.
 
 `verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the shell and Swift build-policy checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 
 ## macOS CI routing
 
-Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.
+Pull requests whose entire diff is documentation, Markdown, Windows code, Python tests, or the workflows and routing scripts of other platforms skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. Changes limited to ordinary, non-executable Markdown files under `windows/` do not start Windows CI, Linux Desktop CI, or Linux CI. Markdown-named symlinks, file-mode changes, code moved to Markdown, and Markdown changes in a build tree with existing symlinks or submodules still trigger relevant builds; other file types under `windows/docs` are not excluded from desktop CI. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.
+
+A Mac minute lists at about ten times the price of a Linux minute, and the account runs only five Mac jobs at once. Put a check on Linux unless it needs macOS. GitHub does not charge public repositories for standard runners; the usage page shows the full price followed by an equal discount.
 
 macOS CI uses two jobs that run at the same time: **Build and Test** runs the public suite, and **Verify Rust Engine and Build Policy** runs the [Rust port checks](rust-port-verification.md).
 
@@ -41,7 +45,7 @@ before printing median wall times. It measures report computation, outside of na
 
 ## Linux CI
 
-Linux CI runs the native CLI and provider-runtime tests from `windows/` plus the full Rust workspace suite on `ubuntu-24.04`. `script/ci_needs_linux.sh` routes it: changes to the CLI crates, either Rust workspace, bundled pricing catalogs, or the Linux workflow start the job, and an unavailable comparison baseline runs it too. `script/test_ci_workflow.sh` checks the Linux workflow alongside the macOS and Windows ones. See [Linux support](linux.md).
+Linux CI runs the native CLI and provider-runtime tests from `windows/` plus the full Rust workspace suite on `ubuntu-24.04`. `script/ci_needs_linux.sh` routes it: changes to the CLI crates, either Rust workspace, bundled pricing catalogs, the shared Linux package-install script, or the Linux workflow start the job, and an unavailable comparison baseline runs it too. `script/test_ci_workflow.sh` checks the Linux workflow alongside the macOS and Windows ones. Both Linux workflows install packages with `script/ci_apt_install.sh`, which gives up on a stuck mirror and retries. See [Linux support](linux.md).
 
 ## Headless panel tests
 
