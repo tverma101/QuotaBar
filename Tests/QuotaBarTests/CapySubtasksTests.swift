@@ -134,19 +134,24 @@ final class CapySubtasksTests: XCTestCase {
         func row(_ model: String, _ input: Double) -> V8Value {
             .object(["entryId": .string(model), "tokens": .object(["input": .number(input), "output": .number(0)])])
         }
-        let summary = V8Value.object([
-            "key": .string(#"ep:jams.usageSummary:{"params":{"jamId":"main"}}"#),
-            "updatedAtMs": .number(date("01:00").timeIntervalSince1970 * 1000),
-            "value": .object([
-                "totalTokens": .object(["input": .number(10_639), "output": .number(0)]),
-                "models": .array([row("deepseek", 10_000), row("luna", 639)])
+        func summary(at date: Date, primary: Double) -> V8Value {
+            .object([
+                "key": .string(#"ep:jams.usageSummary:{"params":{"jamId":"main"}}"#),
+                "updatedAtMs": .number(date.timeIntervalSince1970 * 1000),
+                "value": .object([
+                    "totalTokens": .object(["input": .number(primary + 639), "output": .number(0)]),
+                    "models": .array([row("deepseek", primary), row("luna", 639)])
+                ])
             ])
-        ])
-        let result = read([summary, summary]).missingUsage(
+        }
+        let first = summary(at: date("01:00"), primary: 10_000)
+        let nextDay = OpenUsageISO8601.date(from: "2026-12-24T01:00:00.000Z")!
+        let result = read([first, first, summary(at: nextDay, primary: 11_000)]).missingUsage(
             replies: ["main": 8100], replyModels: ["main": ["deepseek": 8000, "luna": 100]]
         )
-        XCTAssertEqual(result.usage.first { $0.model == "luna" }?.tokens, 539)
-        XCTAssertEqual(result.usage.first { $0.model == "deepseek" }?.tokens, 2000)
+        XCTAssertEqual(result.usage.filter { $0.model == "luna" }.map(\.tokens), [539])
+        XCTAssertEqual(result.usage.filter { $0.model == "deepseek" }.map(\.tokens), [2000, 1000])
+        XCTAssertEqual(result.usage.filter { $0.date == nextDay }.map(\.tokens), [1000])
     }
 
     // MARK: - Fixtures
