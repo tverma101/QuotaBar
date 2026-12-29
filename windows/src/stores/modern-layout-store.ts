@@ -85,7 +85,9 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     }
 
     const next: ModernLayoutState = {
-      placedMetricIds: placed,
+      // Current placement comes from pluginSettings.trayLines. The legacy
+      // field is migration input only, not a snapshot of today's defaults.
+      placedMetricIds: [],
       providerOrder: providerOrderFromPluginSettings(pluginSettings, descriptors),
       metricOrderByProvider: defaultMetricOrderByProvider(descriptors),
       pinnedMetricIds: pinned,

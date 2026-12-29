@@ -5,6 +5,8 @@
 - `app-plugin-store`: plugin metadata + persisted plugin settings
 - `app-preferences-store`: persisted user preferences (display/theme/tray/system)
 
+Modern dashboard metric selection comes from shared plugin settings (`trayLines`). A new layout does not populate the legacy placed-metric migration field from the metrics available at its first probe; new metrics remain visible according to the shared defaults, rather than being excluded by a previously seeded selection.
+
 ## Derived values
 - `displayPlugins` + `navPlugins` are computed by `useAppPluginViews`.
 - `settingsPlugins` is computed by `useSettingsPluginList`.
@@ -12,6 +14,8 @@
 - `selectedPlugin` is computed by `useAppPluginViews`.
 
 Automatic probes check both the existing quota interval and local midnight. A midnight probe does not move the quota deadline. Settings edits that keep the same enabled providers and interval (for example tray-line changes) also do not move the quota deadline; changing the interval, the enabled set, or a manual refresh re-bases it. On Windows power resume, focus, or visibility changes, an overdue schedule runs at most one pass rather than replaying missed intervals. Windows sends the wake signal through a native broadcast; it is not polled. Disabled providers and providers already in flight are skipped.
+
+Automatic probe dispatch (startup, timer, or enabling providers) rechecks the latest enabled set after the event listeners are ready. A provider turned off while a batch waits is skipped without changing its saved usage. Each loading request has a local ownership revision; automatic dispatch, skip cleanup and rejection only affect providers still owned by that request. Newer explicit or automatic requests keep their loading state, and a missed native completion cannot leave a stale explicit ownership flag suppressing future automatic failures. Explicit single-account actions and the existing manual Refresh All path remain available. Refresh All still captures its enabled selection at click time and is not covered by this automatic-only dispatch check. Once a batch has been accepted by the native probe coordinator, its queued work can still begin after disablement and an already-running probe is not cancelled.
 
 The app runs at most four probes concurrently, even when several batches overlap. Requests for the same provider instance share one queued probe that uses the newest request and completes every waiting batch. Local account store changes are serialized across processes, including migration of legacy files.
 

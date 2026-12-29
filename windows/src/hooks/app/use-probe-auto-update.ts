@@ -1,3 +1,4 @@
+import { probeStartFailedIds } from "@/lib/probe-start-error"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import {
@@ -94,7 +95,7 @@ export function useProbeAutoUpdate({
       markLoading(idleIds)
       runBatch(idleIds).catch((error) => {
         console.error("Failed to start auto-update batch:", error)
-        markError(idleIds, "Failed to start probe")
+        markError(probeStartFailedIds(error, idleIds), "Failed to start probe")
       })
     }
 

@@ -15,6 +15,9 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
   }, [pluginStates])
 
   const manualRefreshIdsRef = useRef<Set<string>>(new Set())
+  const nextLoadingRevision = useRef(0)
+  const loadingRevisions = useRef(new Map<string, number>())
+  const getLoadingRevision = useCallback((id: string) => loadingRevisions.current.get(id), [])
 
   const updatePluginStates = useCallback(
     (
@@ -38,6 +41,9 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
   }, [])
 
   const setLoadingForPlugins = useCallback((ids: string[]) => {
+    // Every caller claims its loading state before requesting a probe. An
+    // older automatic request may not mutate a provider claimed since then.
+    for (const id of ids) loadingRevisions.current.set(id, ++nextLoadingRevision.current)
     updatePluginStates((prev) => {
       const next = { ...prev }
       for (const id of ids) {
@@ -101,6 +107,18 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
     })
   }, [updatePluginStates])
 
+  const clearSkippedAutomaticLoading = useCallback((ids: string[]) => {
+    if (!ids.length) return
+    updatePluginStates((prev) => {
+      const next = { ...prev }
+      for (const id of ids) {
+        const s = prev[id]
+        if (s?.loading && !manualRefreshIdsRef.current.has(id)) next[id] = { ...s, loading: false }
+      }
+      return next
+    })
+  }, [updatePluginStates])
+
   const handleProbeResult = useCallback(
     (output: PluginOutput) => {
       const errorMessage = getErrorMessage(output)
@@ -136,8 +154,10 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
     pluginStatesRef,
     manualRefreshIdsRef,
     setLoadingForPlugins,
+    getLoadingRevision,
     setErrorForPlugins,
     finalizeStaleProbeLoading,
+    clearSkippedAutomaticLoading,
     handleProbeResult,
   }
 }

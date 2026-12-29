@@ -133,13 +133,27 @@ pub struct CsvUsageRow {
     cost_usd: f64,
 }
 
-fn parse_int_cell(s: &str) -> u64 {
-    let t = s.trim();
-    if t.is_empty() {
-        return 0;
+// Billing rows cross the QuickJS number bridge before SQLite ingestion. Values
+// beyond Number.MAX_SAFE_INTEGER can be rounded (even beyond i64::MAX).
+const MAX_CSV_TOKEN_COUNT: u64 = (1 << 53) - 1;
+
+fn checked_csv_token_sum(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b)
+        .filter(|&n| n <= MAX_CSV_TOKEN_COUNT)
+        .context("Cursor CSV token count exceeds the supported integer range")
+}
+
+fn parse_int_cell(s: &str) -> Result<u64> {
+    // Preserve the export's existing blank/grouped-digit handling. A nonempty
+    // digit sequence that cannot be represented is an error, never zero.
+    let digits: String = s.trim().chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return Ok(0);
     }
-    let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
-    digits.parse().unwrap_or(0)
+    let value = digits
+        .parse::<u64>()
+        .context("Cursor CSV token count exceeds the supported integer range")?;
+    checked_csv_token_sum(0, value)
 }
 
 fn parse_cost_cell(s: &str) -> f64 {
@@ -223,6 +237,12 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
     let i_model = col("Model")?;
 
     let mut out = Vec::new();
+    // Bound the entire requested window, not just individual rows: all
+    // subsequent day/model/provider sums are nonnegative subsets of these
+    // sums, and the daily input total adds all three input components.
+    let mut window_input = 0;
+    let mut window_output = 0;
+    let mut window_total = 0;
     for rec in rdr.records() {
         let rec = rec?;
         let date_raw = rec.get(i_date).unwrap_or("");
@@ -241,14 +261,18 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
         if model.is_empty() {
             continue;
         }
-        let input_cache_write = parse_int_cell(get("Input (w/ Cache Write)")?);
-        let input_no_cache = parse_int_cell(get("Input (w/o Cache Write)")?);
-        let cache_read = parse_int_cell(get("Cache Read")?);
-        let output_tokens = parse_int_cell(get("Output Tokens")?);
-        let total_tokens = parse_int_cell(get("Total Tokens")?);
+        let input_cache_write = parse_int_cell(get("Input (w/ Cache Write)")?)?;
+        let input_no_cache = parse_int_cell(get("Input (w/o Cache Write)")?)?;
+        let cache_read = parse_int_cell(get("Cache Read")?)?;
+        let output_tokens = parse_int_cell(get("Output Tokens")?)?;
+        let total_tokens = parse_int_cell(get("Total Tokens")?)?;
         let cost_usd = parse_cost_cell(get("Cost")?);
 
-        let sum_tokens = input_cache_write + input_no_cache + cache_read + output_tokens;
+        let input_tokens = checked_csv_token_sum(
+            checked_csv_token_sum(input_cache_write, input_no_cache)?,
+            cache_read,
+        )?;
+        let sum_tokens = checked_csv_token_sum(input_tokens, output_tokens)?;
         if input_no_cache == 0
             && output_tokens == 0
             && input_cache_write == 0
@@ -258,6 +282,11 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
         {
             continue;
         }
+
+        let total_tokens = if total_tokens > 0 { total_tokens } else { sum_tokens };
+        window_input = checked_csv_token_sum(window_input, input_tokens)?;
+        window_output = checked_csv_token_sum(window_output, output_tokens)?;
+        window_total = checked_csv_token_sum(window_total, total_tokens)?;
 
         let day_key = format!(
             "{}-{}-{}",
@@ -272,11 +301,7 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
             input_no_cache,
             cache_read,
             output_tokens,
-            total_tokens: if total_tokens > 0 {
-                total_tokens
-            } else {
-                sum_tokens
-            },
+            total_tokens,
             cost_usd,
         });
     }
@@ -1648,6 +1673,104 @@ mod tests {
         assert_eq!(rows[0].cache_read, 300);
         assert_eq!(rows[0].output_tokens, 400);
         assert!((rows[0].cost_usd - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn rejects_unrepresentable_csv_token_cells_without_partial_rows() {
+        // A valid sibling must not become an incomplete published export.
+        for token in ["9007199254740992", "9223372036854775807", "18446744073709551615", "18446744073709551616"] {
+            let csv = format!(
+                "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+                 2026-03-01,fixture-model,0,40,0,10,50,$0.25\n\
+                 2026-03-02,fixture-model,0,{token},0,0,{token},$0.50\n"
+            );
+            assert!(parse_usage_csv(&csv, "20260301", "20260331").is_err(), "{token}");
+        }
+    }
+
+    #[test]
+    fn rejects_unrepresentable_csv_row_component_sum_even_with_explicit_total() {
+        for input in ["9007199254740991", "18446744073709551615"] {
+            let csv = format!(
+                "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+                 2026-03-01,fixture-model,{input},1,0,0,10,$0.25\n"
+            );
+            assert!(parse_usage_csv(&csv, "20260301", "20260331").is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_unrepresentable_csv_window_totals_across_days_and_models() {
+        for (first, second) in [
+            ("0,0,0,0,9007199254740991", "0,0,0,0,1"),
+            ("0,9007199254740991,0,0,1", "0,0,1,0,1"),
+            ("0,0,0,9007199254740991,1", "0,0,0,1,1"),
+        ] {
+            let csv = format!(
+                "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+                 2026-03-01,fixture-model,{first},$0.25\n\
+                 2026-03-02,another-model,{second},$0.50\n"
+            );
+            assert!(parse_usage_csv(&csv, "20260301", "20260331").is_err(), "{first}");
+        }
+    }
+
+    #[test]
+    fn accepts_csv_safe_integer_boundary_and_included_tokens() {
+        let csv = "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+                   2026-03-01,fixture-model,0,9007199254740990,0,0,9007199254740990,Included\n\
+                   2026-03-01,fixture-model,,0,0,1,0,$0.00\n";
+        let rows = parse_usage_csv(csv, "20260301", "20260331").unwrap();
+        assert_eq!(rows.len(), 2);
+        let agg = sum_csv_rows(&rows);
+        assert_eq!(agg.total_tokens, 9007199254740991);
+        assert_eq!(agg.cost_usd, 0.0);
+        assert_eq!(aggregate_by_day(&rows)["2026-03-01"].total_tokens, agg.total_tokens);
+        assert_eq!(aggregate_by_model(&rows)["fixture-model"].total_tokens, agg.total_tokens);
+        assert_eq!(aggregate_by_provider(&rows)["other"].total_tokens, agg.total_tokens);
+    }
+
+    #[test]
+    fn csv_safe_integer_round_trips_through_quickjs_and_sqlite() {
+        let csv = "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+                   2026-03-01,fixture-model,0,9007199254740990,0,1,9007199254740991,Included\n";
+        let rows = parse_usage_csv(csv, "20260301", "20260331").unwrap();
+        let agg = &aggregate_by_day(&rows)["2026-03-01"];
+        let payload = serde_json::json!({
+            "source": "cursor_billing",
+            "daily": [DailyBillingRow {
+                date: "2026-03-01".into(),
+                total_tokens: agg.total_tokens,
+                input_tokens: agg.input_no_cache,
+                output_tokens: agg.output,
+                cost_usd: agg.cost_usd,
+            }],
+        }).to_string();
+
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        let round_trip = context.with(|ctx| {
+            ctx.eval::<String, _>(format!(
+                "JSON.stringify(JSON.parse({}))",
+                serde_json::to_string(&payload).unwrap()
+            )).unwrap()
+        });
+        // The plugin bridge uses JSON.parse followed by JSON.stringify.
+        let value: Value = serde_json::from_str(&round_trip).unwrap();
+        assert_eq!(value["daily"][0]["totalTokens"].as_u64(), Some(MAX_CSV_TOKEN_COUNT));
+        // Larger odd counts already round in QuickJS before they reach the Rust store.
+        let unsafe_round_trip = context.with(|ctx| {
+            ctx.eval::<String, _>("JSON.stringify(JSON.parse('9223372036854775807'))").unwrap()
+        });
+        assert!(serde_json::from_str::<i64>(&unsafe_round_trip).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"persistUsageHistory":true}"#).unwrap();
+        crate::usage_daily::ingest_json(dir.path(), "cursor", &round_trip).unwrap();
+        let retained = crate::usage_daily::list_all(dir.path()).unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].total_tokens, Some(MAX_CSV_TOKEN_COUNT as i64));
+        assert_eq!(retained[0].cost_usd, Some(0.0));
     }
 
     #[test]

@@ -2674,6 +2674,27 @@ describe("cursor plugin", () => {
       )
     })
 
+    it("keeps primary usage and skips billing history ingestion on an export integer-range error", async () => {
+      const ctx = makeCtx()
+      setupProbe(ctx, [], "csv")
+      ctx.host.cursorUsageExport.queryDaily = vi.fn(() => ({
+        status: "error",
+        message: "Cursor CSV token count exceeds the supported integer range",
+      }))
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+
+      expect(result.lines.find((line) => line.label === "Total usage")?.used).toBe(10)
+      expect(result.lines.some((line) => line.label === "Today")).toBe(false)
+      expect(result.lines.some((line) => line.label === "Last 30 Days")).toBe(false)
+      expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalledWith(
+        expect.objectContaining({ source: "cursor_billing" })
+      )
+      expect(ctx.host.log.warn).toHaveBeenCalledWith(
+        expect.stringContaining("usage export daily query failed: status=error")
+      )
+    })
+
     it("does not add cost lines when cursorUsageExport.queryDaily is unavailable", async () => {
       const ctx = makeCtx()
       const accessToken = makeJwt({ exp: 9999999999 })
