@@ -126,18 +126,31 @@
     return toIso((oldest === null ? nowMs : oldest) + FIVE_HOURS_MS);
   }
 
+  function joinRoot(ctx, root, name) {
+    if (/[\\/]$/.test(root)) return root + name;
+    // Preserve UNC and Win32 extended namespace paths. Forward-slash
+    // normalization is disabled for the latter.
+    const separator = ctx.app?.platform === "windows" && /^\\\\/.test(root) ? "\\" : "/";
+    return root + separator + name;
+  }
+
   function dataRoot(ctx) {
     const explicit = (ctx.host.env.get("OPENCODE_DATA_DIR") || "").trim();
     const xdg = (ctx.host.env.get("XDG_DATA_HOME") || "").trim();
-    const root = (explicit || (xdg ? xdg.replace(/[\\/]+$/, "") + "/opencode" : DEFAULT_ROOT)).replace(/[\\/]+$/, "");
+    const root = ctx.app?.platform === "windows"
+      ? explicit || (xdg ? joinRoot(ctx, xdg, "opencode") : DEFAULT_ROOT)
+      : (explicit || (xdg ? xdg.replace(/[\\/]+$/, "") + "/opencode" : DEFAULT_ROOT)).replace(/[\\/]+$/, "");
     return { root, explicit, xdg };
   }
 
-  function databasePaths(ctx, root) {
-    if (!ctx.host.fs.exists(root)) return [];
-    const prefix = /[\\/]$/.test(root) ? root : root + "/";
-    return ctx.host.fs.listDir(root).filter(name => /^opencode[^\\/]*\.db$/.test(name))
-      .sort().map(name => prefix + name);
+  function databasePaths(ctx, root, required = false) {
+    if (!ctx.host.fs.exists(root)) {
+      if (required) throw new Error("OpenCode history directory became unavailable");
+      return [];
+    }
+    const names = required ? ctx.host.opencodeGateway.historyListDir(root) : ctx.host.fs.listDir(root);
+    return names.filter(name => /^opencode[^\\/]*\.db$/.test(name))
+      .sort().map(name => joinRoot(ctx, root, name));
   }
 
   function loadLocalHistory(ctx, primaryPaths, profile) {
@@ -152,7 +165,7 @@
       if (!Array.isArray(roots) || !roots.every(root => typeof root === "string" && root)) {
         return { ok: false, rows: [] };
       }
-      paths = [...new Set(roots.flatMap(root => databasePaths(ctx, root)))];
+      paths = [...new Set(roots.flatMap(root => databasePaths(ctx, root, true)))];
     } catch (error) {
       ctx.host.log.warn("Could not resolve local OpenCode history directories");
       return { ok: false, rows: [] };
@@ -185,7 +198,7 @@
     if (dbResult.key) return dbResult.key;
     if (dbResult.imported) return null;
 
-    const authPath = root + "/auth.json";
+    const authPath = ctx.app?.platform === "windows" ? joinRoot(ctx, root, "auth.json") : root + "/auth.json";
     if (ctx.host.fs.exists(authPath)) {
       try {
         const text = ctx.host.fs.readText(authPath);

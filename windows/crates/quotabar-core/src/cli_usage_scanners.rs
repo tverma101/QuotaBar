@@ -638,6 +638,21 @@ pub(crate) fn windows_opencode_history_inputs_match(
     explicit == primary && (!primary.is_empty() || xdg == process_xdg.unwrap_or_default().trim())
 }
 
+// Unlike the generic plugin listDir, this history-only enumerator propagates
+// both opening and per-entry failures instead of yielding a partial listing.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_opencode_history_list_dir(path: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = std::fs::read_dir(path)?
+        .map(|entry| {
+            entry?.file_name().into_string().map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "unrepresentable history directory entry")
+            })
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names)
+}
+
 #[cfg(windows)]
 pub(crate) fn windows_opencode_history_dirs_from_inputs(
     explicit: Option<&str>,
@@ -2137,6 +2152,20 @@ mod tests {
         assert!(resolve_windows_opencode_history_dirs(
             None, Some(Path::new("relative-xdg")), None, None, Some(&extra),
         ).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_opencode_history_listing_rejects_missing_or_unreadable_roots() {
+        let root = temp_dir("opencode-windows-listing");
+        let existing = root.join("existing");
+        fs::create_dir_all(&existing).unwrap();
+        fs::write(existing.join("opencode-next.db"), b"fixture").unwrap();
+        fs::write(existing.join("opencode.db"), b"fixture").unwrap();
+        assert_eq!(windows_opencode_history_list_dir(&existing).unwrap(), vec!["opencode-next.db", "opencode.db"]);
+        assert!(windows_opencode_history_list_dir(&existing.join("opencode.db")).is_err());
+        fs::remove_dir_all(&existing).unwrap();
+        assert!(windows_opencode_history_list_dir(&existing).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

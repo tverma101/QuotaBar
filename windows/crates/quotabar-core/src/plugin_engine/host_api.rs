@@ -806,6 +806,15 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
                 }
             }
         })?)?;
+        #[cfg(windows)]
+        gateway.set("historyListDir", Function::new(ctx.clone(), move |ctx_inner: Ctx<'_>, path: String| -> rquickjs::Result<Vec<String>> {
+            if deadline.has_elapsed() {
+                return Err(probe_timeout_error(&ctx_inner));
+            }
+            reject_path_traversal(&ctx_inner, &path)?;
+            crate::cli_usage_scanners::windows_opencode_history_list_dir(std::path::Path::new(&path))
+                .map_err(|_| Exception::throw_message(&ctx_inner, "OpenCode history directory could not be read"))
+        })?)?;
         let settings_path = app_data_dir.join("settings.json");
         gateway.set("scan", Function::new(ctx.clone(), move || {
             if deadline.has_elapsed() {
