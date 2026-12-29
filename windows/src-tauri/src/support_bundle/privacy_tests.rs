@@ -256,7 +256,10 @@ fn captured_partial_final_log_row_is_never_exported() {
     let report = super::read_log_tail_redacted(&log, None, &mut AccountAliases::default()).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(report.contains("[plugin:cursor:account#1] probe finished"));
-    assert!(!report.contains("unfinished-fixture"), "partial row must be omitted");
+    assert!(
+        !report.contains("unfinished-fixture"),
+        "partial row must be omitted"
+    );
 }
 
 #[test]
@@ -285,7 +288,10 @@ fn snapshot_rejects_truncation_or_invalid_utf8_and_honors_empty_input() {
     let mut input = Cursor::new(raw.as_slice());
     assert!(super::read_complete_log_snapshot(&mut input, raw.len() as u64).is_none());
     let mut input = Cursor::new(b"".as_slice());
-    assert_eq!(super::read_complete_log_snapshot(&mut input, 0).as_deref(), Some(""));
+    assert_eq!(
+        super::read_complete_log_snapshot(&mut input, 0).as_deref(),
+        Some("")
+    );
 }
 
 #[test]
@@ -311,7 +317,9 @@ fn oversized_logs_remain_omitted() {
 
 #[test]
 fn bounded_line_selection_preserves_newest_rows_in_order() {
-    let raw = (0..13_000).map(|i| format!("row-{i:05}\n")).collect::<String>();
+    let raw = (0..13_000)
+        .map(|i| format!("row-{i:05}\n"))
+        .collect::<String>();
     let report = process_log_tail_for_bundle(&raw, None, &mut AccountAliases::default());
     assert!(!report.contains("row-12799"));
     let first = report.find("row-12800").unwrap();
