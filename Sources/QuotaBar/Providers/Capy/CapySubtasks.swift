@@ -312,7 +312,7 @@ struct CapySubtasks: Codable, Equatable, Sendable {
                                        usage: Self.scaled(record.usage, to: delta)))
                     if let model = record.model { counted[model, default: 0] += delta }
                 }
-                covered += delta
+                covered = record.usage.totalTokens
             }
         }
         return (usage, unfinished)

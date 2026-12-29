@@ -35,7 +35,7 @@ Key section. If billing can't load, your local usage stays on the card.
 - **Finished replies.** Each counts once. Tokens include cached input and reasoning. Small requests to name a chat
   count when Capy includes them in the thread total.
 - **Thread totals.** QuotaBar also reads the usage summary Capy saves locally. It adds only
-  the difference above the replies and subtasks already counted. If Capy first saves a total
+  the difference above the replies, subtasks, and any earlier summaries already counted. If Capy first saves a total
   for an older thread today, the missing amount appears today.
 - **Subtasks.** When a chat reports a subtask’s running total, QuotaBar counts the increase since
   its previous report. Opening the subtask later won’t count those tokens twice. A **≥** means
