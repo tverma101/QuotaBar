@@ -99,3 +99,5 @@ refresh_token=<refresh_token>
 - The plugin refreshes tokens when near expiry (5-minute buffer).
 - If refresh is rejected (401/403), user must run `kimi login` again.
 - `limits[0].window.duration=300` and `TIME_UNIT_MINUTE` maps to the 5-hour session window.
+
+Missing or nonnumeric quota values are treated as unavailable; a valid remaining amount still supplies the used quota, and a measured zero remains zero.

@@ -13,6 +13,7 @@
   }
 
   function readNumber(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null
     var n = Number(value)
     return Number.isFinite(n) ? n : null
   }

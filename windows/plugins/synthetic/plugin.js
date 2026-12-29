@@ -258,9 +258,8 @@
     if (!onV3 && json.subscription) {
       var sub = json.subscription;
       var subLimit = toFiniteNumber(sub.limit);
-      if (subLimit !== null) {
-        var subReq = toFiniteNumber(sub.requests);
-        if (subReq === null) subReq = 0;
+      var subReq = toFiniteNumber(sub.requests);
+      if (subLimit !== null && subReq !== null) {
         var subOpts = {
           label: "Subscription",
           used: subReq,
@@ -277,9 +276,8 @@
     var ftc = pickFreeToolCalls(json);
     if (!onV3 && ftc) {
       var ftcLimit = toFiniteNumber(ftc.limit);
-      if (ftcLimit !== null && ftcLimit > 0) {
-        var ftcReq = toFiniteNumber(ftc.requests);
-        if (ftcReq === null) ftcReq = 0;
+      var ftcReq = toFiniteNumber(ftc.requests);
+      if (ftcLimit !== null && ftcLimit > 0 && ftcReq !== null) {
         var ftcOpts = {
           label: "Free Tool Calls",
           used: Math.round(ftcReq),
@@ -296,9 +294,8 @@
     if (json.search && json.search.hourly) {
       var srch = json.search.hourly;
       var srchLimit = toFiniteNumber(srch.limit);
-      if (srchLimit !== null) {
-        var srchReq = toFiniteNumber(srch.requests);
-        if (srchReq === null) srchReq = 0;
+      var srchReq = toFiniteNumber(srch.requests);
+      if (srchLimit !== null && srchReq !== null) {
         var srchOpts = {
           label: "Search",
           used: srchReq,
