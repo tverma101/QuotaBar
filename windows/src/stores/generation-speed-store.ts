@@ -7,7 +7,7 @@ import {
   type SpeedReport,
   type SpeedSource,
 } from "@/lib/generation-speed"
-import { loadTokenSpeedView, saveTokenSpeedView } from "@/lib/settings"
+import { loadTokenSpeedView, saveTokenSpeedView, type TokenSpeedView } from "@/lib/settings"
 
 /** A result younger than this is shown without a new scan when the screen reopens. */
 const FRESH_MS = 20_000
@@ -33,9 +33,16 @@ let pendingSourceKey: string | null = null
 
 /** Keeps the latest Token Speed report across visits, so reopening the screen shows it at once. */
 export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) => {
-  const saveView = () => {
-    const { focus, period } = get()
-    void saveTokenSpeedView({ focus, period }).catch((e) => console.error("saveTokenSpeedView:", e))
+  let viewRevision = 0
+  const editView = (changes: Partial<TokenSpeedView>) => {
+    const revision = ++viewRevision
+    // Enqueue the partial edit immediately, in the same settings queue as
+    // Reset All. Merge on disk instead of persisting an unhydrated default.
+    const saved = saveTokenSpeedView(changes)
+    set(changes)
+    void saved.then((view) => {
+      if (revision === viewRevision) set(view)
+    }).catch((error) => console.error("saveTokenSpeedView:", error))
   }
   return {
     report: null,
@@ -81,19 +88,15 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
       }
     },
     restoreView: async () => {
+      const revision = ++viewRevision
       try {
-        set(await loadTokenSpeedView())
+        const view = await loadTokenSpeedView()
+        if (revision === viewRevision) set(view)
       } catch (error) {
         console.error("loadTokenSpeedView:", error)
       }
     },
-    setFocus: (focus) => {
-      set({ focus })
-      saveView()
-    },
-    setPeriod: (period) => {
-      set({ period })
-      saveView()
-    },
+    setFocus: (focus) => editView({ focus }),
+    setPeriod: (period) => editView({ period }),
   }
 })
