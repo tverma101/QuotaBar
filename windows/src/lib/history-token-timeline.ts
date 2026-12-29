@@ -310,7 +310,8 @@ export function tokenTimelineSpan(
           .sort(byTokens)
   return {
     totalTokens: total,
-    saturated: entries.some((entry) => entry.saturated) || isSaturatedTokenCount(total),
+    // The token total includes every bucket provider, even entries omitted by cost ranking.
+    saturated: bucket.saturated.size > 0 || isSaturatedTokenCount(total),
     costUsd: bucket.costUsd,
     costIsLowerBound: bucket.costIsLowerBound,
     entries,

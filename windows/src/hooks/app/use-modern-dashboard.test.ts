@@ -1,13 +1,25 @@
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import { useModernDashboard } from "@/hooks/app/use-modern-dashboard"
+import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
 import { metricId } from "@/lib/metric-id"
 import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
 import type { PluginMeta } from "@/lib/plugin-types"
 import * as widgetData from "@/lib/widget-data"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
+
+// Exercise the actual serialized JS settings path against synthetic storage.
+const persisted = new Map<string, unknown>()
+vi.mock("@tauri-apps/plugin-store", () => ({
+  LazyStore: class {
+    async get(key: string) { return persisted.get(key) }
+    async set(key: string, value: unknown) { persisted.set(key, value) }
+    async delete(key: string) { persisted.delete(key) }
+    async save() {}
+  },
+}))
 
 const meta: PluginMeta = {
   id: "fixture",
@@ -37,6 +49,7 @@ function plugins(used: number): DisplayPluginState[] {
 afterEach(() => {
   useAppPluginStore.getState().resetState()
   useModernLayoutStore.setState({ ...EMPTY_MODERN_LAYOUT, hydrated: false })
+  persisted.clear()
   vi.restoreAllMocks()
 })
 
@@ -84,4 +97,54 @@ it("keeps Customize descriptors current and formats rows only on the dashboard",
   expect(result.current.groups[0]?.metrics[0]?.used).toBe(75)
   expect(result.current.spendOutputs.get(meta.id)).toBe(refreshed[0].data)
   expect(resolve).toHaveBeenCalledTimes(1)
+})
+
+it("keeps new dashboards on current metric defaults when a provider reports another line", async () => {
+  useAppPluginStore.setState({
+    pluginsMeta: [meta],
+    pluginSettings: { order: [meta.id], disabled: [], trayLines: {} },
+  })
+  useModernLayoutStore.setState({ ...EMPTY_MODERN_LAYOUT, hydrated: true })
+  const first = plugins(25)
+  const { result, rerender } = renderHook(
+    ({ displayPlugins }) => useModernDashboard(displayPlugins, 1),
+    { initialProps: { displayPlugins: first } },
+  )
+  expect(result.current.placedMetricIds).toEqual([metricId(meta.id, "Weekly")])
+  expect(useModernLayoutStore.getState().initialized).toBe(true)
+  const expanded = plugins(75)
+  expanded[0].data!.lines.push({
+    type: "progress", label: "Monthly", used: 10, limit: 100, format: { kind: "percent" },
+  })
+  rerender({ displayPlugins: expanded })
+  await act(async () => { await runPluginSettingsOperation(async () => {}) })
+
+  expect(result.current.placedMetricIds).toEqual([
+    metricId(meta.id, "Weekly"), metricId(meta.id, "Monthly"),
+  ])
+  expect(useAppPluginStore.getState().pluginSettings?.trayLines).toEqual({})
+  expect(useModernLayoutStore.getState().placedMetricIds).toEqual([])
+  await useModernLayoutStore.getState().persist()
+  expect(persisted.get("modernLayout")).toMatchObject({ initialized: true, placedMetricIds: [] })
+  expect(persisted.has("plugins")).toBe(false)
+})
+
+it("still imports a genuine persisted legacy dashboard selection", async () => {
+  useAppPluginStore.setState({
+    pluginsMeta: [meta],
+    pluginSettings: { order: [meta.id], disabled: [], trayLines: {} },
+  })
+  useModernLayoutStore.setState({
+    ...EMPTY_MODERN_LAYOUT, hydrated: true, initialized: true,
+    placedMetricIds: [metricId(meta.id, "Weekly")],
+  })
+  const expanded = plugins(75)
+  expanded[0].data!.lines.push({
+    type: "progress", label: "Monthly", used: 10, limit: 100, format: { kind: "percent" },
+  })
+  const { result } = renderHook(() => useModernDashboard(expanded, 1))
+  await act(async () => { await runPluginSettingsOperation(async () => {}) })
+
+  expect(result.current.placedMetricIds).toEqual([metricId(meta.id, "Weekly")])
+  expect(useAppPluginStore.getState().pluginSettings?.trayLines).toEqual({ [meta.id]: ["Weekly"] })
 })
