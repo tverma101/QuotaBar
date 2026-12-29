@@ -1,5 +1,5 @@
 import { foldFamilies } from "@/lib/provider-family"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
 export type UsagePeriodTotal = {
@@ -75,7 +75,7 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
   const providers = new Map<string, UsageHistoryProvider>()
 
   for (const row of rows) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(row.dayKey) || row.dayKey > todayKey) continue
+    if (!isUsageDayKey(row.dayKey) || row.dayKey > todayKey) continue
     add(lifetime, row)
     if (!lifetime.sinceDayKey || row.dayKey < lifetime.sinceDayKey) lifetime.sinceDayKey = row.dayKey
     if (row.dayKey === todayKey) add(today, row)
