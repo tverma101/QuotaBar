@@ -9,6 +9,8 @@
 
 ## Authentication
 
+A configured additional Synthetic account must use its own saved API key. The machine credential discovery order below applies only to the base provider.
+
 The plugin searches multiple sources for a Synthetic API key, checking under the provider names `synthetic`, `synthetic.new`, and `syn`. The first key found wins.
 
 ### Credential Sources (checked in order)
@@ -66,7 +68,7 @@ For users who configured Synthetic as a custom provider in Pi:
 
 **3. Factory/Droid settings.json** — `~/.factory/settings.json`
 
-For users who configured Synthetic as a custom model in Factory/Droid. The plugin scans the `customModels` array for any entry with a `baseUrl` containing `synthetic.new`:
+For users who configured Synthetic as a custom model in Factory/Droid. The plugin scans the `customModels` array for an HTTPS `baseUrl` whose hostname is `synthetic.new` or a genuine subdomain, with the default HTTPS port (or explicit `:443`) and no URL userinfo. It ignores lookalike hostnames and paths containing the domain name:
 
 ```json
 {
@@ -80,7 +82,9 @@ For users who configured Synthetic as a custom model in Factory/Droid. The plugi
 }
 ```
 
-**4. OpenCode auth.json** — `~/.local/share/opencode/auth.json`
+**4. OpenCode auth.json** — `OPENCODE_DATA_DIR/auth.json`, otherwise `XDG_DATA_HOME/opencode/auth.json`, otherwise `~/.local/share/opencode/auth.json`
+
+An explicitly configured data directory selects that profile even if its auth file is missing. QuotaBar does not substitute another profile's default file or discover credentials from additional history-only directories.
 
 ```json
 {
