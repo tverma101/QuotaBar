@@ -72,14 +72,15 @@ struct HistoryModelList: View {
     }
 
     private func line(_ row: HistoryModelRow, label: String, color: Color?) -> some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let color {
                 Circle().fill(color).frame(width: 7, height: 7)
             }
             Text(label)
                 .font(.system(size: density.supportingPointSize))
-                .lineLimit(1)
+                .lineLimit(2)
                 .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             amount(row, metric)
                 .font(.system(size: density.supportingPointSize, weight: .semibold))

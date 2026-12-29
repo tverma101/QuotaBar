@@ -254,6 +254,44 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         XCTAssertNil(makeCache().grokBuildLocalHistoryData())
     }
 
+    func testLocalGrokBuildFallbackClearsStaleHistoryOutdatedHint() async {
+        let now = TestLocalInstant.date(2026, 12, 29, 16)
+        let fiveDaysAgo = now.addingTimeInterval(-5 * 24 * 3600)
+        func usage(_ days: [(String, Int)]) -> ProviderUsageHistory {
+            ProviderUsageHistory(series: DailyUsageSeries(daily: days.map {
+                DailyUsageEntry(date: $0.0, totalTokens: $0.1, costUSD: nil)
+            }))
+        }
+        let defaults = makeUserDefaults("grok-local-staleness")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+        var stale = snapshot("cursor", used: 2)
+        stale.refreshedAt = now
+        stale.quotaRefreshedAt = now
+        stale.historyRefreshedAt = fiveDaysAgo
+        stale.usageHistory = usage([("2026-12-24", 100)])
+        cache.store(stale, producedByIdentityKey: "cursor-account-A")
+
+        let runtime = VerifiedCursorProvider(snapshot: stale, identity: "cursor-account-A")
+        let registry = WidgetRegistry(providers: [runtime.provider], descriptors: CursorProvider().widgetDescriptors)
+        let store = WidgetDataStore(
+            registry: registry, providers: [runtime], cache: cache, defaults: defaults, now: { now },
+            providerIdentityKeys: ["cursor": "cursor-account-A"]
+        )
+        XCTAssertNotNil(store.stalenessHint(for: "cursor"), "five-day-old carried history should be flagged outdated")
+
+        // Export unavailable with fresh local fallback fills today and clears the stale history badge.
+        var fallback = snapshot("cursor", used: 2)
+        fallback.refreshedAt = now
+        fallback.quotaRefreshedAt = now
+        fallback.historyWarning = "Export unavailable"
+        fallback.localFallbackHistory = usage([("2026-12-29", 500)])
+        runtime.snapshot = fallback
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertTrue(store.grokBuildFallback.isNeeded)
+        XCTAssertTrue(store.grokBuildFallback.exportUnavailable)
+        XCTAssertNil(store.stalenessHint(for: "cursor"), "fresh local fallback should clear the outdated badge")
+    }
+
     func testOnlyABlockedGrokBuildSignInOffersTheKeychainRequest() async {
         let runtime = VerifiedCursorProvider(snapshot: snapshot("cursor", used: 1), identity: "cursor-account-A")
         let defaults = makeUserDefaults("grok-keychain-request")

@@ -18,6 +18,7 @@ struct LocalHistoryChangeSchedule: Sendable {
     static let defaultHiddenInterval: TimeInterval = 5 * 60
     static let defaultBatteryHiddenInterval: TimeInterval = 10 * 60
     static let defaultDiscoveryInterval: TimeInterval = 5 * 60
+    static let defaultStaleHistoryInterval: TimeInterval = RefreshSetting.backgroundHistoryInterval
     private static let newestFileLimit = 8
 
     /// Inputs for one probe, captured on the caller's actor. The probe only reads these values and
@@ -233,6 +234,7 @@ struct LocalHistoryChangeSchedule: Sendable {
     private let hiddenInterval: TimeInterval
     private let batteryHiddenInterval: TimeInterval
     private let discoveryInterval: TimeInterval
+    private let staleHistoryInterval: TimeInterval
 
     private var lastRequestUptime: [String: TimeInterval] = [:]
     private var openCodeBridgeCache = FileTreeCache()
@@ -244,7 +246,7 @@ struct LocalHistoryChangeSchedule: Sendable {
     private var zaiLevelDBCache = FileTreeCache()
     private var lastCursorMeterSignature: String?
     private var cursorHasNewActivity = false
-    private var cursorFallback: (isNeeded: Bool, readAt: Date?) = (false, nil)
+    private var cursorFallback: (isNeeded: Bool, readAt: Date?, exportUnavailable: Bool) = (false, nil, false)
     private var cursorStores: (discoveredAt: TimeInterval, databases: [URL])?
 
     init(
@@ -252,13 +254,15 @@ struct LocalHistoryChangeSchedule: Sendable {
         visibleInterval: TimeInterval = defaultVisibleInterval,
         hiddenInterval: TimeInterval = defaultHiddenInterval,
         batteryHiddenInterval: TimeInterval = defaultBatteryHiddenInterval,
-        discoveryInterval: TimeInterval = defaultDiscoveryInterval
+        discoveryInterval: TimeInterval = defaultDiscoveryInterval,
+        staleHistoryInterval: TimeInterval = defaultStaleHistoryInterval
     ) {
         self.sources = sources
         self.visibleInterval = visibleInterval
         self.hiddenInterval = hiddenInterval
         self.batteryHiddenInterval = batteryHiddenInterval
         self.discoveryInterval = discoveryInterval
+        self.staleHistoryInterval = staleHistoryInterval
     }
 
     /// Observe Cursor's meter snapshot after a quota pass. Cursor has no local token log, so a
@@ -274,8 +278,8 @@ struct LocalHistoryChangeSchedule: Sendable {
     }
 
     /// While Grok Build's export is unavailable, changes to usage saved on this Mac refresh its card.
-    mutating func observeCursorFallback(isNeeded: Bool, readAt: Date?) {
-        cursorFallback = (isNeeded, readAt)
+    mutating func observeCursorFallback(isNeeded: Bool, readAt: Date?, exportUnavailable: Bool? = nil) {
+        cursorFallback = (isNeeded, readAt, exportUnavailable ?? isNeeded)
     }
 
     /// Dictionary-backed counterpart of the closure API below, for callers that capture provider
@@ -479,29 +483,53 @@ struct LocalHistoryChangeSchedule: Sendable {
             changed.formUnion(stale)
             changed.formUnion(openCodeIDs)
         }
-        if let ids = byFamily["cursor"], cursorHasNewActivity {
+        if let ids = byFamily["cursor"] {
             let canRequest = lastRequestUptime["cursor"].map { uptime - $0 >= cursorCooldown } ?? true
             let lastFold = ids
                 .compactMap { historyRefreshedAt($0).flatMap { $0 <= now ? $0 : nil } }
                 .min() ?? .distantPast
-            if canRequest, now.timeIntervalSince(lastFold) >= cursorCooldown {
-                lastRequestUptime["cursor"] = uptime
-                cursorHasNewActivity = false
-                changed.formUnion(ids)
-            }
-        } else if let ids = byFamily["cursor"], cursorFallback.isNeeded, let home = sources.grokBuildLocalHome {
-            let readAt = cursorFallback.readAt
-            if let stale = Self.staleIDs(
-                providerIDs: ids,
-                minInterval: cursorCooldown,
-                lastRequest: lastRequestUptime["cursor"],
-                historyRefreshedAt: { _ in readAt },
-                now: now,
-                uptime: uptime,
-                sourceModifiedAt: { cursorLocalModifiedAt(home: home, uptime: uptime) }
-            ) {
-                lastRequestUptime["cursor"] = uptime
-                changed.formUnion(stale)
+            let cursorAuthenticated = lastCursorMeterSignature != nil && !cursorFallback.exportUnavailable
+            let cursorRecoveredWithFallback = cursorAuthenticated && cursorFallback.isNeeded
+            let exportOverdue = cursorAuthenticated
+                && (now.timeIntervalSince(lastFold) >= staleHistoryInterval || cursorRecoveredWithFallback)
+            if cursorHasNewActivity {
+                if canRequest, now.timeIntervalSince(lastFold) >= cursorCooldown {
+                    lastRequestUptime["cursor"] = uptime
+                    cursorHasNewActivity = false
+                    changed.formUnion(ids)
+                }
+            } else if exportOverdue {
+                if canRequest {
+                    lastRequestUptime["cursor"] = uptime
+                    changed.formUnion(ids)
+                }
+            } else if cursorAuthenticated, let home = sources.grokBuildLocalHome {
+                if let stale = Self.staleIDs(
+                    providerIDs: ids,
+                    minInterval: cursorCooldown,
+                    lastRequest: lastRequestUptime["cursor"],
+                    historyRefreshedAt: historyRefreshedAt,
+                    now: now,
+                    uptime: uptime,
+                    sourceModifiedAt: { cursorLocalModifiedAt(home: home, uptime: uptime) }
+                ) {
+                    lastRequestUptime["cursor"] = uptime
+                    changed.formUnion(stale)
+                }
+            } else if cursorFallback.isNeeded, let home = sources.grokBuildLocalHome {
+                let readAt = cursorFallback.readAt
+                if let stale = Self.staleIDs(
+                    providerIDs: ids,
+                    minInterval: cursorCooldown,
+                    lastRequest: lastRequestUptime["cursor"],
+                    historyRefreshedAt: { _ in readAt },
+                    now: now,
+                    uptime: uptime,
+                    sourceModifiedAt: { cursorLocalModifiedAt(home: home, uptime: uptime) }
+                ) {
+                    lastRequestUptime["cursor"] = uptime
+                    changed.formUnion(stale)
+                }
             }
         }
         return changed
@@ -888,7 +916,7 @@ actor LocalHistoryChangeProbe {
         schedule.observeCursorSnapshot(snapshot)
     }
 
-    func observeCursorFallback(isNeeded: Bool, readAt: Date?) {
-        schedule.observeCursorFallback(isNeeded: isNeeded, readAt: readAt)
+    func observeCursorFallback(isNeeded: Bool, readAt: Date?, exportUnavailable: Bool? = nil) {
+        schedule.observeCursorFallback(isNeeded: isNeeded, readAt: readAt, exportUnavailable: exportUnavailable)
     }
 }

@@ -221,6 +221,10 @@ final class WidgetDataStore {
             result[id] = card
             result[id]?.usageHistory = usage
         }
+        if let local, let current = result[id] {
+            let refreshedAt = [current.historyRefreshedAt, local.refreshedAt].compactMap { $0 }.max()
+            result[id]?.historyRefreshedAt = refreshedAt
+        }
         return result
     }
 
@@ -242,11 +246,11 @@ final class WidgetDataStore {
     }
 
     /// When Grok Build's local usage was last read, while its export is unavailable.
-    var grokBuildFallback: (isNeeded: Bool, readAt: Date?) {
+    var grokBuildFallback: (isNeeded: Bool, readAt: Date?, exportUnavailable: Bool) {
         let id = GrokBuildAccountHistory.providerID
         let unavailable = providerErrors[id] != nil || localSnapshots[id]?.historyWarning != nil
         let readAt = [grokBuildLocalHistory?.refreshedAt, grokBuildLocalAttemptAt].compactMap { $0 }.max()
-        return (unavailable || grokBuildLocalHistory != nil, readAt)
+        return (unavailable || grokBuildLocalHistory != nil, readAt, unavailable)
     }
 
     /// New local Grok Build usage should not wait out the backoff from its failed sign-in.

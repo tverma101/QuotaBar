@@ -143,31 +143,64 @@ struct GenerationSpeedProviderCard: View {
 
     // MARK: - Models
 
-    /// Names the model the figures and the line belong to.
+    /// Names the model the figures and the line belong to. The full model name wins over
+    /// the comparison period, dropping "vs Yesterday" or moving it below before truncating.
     private var shownModel: some View {
         let model = shown
         let isOnlyModel = analytics.models.count <= 1
         let change = isOnlyModel && (model?.id ?? "").isEmpty ? analytics.change : model?.change
-        return HStack(spacing: 8) {
-            Text((model.flatMap { modelNames[$0.id] ?? $0.name } ?? "Unattributed") + (model?.isRequested == true ? " · requested" : ""))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if let model, !model.id.isEmpty {
-                Button {
-                    editingModel = editingModel == model.id ? nil : model.id
-                } label: {
-                    Image(systemName: "pencil").frame(width: 18, height: 18).contentShape(Rectangle())
+        let comparison = selection.previousLabel
+        let title = (model.flatMap { modelNames[$0.id] ?? $0.name } ?? "Unattributed")
+            + (model?.isRequested == true ? " · requested" : "")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                Text(title).fixedSize()
+                editModelButton(for: model)
+                Spacer(minLength: 2)
+                if let change, let comparison {
+                    GenerationSpeedChangeBadge(change: change, comparedTo: comparison, density: density)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Edit Model Name")
             }
-            Spacer(minLength: 4)
-            if let change, let comparison = selection.previousLabel {
-                GenerationSpeedChangeBadge(change: change, comparedTo: comparison, density: density)
+            if let change, let comparison {
+                HStack(spacing: 4) {
+                    Text(title).fixedSize()
+                    editModelButton(for: model)
+                    Spacer(minLength: 2)
+                    GenerationSpeedChangeBadge(change: change, comparedTo: comparison, isCompact: true, density: density)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .top, spacing: 4) {
+                    Text(title)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                    editModelButton(for: model)
+                    Spacer(minLength: 0)
+                }
+                if let change, let comparison {
+                    GenerationSpeedChangeBadge(change: change, comparedTo: comparison, density: density)
+                }
             }
         }
         .font(.system(size: density.supportingPointSize))
         .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func editModelButton(for model: GenerationSpeedAnalytics.Model?) -> some View {
+        if let model, !model.id.isEmpty {
+            Button {
+                editingModel = editingModel == model.id ? nil : model.id
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: density.supportingPointSize - 1))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Edit Model Name")
+        }
     }
 
     private var modelList: some View {
@@ -243,11 +276,11 @@ private struct GenerationSpeedModelRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                // The full name wins over the count when a row can't hold both.
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                // The full name wins over the count when a row can't hold both, wrapping before truncating.
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        name.fixedSize()
+                        singleLineName.fixedSize()
                         Text(model.totals.samples.formatted() + notes.map { " · \($0)" }.joined())
                             .font(.system(size: density.supportingPointSize - 0.5))
                             .foregroundStyle(.secondary)
@@ -255,7 +288,8 @@ private struct GenerationSpeedModelRow: View {
                             .accessibilityLabel(GenerationSpeedFormat.responses(model.totals.samples)
                                 + notes.map { ", \($0)" }.joined())
                     }
-                    name
+                    singleLineName.fixedSize()
+                    wrappedName
                 }
                 Spacer(minLength: 4)
                 if let change = model.change, let comparison {
@@ -291,11 +325,18 @@ private struct GenerationSpeedModelRow: View {
         (model.isRequested ? ["requested"] : []) + (countsWaiting ? ["incl. wait"] : [])
     }
 
-    private var name: some View {
+    private var singleLineName: some View {
         Text(label)
             .font(.system(size: density.supportingPointSize + 0.5, weight: isShown ? .semibold : .regular))
             .lineLimit(1)
+    }
+
+    private var wrappedName: some View {
+        Text(label)
+            .font(.system(size: density.supportingPointSize + 0.5, weight: isShown ? .semibold : .regular))
+            .lineLimit(2)
             .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func value(_ focus: GenerationSpeedFocus) -> Double? { model.value(focus) }

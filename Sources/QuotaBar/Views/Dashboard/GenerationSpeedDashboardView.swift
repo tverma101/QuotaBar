@@ -105,7 +105,11 @@ struct GenerationSpeedDashboardView: View {
                         includePoints: true
                     ).scan()
                 }
-                if let section = store.focusedSection, !Task.isCancelled { focus(section, proxy: proxy) }
+                if let section = store.focusedSection, !Task.isCancelled {
+                    // Let SwiftUI commit newly-loaded LazyVStack cards before scrolling to one below the fold.
+                    try? await Task.sleep(for: .milliseconds(30))
+                    if !Task.isCancelled { focus(section, proxy: proxy) }
+                }
             }
             .onChange(of: store.focusedSection) { _, section in
                 if let section, store.report != nil { focus(section, proxy: proxy) }

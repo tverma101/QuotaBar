@@ -92,4 +92,59 @@ final class ModelNameSettingTests: XCTestCase {
         XCTAssertEqual(analytics.models.first?.id, id)
         XCTAssertEqual(analytics.models.first?.value(.speed), 80)
     }
+
+    @MainActor
+    func testSpeedCardKeepsLongModelNameReadableAlongsideChangeBadge() async throws {
+        let suite = "ModelNameSettingTests.width.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = TestLocalInstant.date(2026, 10, 5, 12)
+        let id = "deepseek-v4.1-flash-1214"
+        let todayTotals = GenerationSpeedTotals(tokens: 1_000, seconds: 10, samples: 12)
+        let yesterdayTotals = GenerationSpeedTotals(tokens: 1_200, seconds: 10, samples: 12)
+        let reading = GenerationSpeedReading(
+            today: todayTotals,
+            yesterday: yesterdayTotals,
+            models: .init(today: [id: todayTotals], yesterday: [id: yesterdayTotals]),
+            points: [
+                .init(finishedMs: Int64(now.timeIntervalSince1970 * 1000) - 100, durationMs: 1_000, outputTokens: 100, model: 0)
+            ],
+            pointModels: [id]
+        )
+        let analytics = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: .current)
+        let view = GenerationSpeedProviderCard(
+            section: .init(id: .custom("fixture"), title: "Factory", reading: reading),
+            analytics: analytics, selection: .init(preset: .today), isHighlighted: false, density: .regular
+        )
+        .defaultAppStorage(defaults)
+        .environment(\.colorScheme, .dark)
+        .padding(14)
+        .frame(width: 320, height: 360, alignment: .top)
+        .background(Color(red: 0.09, green: 0.09, blue: 0.11))
+        let clamp = MenuBarPopover.clampHeight, apply = MenuBarPopover.applyHeight
+        let panel = HeadlessPanel(rootView: AnyView(view), timing: .fast) { _ in }
+        defer {
+            panel.screen.windows.forEach { $0.orderOut(nil) }
+            panel.screen.stop()
+            MenuBarPopover.clampHeight = clamp
+            MenuBarPopover.applyHeight = apply
+        }
+        try await panel.settle()
+        let window = try XCTUnwrap(panel.screen.windows.first)
+        window.setContentSize(NSSize(width: 320, height: 360))
+        try await panel.settle()
+
+        let elements = panel.elements()
+        let nameElement = try XCTUnwrap(elements.first { $0.label == id })
+        let fullWidth = (id as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: DensitySetting.regular.supportingPointSize)
+        ]).width
+        XCTAssertGreaterThanOrEqual(
+            nameElement.frame.width,
+            fullWidth - 1,
+            "model name should stay untruncated instead of collapsing beside the comparison badge"
+        )
+        XCTAssertTrue(elements.contains { $0.label == "Edit Model Name" })
+        XCTAssertTrue(elements.contains { $0.label.contains("slower than Yesterday") })
+    }
 }
