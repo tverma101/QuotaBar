@@ -53,7 +53,7 @@ For any provider below:
 4. **Save** — the row probes independently.
 
 Pasted credentials **override** env vars and local files for **that instance only**.
-If multiple accounts refresh in the app at the same time, their rotated credentials are saved independently.
+If multiple accounts refresh in the app at the same time, their rotated credentials are saved independently. Renaming an account preserves its latest stored credentials, even during a refresh. An edit cannot recreate an account that has already been removed.
 
 ---
 
