@@ -36,6 +36,7 @@ struct ProviderHeaderInfo: Equatable {
 final class WidgetDataStore {
     @ObservationIgnored private var currencyPrecisions: [String: Int] = [:]
     private let registry: WidgetRegistry
+    private let presentedProviders: [Provider]
     private let providersByID: [String: ProviderRuntime]
 
     /// The display name of a registered provider, used by presentation-layer account pooling
@@ -571,6 +572,8 @@ final class WidgetDataStore {
         precondition(slowProviderRefreshThreshold >= 0)
         precondition(providerRefreshTimeout > 0)
         self.registry = registry
+        let presentedProviders = registry.providers.filter { !backendOnlyProviderIDs.contains($0.id) }
+        self.presentedProviders = presentedProviders
         self.providersByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
         self.cache = cache
         self.defaults = defaults
@@ -612,12 +615,13 @@ final class WidgetDataStore {
         let retentionDate = now()
         let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
         cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
-        let registeredIDs = registry.providers.map(\.id)
+        // Backend-only accounts can keep their saved usage after their quota cards go away.
+        let presentedIDs = presentedProviders.map(\.id)
         self.retiredSourceHistory = cache.retainedHistories(
-            registeredIDs: Set(registeredIDs), accountRecords: savedAccountRecords,
+            presentedIDs: Set(presentedIDs), accountRecords: savedAccountRecords,
             liveIdentityKeys: providerIdentityKeys
         )
-        var loaded = cache.loadSnapshots(providerIDs: registeredIDs.filter { !backendOnlyProviderIDs.contains($0) })
+        var loaded = cache.loadSnapshots(providerIDs: presentedIDs)
         for cardID in Array(loaded.keys) where cache.hasStaleAccountStamp(
             providerID: cardID,
             currentIdentityKey: providerIdentityKeys[cardID]
@@ -2590,7 +2594,7 @@ final class WidgetDataStore {
         }
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
-        let spendProviders = registry.providers.filter {
+        let spendProviders = presentedProviders.filter {
             spendCapableIDs.contains($0.id)
                 && (showsDisabledProviderUsage() || isProviderEnabled($0.id))
         } + includedRetainedHistory.map(\.provider)

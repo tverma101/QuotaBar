@@ -81,6 +81,62 @@ final class CodexAccountLinkPolicyTests: XCTestCase {
         XCTAssertTrue(layout.placed.contains { $0.descriptorID.hasPrefix("codex.") })
     }
 
+    func testSavedUsageCountsWhileAFreeLinkIsHiddenAndAfterItExpires() throws {
+        let defaults = try scratchDefaults()
+        let policy = CodexAccountLinkPolicy(defaults: defaults)
+        let provider = CodexProvider.makeProvider(id: "codex")
+        let identity = "former-paid-account"
+        let identities = [provider.id: identity]
+        let records = [ProviderAccountRecord(id: provider.id, family: "codex", identityKey: identity, sources: [])]
+        let tokens = 36_000_000_000
+        let usage = ProviderUsageHistory(series: .init(daily: [
+            .init(date: DailyUsageAccumulator.dayKey(from: firstCheck), totalTokens: tokens, costUSD: 12)
+        ]))
+        let cached = ProviderSnapshot(
+            providerID: provider.id, displayName: provider.displayName, plan: "Free",
+            lines: [.progress(label: "Weekly", used: 50, limit: 100, format: .percent)],
+            refreshedAt: firstCheck, usageHistory: usage
+        )
+        let cache = ProviderSnapshotCache(userDefaults: defaults, now: { self.firstCheck })
+        cache.store(cached, producedByIdentityKey: identity, now: firstCheck)
+        policy.seedFromCache(identities: identities, cache: cache, now: firstCheck)
+
+        func makeStore(at date: Date, discovered: Bool = true) -> WidgetDataStore {
+            let backendOnlyIDs = policy.backendOnlyIDs(for: discovered ? identities : [:], now: date)
+            let registry = WidgetRegistry(
+                providers: discovered ? [provider] : [],
+                descriptors: discovered ? WidgetDescriptor.spendTiles(provider: provider) : []
+            )
+            return WidgetDataStore(
+                registry: registry, providers: [], cache: cache, defaults: defaults,
+                isProviderEnabled: { !backendOnlyIDs.contains($0) }, now: { date },
+                providerIdentityKeys: discovered ? identities : [:], savedAccountRecords: records,
+                backendOnlyProviderIDs: backendOnlyIDs
+            )
+        }
+
+        XCTAssertEqual(policy.status(identity: identity, now: firstCheck).state, .linkOnly)
+        let linked = makeStore(at: firstCheck)
+        linked.startPeriodicRenderRefresh()
+        XCTAssertNil(linked.snapshots[provider.id])
+        XCTAssertEqual(linked.includedRetainedHistory.map(\.usage.series.daily), [usage.series.daily])
+        XCTAssertEqual(linked.totalSpendByPeriod[.today]?.totalTokens, Double(tokens))
+        XCTAssertEqual(linked.totalSpendByPeriod[.today]?.totalUSD, 12)
+
+        let expiry = firstCheck.addingTimeInterval(30 * day)
+        XCTAssertEqual(policy.status(identity: identity, now: expiry).state, .removed)
+        for discovered in [true, false] {
+            let expired = makeStore(at: expiry, discovered: discovered)
+            XCTAssertNil(expired.snapshots[provider.id])
+            XCTAssertEqual(expired.includedRetainedHistory.map(\.usage.series.daily), [usage.series.daily])
+        }
+
+        policy.observe(snapshot(plan: "Plus", at: expiry), identity: identity, now: expiry)
+        let upgraded = makeStore(at: expiry)
+        XCTAssertEqual(upgraded.snapshots[provider.id]?.usageHistory?.series.daily, usage.series.daily)
+        XCTAssertTrue(upgraded.includedRetainedHistory.isEmpty)
+    }
+
     private func scratchDefaults() throws -> UserDefaults {
         let suite = "QuotaBarTests.CodexAccountLinkPolicy.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

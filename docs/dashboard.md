@@ -192,6 +192,7 @@ In the provider detail, **Always Visible** metrics appear on the dashboard card 
 - **Auto-Use Expiring Resets** (off by default) redeems eligible Codex credits shortly before they expire. See [auto-use behavior](codex-auto-reset.md).
 
 Free Codex accounts stay linked in the background for 30 days and do not contribute to the pooled card.
+Their saved usage still counts in Usage History and Total Spend after the link expires.
 Use `quotabar accounts list` to check their link status.
 
 Drag metrics directly on the dashboard within a provider or across the caret boundary while the card is open. Dragging a provider header opens the compact provider-order list. On a Force Touch trackpad you'll feel a light tap each time the dragged item snaps into a new slot.

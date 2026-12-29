@@ -30,10 +30,11 @@ Your login works for the card this way: QuotaBar reads the account's own Codex h
 The pooled card flags an exhausted Weekly limit even when that account's Session meter has room left. The **Resets** row groups connected accounts' reset credits. Select an account to see its own credits and expirations.
 The pooled card's spend periods and usage trend include local history from all accounts shown on the card.
 
-QuotaBar keeps verified Free accounts linked in the background for 30 days. Their quotas, spend, and
-menu-bar rows stay hidden, so they do not change the pooled card. If QuotaBar detects an upgrade
-before expiry, the account returns to the dashboard with its saved layout. At expiry, the link stops
-checking the account. Use `quotabar accounts list` to see its expiry or `quotabar accounts restore codex
+QuotaBar keeps verified Free accounts linked in the background for 30 days. Their quota meters and
+menu-bar rows stay hidden. Their saved usage still counts in Usage History and Total Spend, including
+after the link expires. If QuotaBar detects an upgrade before expiry, the account returns to the
+dashboard with its saved layout. At expiry, the link stops checking the account. Use
+`quotabar accounts list` to see its expiry or `quotabar accounts restore codex
 <account-id>` to check an expired link again. QuotaBar leaves the Codex login and files in place.
 
 With two or more Router account homes, each account scans the shared `~/.codex` tree for rollouts tagged with its own creator ID. Only the default login includes untagged files. This includes direct sessions that bypass Router, even when their account has no rollouts in its private folder.

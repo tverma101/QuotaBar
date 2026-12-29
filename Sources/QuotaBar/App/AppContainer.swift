@@ -190,9 +190,7 @@ final class AppContainer {
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
             providerIdentityKeys: providerIdentityKeys,
-            savedAccountRecords: ProviderAccountsStore().records.filter {
-                $0.family != "codex" || codexLinks.status(identity: $0.identityKey).state == .dashboard
-            },
+            savedAccountRecords: ProviderAccountsStore().records,
             backendOnlyProviderIDs: backendOnlyIDs
         )
         dataStore.startPeriodicRenderRefresh()

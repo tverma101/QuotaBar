@@ -228,11 +228,12 @@ Accounts on Dashboard** is off. `remove` only stops tracking the folder; it neve
 Output is JSON, and errors exit nonzero.
 
 Use the exact account ID from `accounts list` to control one Codex account. `link-only` keeps its
-connection available in the background while hiding its card, usage, and menu-bar rows. `automatic`
+connection available in the background while hiding its card and menu-bar rows. `automatic`
 returns it to the plan-based default. When QuotaBar first verifies a Free plan, it hides the account
 and gives the link 30 days to upgrade. An expired link stops checking the account and appears as
-`removed` in the CLI. `restore` starts a new check and keeps a still-Free account hidden for a new
-30-day window. These commands preserve the original Codex sign-in and files.
+`removed` in the CLI. Saved usage continues to count in Usage History and Total Spend. `restore`
+starts a new check and keeps a still-Free account hidden for a new 30-day window. These commands
+preserve the original Codex sign-in and files.
 
 ## Custom Provider Usage on macOS
 
