@@ -172,6 +172,10 @@ describe("freebuff plugin", () => {
     ["invalid JSON", () => "{not-json"],
     ["oversized JSON", oversizedMetrics],
     ["oversized whitespace", () => " ".repeat(65537)],
+    ["string metrics root", () => JSON.stringify("not a metrics object")],
+    ["array metrics root", () => "[]"],
+    ["boolean metrics root", () => "false"],
+    ["numeric metrics root", () => "123"],
     ["negative input count", () => JSON.stringify({ usage: { inputTokens: -1, outputTokens: 1 } })],
     ["missing output count", () => JSON.stringify({ usage: { inputTokens: 1 } })],
     ["non-object usage", () => JSON.stringify({ usage: "invalid" })],
@@ -251,14 +255,17 @@ describe("freebuff plugin", () => {
     }
   })
 
-  it("rechecks a prior cached assistant token value that lost its original JSON type", async () => {
+  it.each([
+    [1, JSON.stringify({ usage: { inputTokens: true, outputTokens: 2 } }), 3],
+    [2, "false", null],
+  ])("rechecks prior desktop receipt schema %s that lost its original JSON type", async (version, metrics, tokens) => {
     const ctx = makeCtx()
     setEnv(ctx, { HOME: "/home/user" })
     ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
-    const db = sqliteAssistantDesktop(ctx, [{ metrics: JSON.stringify({ usage: { inputTokens: true, outputTokens: 2 } }) }], false)
+    const db = sqliteAssistantDesktop(ctx, [{ metrics }], false)
     ctx.host.fs.writeText(ctx.app.pluginDataDir + "/history-v1.json", JSON.stringify({ account: null, runs: {}, chats: {}, desktopFound: true,
-      desktopReceiptVersion: 1, desktopAttempt: Date.parse(ctx.nowIso) - 1000,
-      desktop: [{ id: "thread:1", stamp: new Date(2026, 1, 2, 10).getTime(), tokens: 3, partial: false }],
+      desktopReceiptVersion: version, desktopAttempt: Date.parse(ctx.nowIso) - 1000,
+      desktop: [{ id: "thread:1", stamp: new Date(2026, 1, 2, 10).getTime(), tokens, partial: tokens === null }],
     }))
     try {
       const plugin = await loadPlugin()
@@ -333,7 +340,7 @@ describe("freebuff plugin", () => {
     ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
     const db = sqliteAssistantDesktop(ctx, [
       { metrics: null }, { metrics: "" }, { metrics: " \t\n" },
-      { metrics: "{}" }, { metrics: JSON.stringify({ usage: null, usageIncomplete: true }) },
+      { metrics: "{}" }, { metrics: "null" }, { metrics: JSON.stringify({ usage: null, usageIncomplete: true }) },
     ], false)
     try {
       const result = (await loadPlugin()).probe(ctx)

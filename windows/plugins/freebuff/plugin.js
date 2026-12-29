@@ -12,7 +12,7 @@
   var HISTORY_COOLDOWN = 5 * 60 * 1000
   var MAX_HISTORY_RECEIPTS = 10000
   var MAX_HISTORY_BYTES = 2 * 1024 * 1024
-  var DESKTOP_RECEIPT_VERSION = 2
+  var DESKTOP_RECEIPT_VERSION = 3
 
   function isAbsolutePath(p) {
     return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)
@@ -192,7 +192,8 @@
           "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
           "m.ts AS stamp, m.metrics_json AS metrics, 0 AS malformed_manager, 1 AS is_message," +
           " CASE WHEN m.metrics_json IS NULL THEN 0 WHEN length(m.metrics_json) > 65536 THEN 1" +
-          " WHEN trim(m.metrics_json, char(9,10,13,32)) = '' THEN 0 WHEN json_valid(m.metrics_json) IS NOT 1 THEN 1 ELSE 0 END AS malformed_message" +
+          " WHEN trim(m.metrics_json, char(9,10,13,32)) = '' THEN 0 WHEN json_valid(m.metrics_json) IS NOT 1 THEN 1" +
+          " WHEN json_type(m.metrics_json) NOT IN ('object','null') THEN 1 ELSE 0 END AS malformed_message" +
           " FROM messages m JOIN threads t ON t.id = m.thread_id" +
           " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
         if (managers.length) {
