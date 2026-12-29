@@ -1,3 +1,4 @@
+import { probeStartFailedIds } from "@/lib/probe-start-error"
 import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
 import { useCallback } from "react"
 import type { PluginMeta } from "@/lib/plugin-types"
@@ -80,11 +81,6 @@ export function useSettingsPluginActions({
 
     if (wasDisabled) {
       disabled.delete(id)
-      setLoadingForPlugins([id])
-      startBatch([id]).catch((error) => {
-        console.error("Failed to start probe for enabled plugin:", error)
-        setErrorForPlugins([id], "Failed to start probe")
-      })
     } else {
       disabled.add(id)
     }
@@ -94,6 +90,13 @@ export function useSettingsPluginActions({
       disabled: Array.from(disabled),
     }
     setPluginSettings(nextSettings)
+    if (wasDisabled) {
+      setLoadingForPlugins([id])
+      startBatch([id]).catch((error) => {
+        console.error("Failed to start probe for enabled plugin:", error)
+        setErrorForPlugins(probeStartFailedIds(error, [id]), "Failed to start probe")
+      })
+    }
     scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
     await savePluginSettings(nextSettings).catch((error) => {
       console.error("Failed to save plugin toggle:", error)
@@ -278,7 +281,7 @@ export function useSettingsPluginActions({
       setLoadingForPlugins(newlyEnabled)
       void startBatch(newlyEnabled).catch((error) => {
         console.error("Failed to start probes for enabled providers:", error)
-        setErrorForPlugins(newlyEnabled, "Failed to start probe")
+        setErrorForPlugins(probeStartFailedIds(error, newlyEnabled), "Failed to start probe")
       })
       return saved
     })
