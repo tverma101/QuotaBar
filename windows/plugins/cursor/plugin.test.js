@@ -3025,6 +3025,161 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
     }
   })
 
+  async function loadNightlyPlugin() {
+    await import("../cursor-nightly/plugin.js")
+    return globalThis.__openusage_plugin
+  }
+
+  function nightlyCtx() {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "cursor-nightly", baseProviderId: "cursor-nightly" }
+    ctx.host.cursorPaths = { resolveStateDb: vi.fn(() => null) }
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => null)
+    mockApi(ctx)
+    return ctx
+  }
+
+  it("does not read Stable DB when Nightly has no resolved installation", async () => {
+    try {
+      const ctx = nightlyCtx()
+      const token = makeJwt({ exp: 9999999999, sub: "fixture-stable-db" })
+      ctx.host.sqlite.query.mockImplementation((path, sql) =>
+        path.includes("/Cursor/") && sql.includes("accessToken") ? JSON.stringify([{ value: token }]) : "[]"
+      )
+      const plugin = await loadNightlyPlugin()
+      expect(() => plugin.probe(ctx)).toThrow("Not logged in")
+      expect(ctx.host.sqlite.query.mock.calls.every(([path]) => !path.includes("/Cursor/"))).toBe(true)
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it("does not use the shared Stable CLI keychain when Nightly is missing", async () => {
+    try {
+      const ctx = nightlyCtx()
+      ctx.host.keychain.readGenericPassword.mockImplementation(service =>
+        service === "cursor-access-token" ? makeJwt({ exp: 9999999999, sub: "fixture-stable-cli" }) : null
+      )
+      const plugin = await loadNightlyPlugin()
+      expect(() => plugin.probe(ctx)).toThrow("Not logged in")
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it("keeps readable Nightly DB credentials even when Stable CLI has another account", async () => {
+    try {
+      const ctx = nightlyCtx()
+      const path = "C:/fixture/Cursor Nightly/User/globalStorage/state.vscdb"
+      const nightly = makeJwt({ exp: 9999999999, sub: "fixture-nightly" })
+      ctx.host.cursorPaths.resolveStateDb.mockReturnValue(path)
+      ctx.host.sqlite.query.mockImplementation((db, sql) => {
+        if (db !== path) throw new Error("Unexpected DB")
+        if (sql.includes("accessToken")) return JSON.stringify([{ value: nightly }])
+        if (sql.includes("stripeMembershipType")) return JSON.stringify([{ value: "free" }])
+        return "[]"
+      })
+      ctx.host.keychain.readGenericPassword.mockImplementation(service =>
+        service === "cursor-access-token" ? makeJwt({ exp: 9999999999, sub: "fixture-stable-cli" }) : null
+      )
+      ;(await loadNightlyPlugin()).probe(ctx)
+      const sent = ctx.host.http.request.mock.calls.map(bearerOf).filter(Boolean)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.every(header => header === "Bearer " + nightly)).toBe(true)
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it("honors an explicit Nightly account credential without touching machine auth", async () => {
+    try {
+      const ctx = nightlyCtx()
+      const explicit = makeJwt({ exp: 9999999999, sub: "fixture-explicit" })
+      ctx.host.credentials = { get: vi.fn(() => JSON.stringify({ accessToken: explicit })) }
+      ;(await loadNightlyPlugin()).probe(ctx)
+      const sent = ctx.host.http.request.mock.calls.map(bearerOf).filter(Boolean)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.every(header => header === "Bearer " + explicit)).toBe(true)
+      expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it.each(["cursor", "cursor-nightly"])("does not discover machine credentials for a missing saved %s account", async (provider) => {
+    try {
+      const ctx = provider === "cursor-nightly" ? nightlyCtx() : makeCtx()
+      ctx.account = { instanceId: provider + ":work", baseProviderId: provider }
+      ctx.host.credentials = { get: vi.fn(() => null) }
+      ctx.host.cursorPaths = { resolveStateDb: vi.fn(() => "C:/fixture/base/state.vscdb") }
+      ctx.host.fs.firstExistingAppSupport = vi.fn(() => "C:/fixture/base/auth.json")
+      ctx.host.sqlite.query.mockImplementation((db, sql) => sql.includes("accessToken")
+        ? JSON.stringify([{ value: makeJwt({ exp: 9999999999, sub: "fixture-base" }) }]) : "[]")
+      ctx.host.keychain.readGenericPassword.mockReturnValue("fixture-base-cli-key")
+      mockApi(ctx)
+      const plugin = await (provider === "cursor-nightly" ? loadNightlyPlugin() : loadPlugin())
+      expect(() => plugin.probe(ctx)).toThrow(/No saved .*credential for this account/)
+      expect(ctx.host.cursorPaths.resolveStateDb).not.toHaveBeenCalled()
+      expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+      expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it.each(["cursor", "cursor-nightly"])("preserves a valid saved %s extra account without machine discovery", async (provider) => {
+    try {
+      const ctx = provider === "cursor-nightly" ? nightlyCtx() : makeCtx()
+      ctx.account = { instanceId: provider + ":work", baseProviderId: provider }
+      const explicit = makeJwt({ exp: 9999999999, sub: "fixture-explicit" })
+      ctx.host.credentials = { get: vi.fn(() => JSON.stringify({ accessToken: explicit })) }
+      ctx.host.fs.firstExistingAppSupport = vi.fn()
+      mockApi(ctx)
+      const plugin = await (provider === "cursor-nightly" ? loadNightlyPlugin() : loadPlugin())
+      plugin.probe(ctx)
+      const sent = ctx.host.http.request.mock.calls.map(bearerOf).filter(Boolean)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.every(header => header === "Bearer " + explicit)).toBe(true)
+      expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+      expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  for (const provider of ["cursor", "cursor-nightly"]) {
+    it.each([
+      ["refresh authentication", null, {status: 401, bodyText: "{}"}, null, "Token expired"],
+      ["refresh logout", null, {status: 401, bodyText: '{"shouldLogout":true}'}, null, "Session expired"],
+      ["refresh body logout", null, {status: 200, bodyText: '{"shouldLogout":true}'}, null, "Session expired"],
+      ["refresh unavailable", null, {status: 500, bodyText: "{}"}, null, "Not logged in"],
+      ["usage authentication", "access", null, {status: 401, bodyText: "{}"}, "Token expired"],
+      ["Connect fallback", "access", null, {status: 400, bodyText: "{}"}, "Cursor Connect API rejected usage"],
+      ["usage summary fallback", "access", null, {status: 400, bodyText: '{"message":"Usage summary is not enabled"}'}, "Usage summary is not enabled"],
+    ])(`${provider} %s failure directs users to their own installation`, async (label, auth, refreshResponse, usageResponse, expected) => {
+      try {
+        const ctx = provider === "cursor-nightly" ? nightlyCtx() : makeCtx()
+        ctx.account = { instanceId: provider, baseProviderId: provider }
+        const credential = auth === "access"
+          ? { accessToken: makeJwt({ exp: 9999999999, sub: "fixture-authenticated" }) }
+          : { refreshToken: "fixture-refresh" }
+        ctx.host.credentials = { get: vi.fn(() => JSON.stringify(credential)) }
+        ctx.host.http.request.mockImplementation(opts => {
+          if (String(opts.url).includes("/oauth/token")) return refreshResponse || { status: 500, bodyText: "{}" }
+          if (String(opts.url).includes("GetCurrentPeriodUsage")) return usageResponse || { status: 500, bodyText: "{}" }
+          return { status: 200, bodyText: "{}" }
+        })
+        const plugin = await (provider === "cursor-nightly" ? loadNightlyPlugin() : loadPlugin())
+        let message = ""
+        try { plugin.probe(ctx) } catch (error) { message = String(error) }
+        expect(message).toContain(expected)
+        if (provider === "cursor-nightly") {
+          expect(message).toContain("Sign in to Grok Build Nightly.")
+          expect(message).not.toContain("agent login")
+        } else {
+          expect(message).toContain("agent login")
+          expect(message).not.toContain("Grok Build Nightly")
+        }
+      } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+    })
+  }
+
   it("keeps preferring readable state.vscdb tokens over the CLI file", async () => {
     const ctx = makeCtx()
     const dbAccess = makeJwt({ exp: 9999999999, sub: "user_db" })

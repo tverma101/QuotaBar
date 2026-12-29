@@ -204,4 +204,4 @@ Progress lines include:
 | Unparseable response   | "Could not parse usage data."                                                            |
 | Network error          | "Request failed. Check your connection."                                                 |
 
-
+Legacy subscription, free-tool-call and hourly search meters require a measured valid request count. Unknown counts do not display as zero; a genuine measured zero remains valid.
