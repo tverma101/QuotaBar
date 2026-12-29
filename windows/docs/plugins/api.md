@@ -65,6 +65,7 @@ host.fs.listDir(path: string): string[]  // Throws if directory cannot be opened
 
 - `~` expands to the user's home directory
 - `~/foo` expands to `$HOME/foo`
+- `host.fs.firstExistingAppSupport(relative)` returns the first existing application-support path. On Windows it checks the actual Roaming AppData known folder first (including redirected profiles), then the conventional `~/AppData/Roaming` path and the older Linux/macOS compatibility paths. Other platforms retain their existing search order.
 
 ### Error Handling
 

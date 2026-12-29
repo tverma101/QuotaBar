@@ -970,6 +970,23 @@ describe("perplexity plugin — cookie auth (Windows/Linux)", () => {
     expect(result.lines).toEqual([{ type: "text", label: "API credits", value: "$0.00" }])
   })
 
+  it("does not turn an unknown balance or exact remaining count into zero", async () => {
+    const ctx = makeCtx()
+    mockCookieCredential(ctx, SESSION_JWE)
+    mockWebApi(ctx, {
+      credits: { balance_cents: null, balanceCents: 500 },
+      status: { modes: {
+        pro_search: { available: true, remaining_detail: { kind: "exact", remaining: null } },
+        agentic_research: { available: false, remaining_detail: { kind: "exact", remaining: 0 } },
+      } },
+      authSession: null,
+    })
+    const { lines } = (await loadPlugin()).probe(ctx)
+    expect(lines.find(l => l.label === "API credits").value).toBe("$5.00")
+    expect(lines.find(l => l.label === "Queries").value).toBe("available")
+    expect(lines.find(l => l.label === "Agentic Research").value).toBe("0 remaining")
+  })
+
   it("falls back to the computer-submit-gate balance when billing/credits is unavailable", async () => {
     const ctx = makeCtx()
     mockCookieCredential(ctx, SESSION_JWE)

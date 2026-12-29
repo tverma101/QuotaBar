@@ -4,14 +4,14 @@
 
 - **Protocol:** JSON-RPC (`POST /api/internal`)
 - **URL:** `https://ampcode.com/api/internal`
-- **Auth:** API key from Amp CLI (`~/.local/share/amp/secrets.json`)
+- **Auth:** saved QuotaBar account API key, `AMP_API_KEY`, or Amp CLI (`~/.local/share/amp/secrets.json`)
 - **Tier:** Free (daily replenishing quota) and/or individual credits
 
 ## Authentication
 
 ### Credential Source
 
-The plugin reads the API key automatically from `~/.local/share/amp/secrets.json`, created by Amp CLI when you sign in. No manual setup required.
+The plugin uses a saved QuotaBar account API key first. For the base Amp card, a nonblank `AMP_API_KEY` environment variable takes precedence over `~/.local/share/amp/secrets.json`, which Amp CLI creates when you sign in. Additional configured accounts must use their own saved API key; they never inherit the machine's environment or CLI sign-in.
 
 ```json
 {
