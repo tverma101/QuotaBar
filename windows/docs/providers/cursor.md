@@ -28,9 +28,9 @@ If a confirmed Team plan reports only its used percentage, QuotaBar shows it wit
 | Grok Bot | `GetSandUsageStatus` | detail | percent | Optional weekly allowance. Skipped when pooled or included is 0. Fetch failure never drops primary usage |
 | Requests | `/api/usage` (enterprise) | overview | count | Enterprise accounts only; unchanged from previous behavior |
 | MTD usage | `GET /api/dashboard/export-usage-events-csv` | overview | text | Month-to-date tokens and cost from Cursor dashboard billing export (cached ~45 min). Complements transcript-based **Activity trend**. |
-
-Machine-wide transcript activity is never attributed to additional configured account cards. Their account-scoped billing export and quota remain available.
 | On-demand | `spendLimitUsage` | detail | dollars | Only when individual or pooled limit > 0 |
+
+New refreshes do not attribute machine-wide transcript activity to additional configured cards; existing stored history is unchanged. Their account-scoped billing export and quota remain available.
 
 **Enterprise flow** remains request-based via the REST `/api/usage` endpoint -- unchanged.
 
