@@ -428,6 +428,37 @@ describe("synthetic plugin", () => {
       expect(ctx.host.http.request).not.toHaveBeenCalled();
     });
 
+    it("requires a saved key for an extra account before any machine discovery", () => {
+      const ctx = makeCtx();
+      ctx.account = { instanceId: "synthetic:fixture", baseProviderId: "synthetic" };
+      ctx.util.providerApiKey = vi.fn(() => null);
+      setEnv(ctx, { OPENCODE_DATA_DIR: "C:/fixture-primary", SYNTHETIC_API_KEY: "fixture-machine-env" });
+      ctx.host.fs.writeText("C:/fixture-primary/auth.json", JSON.stringify({ synthetic: { key: "fixture-machine-key" } }));
+      ctx.host.fs.exists = vi.fn(ctx.host.fs.exists);
+      ctx.host.fs.readText = vi.fn(ctx.host.fs.readText);
+      mockHttp(ctx);
+      expect(() => plugin.probe(ctx)).toThrow("No saved Synthetic API key for this account");
+      expect(ctx.host.env.get).not.toHaveBeenCalled();
+      expect(ctx.host.fs.exists).not.toHaveBeenCalled();
+      expect(ctx.host.fs.readText).not.toHaveBeenCalled();
+      expect(ctx.host.http.request).not.toHaveBeenCalled();
+    });
+
+    it("uses a saved extra account key without discovering machine credentials", () => {
+      const ctx = makeCtx();
+      ctx.account = { instanceId: "synthetic:fixture", baseProviderId: "synthetic" };
+      ctx.util.providerApiKey = vi.fn(() => "fixture-extra-key");
+      setEnv(ctx, { OPENCODE_DATA_DIR: "C:/fixture-primary", SYNTHETIC_API_KEY: "fixture-machine-env" });
+      ctx.host.fs.exists = vi.fn(ctx.host.fs.exists);
+      ctx.host.fs.readText = vi.fn(ctx.host.fs.readText);
+      mockHttp(ctx);
+      plugin.probe(ctx);
+      expect(ctx.host.env.get).not.toHaveBeenCalled();
+      expect(ctx.host.fs.exists).not.toHaveBeenCalled();
+      expect(ctx.host.fs.readText).not.toHaveBeenCalled();
+      expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-extra-key");
+    });
+
     it("falls back to SYNTHETIC_API_KEY env var", () => {
       var ctx = makeCtx();
       setEnvKey(ctx, "syn_envkey");

@@ -9,6 +9,8 @@
 
 ## Authentication
 
+A configured additional Synthetic account must use its own saved API key. The machine credential discovery order below applies only to the base provider.
+
 The plugin searches multiple sources for a Synthetic API key, checking under the provider names `synthetic`, `synthetic.new`, and `syn`. The first key found wins.
 
 ### Credential Sources (checked in order)

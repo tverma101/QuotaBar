@@ -146,6 +146,9 @@
       ctx.host.log.info("api key loaded from provider account")
       return providerKey
     }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "synthetic") {
+      throw "No saved Synthetic API key for this account."
+    }
     // 0. QuotaBar user config (created on first app launch)
     var cu = tryReadJson(ctx, QUOTABAR_CONFIG_PATH);
     var sk;
