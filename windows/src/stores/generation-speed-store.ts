@@ -29,6 +29,7 @@ type GenerationSpeedState = {
 }
 
 let latestScan = 0
+let pendingSourceKey: string | null = null
 
 /** Keeps the latest Token Speed report across visits, so reopening the screen shows it at once. */
 export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) => {
@@ -51,15 +52,32 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
       const fresh =
         !failed && scannedAt != null && scannedSources === key &&
         now.getTime() - scannedAt.getTime() < FRESH_MS && scannedAt.toDateString() === now.toDateString()
-      if (fresh && !force) return
+      if (fresh && !force) {
+        // Reusing a cached result is also a new source selection. Invalidate a
+        // pending scan for a different selection so it cannot replace this
+        // report or mark it failed when it eventually finishes.
+        if (pendingSourceKey !== null && pendingSourceKey !== key) {
+          ++latestScan
+          pendingSourceKey = null
+          set({ loading: false })
+        }
+        return
+      }
       const scan = ++latestScan
+      pendingSourceKey = key
       set({ loading: true })
       try {
         const report = await invoke<SpeedReport>("scan_generation_speed", { window: speedScanWindow(now), sources })
-        if (scan === latestScan) set({ report, scannedAt: now, scannedSources: key, loading: false, failed: false })
+        if (scan === latestScan) {
+          pendingSourceKey = null
+          set({ report, scannedAt: now, scannedSources: key, loading: false, failed: false })
+        }
       } catch (error) {
-        console.error("Read local timing:", error)
-        if (scan === latestScan) set({ loading: false, failed: true })
+        if (scan === latestScan) {
+          console.error("Read local timing:", error)
+          pendingSourceKey = null
+          set({ loading: false, failed: true })
+        }
       }
     },
     restoreView: async () => {
