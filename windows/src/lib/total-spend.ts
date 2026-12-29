@@ -66,10 +66,10 @@ export function parseDollarsFromValue(value: string): number {
 /** Token count from `1.2B tokens` / `1.2M tokens` / `12,345 tokens` when breakdown is absent. */
 export function parseTokensFromValue(value: string): number {
   const text = String(value ?? "")
-  const bTok = text.match(/([0-9]+(?:\.[0-9]+)?)\s*B\s*tokens/i)
+  const bTok = text.match(/(?:^|·)\s*([0-9]+(?:\.[0-9]+)?)\s*B\s*tokens\s*$/i)
   if (bTok) {
     const n = Number(bTok[1]) * 1_000_000_000
-    return Number.isFinite(n) && n > 0 ? n : 0
+    return Number.isSafeInteger(n) && n > 0 ? n : 0
   }
   const mTok = text.match(/([0-9]+(?:\.[0-9]+)?)\s*M\s*tokens/i)
   if (mTok) {

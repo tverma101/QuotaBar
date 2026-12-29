@@ -39,7 +39,17 @@ describe("total-spend parsing", () => {
     expect(parseTokensFromValue("1.2 b tokens")).toBe(1_200_000_000)
     expect(parseTokensFromValue("0B tokens")).toBe(0)
     expect(parseTokensFromValue("9".repeat(300) + "B tokens")).toBe(0)
+    expect(parseTokensFromValue("9007199B tokens")).toBe(9_007_199_000_000_000)
     expect(parseTokensFromValue("12,345 tokens")).toBe(12_345)
+  })
+
+  it.each([
+    "-1.2B tokens", "−1.2B tokens", "- 1.2B tokens", "1e3B tokens",
+    "1e+21B tokens", "1,234B tokens", "0.5.2B tokens", "prefix2B tokens",
+    "1.2B tokensXYZ", "$3.00 · -1.2B tokens", "9007200B tokens",
+    "9".repeat(299) + "B tokens",
+  ])("rejects malformed or unsafe billion count %s", (value) => {
+    expect(parseTokensFromValue(value)).toBe(0)
   })
 
   it("round-trips stored metric keys", () => {
