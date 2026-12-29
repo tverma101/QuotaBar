@@ -5,6 +5,8 @@
 - `app-plugin-store`: plugin metadata + persisted plugin settings
 - `app-preferences-store`: persisted user preferences (display/theme/tray/system)
 
+Modern dashboard metric selection comes from shared plugin settings (`trayLines`). A new layout does not populate the legacy placed-metric migration field from the metrics available at its first probe; new metrics remain visible according to the shared defaults, rather than being excluded by a previously seeded selection.
+
 ## Derived values
 - `displayPlugins` + `navPlugins` are computed by `useAppPluginViews`.
 - `settingsPlugins` is computed by `useSettingsPluginList`.
