@@ -32,7 +32,7 @@ If a confirmed Team plan reports only its used percentage, QuotaBar shows it wit
 
 **Enterprise flow** remains request-based via the REST `/api/usage` endpoint -- unchanged.
 
-If the billing CSV contains an unrecognized date, QuotaBar rejects the export instead of publishing a partial usage total. Malformed date text is handled as an export error.
+If the billing CSV contains an unrecognized date or token counts outside the exact integer range supported by the plugin bridge (including sums for the requested window), QuotaBar rejects the export instead of publishing a partial or rounded usage total. Blank token fields and included usage continue to work as before.
 
 **Team detection**: an account is treated as "team" when `planName` is `"Team"`, or `spendLimitUsage.limitType` is `"team"`, or `spendLimitUsage.pooledLimit` is greater than `0`. Team accounts display Total usage in dollars; individual accounts display it as a percentage.
 
