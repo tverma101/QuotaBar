@@ -73,3 +73,19 @@ describe("summarizeUsageHistory", () => {
     expect(summary.providers[0]?.today.costKnown).toBe(false)
   })
 })
+
+it("excludes impossible retained calendar rows from all totals, matching the chart", () => {
+  const now = new Date(2026, 11, 2)
+  const summary = summarizeUsageHistory([
+    row("2026-12-01", 20, 2),
+    row("2026-11-31", 900, 90),
+    row("2026-02-29", 900, 90),
+    row("2026-04-31", 900, 90),
+    row("2026-00-01", 900, 90),
+    row("2026-05-00", 900, 90),
+    row("2024-02-29", 10, 1),
+  ], now)
+  expect(summary.lifetime).toEqual({ cost: 3, tokens: 30, costKnown: true, costIncomplete: false, sinceDayKey: "2024-02-29" })
+  expect(summary.days7).toEqual({ cost: 2, tokens: 20, costKnown: true, costIncomplete: false })
+  expect(summary.days30).toEqual(summary.days7)
+})
