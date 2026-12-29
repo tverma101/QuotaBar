@@ -72,6 +72,43 @@ describe("devin plugin", () => {
     vi.resetModules()
   })
 
+  it.each([null, "  "])("does not borrow CLI or app credentials for an extra Devin account with %j", async key => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "devin:work", baseProviderId: "devin" }
+    ctx.util.providerApiKey = vi.fn(() => key)
+    ctx.host.devin = { history: vi.fn(() => JSON.stringify([{ date: "2026-02-02", totalTokens: 10, totalCost: null }])) }
+    ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
+    mockAppAuth(ctx)
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.fs.firstExisting = vi.fn(ctx.host.fs.firstExisting)
+    ctx.host.fs.firstExistingAppSupport = vi.fn(ctx.host.fs.firstExistingAppSupport)
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(makeQuotaResponse()) })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Devin API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.firstExisting).not.toHaveBeenCalled()
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+    expect(ctx.host.devin.history).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("honors explicit Devin account auth without borrowing CLI or editor credentials", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "devin:work", baseProviderId: "devin" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(makeQuotaResponse()) })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(l => l.label === "Weekly quota")).toBeTruthy()
+    expect(JSON.parse(ctx.host.http.request.mock.calls[0][0].bodyText).metadata.apiKey).toBe("fixture-saved-key")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+  })
+
   it("shows local token history when signed out and ingests days outside the card window", async () => {
     const ctx = makeCtx()
     ctx.nowIso = new Date(2026, 11, 13, 12).toISOString()
@@ -105,6 +142,7 @@ describe("devin plugin", () => {
 
   it("loads CLI credentials first and renders quota lines", async () => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "devin", baseProviderId: "devin" }
     ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
     ctx.host.http.request.mockReturnValue({
       status: 200,

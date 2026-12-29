@@ -10,6 +10,10 @@
 - **Client ID:** `17e5f671-d194-4dfb-9706-5516cb48c098`
 - **Token store:** `~/.kimi-code/credentials/kimi-code.json`, or `$KIMI_CODE_HOME/credentials/kimi-code.json` when that is set
 
+## Authentication
+
+A saved QuotaBar account uses its own access or refresh credential. Only the base Kimi card without a saved credential discovers the local CLI sign-in. Additional configured accounts must have their own saved credential and never borrow the machine's CLI login.
+
 ## Endpoints
 
 ### GET /usages
