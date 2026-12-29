@@ -169,8 +169,13 @@ fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
             nd.day()
         ));
     }
-    if raw.len() >= 10 && raw.as_bytes()[4] == b'-' && raw.as_bytes()[7] == b'-' {
-        if let Ok(nd) = NaiveDate::parse_from_str(&raw[..10], "%Y-%m-%d") {
+    // A malformed UTF-8 date can straddle the ten-byte prefix boundary.
+    // Keep the existing ASCII separators, but reject an incomplete character.
+    if let Some(prefix) = raw.get(..10)
+        && prefix.as_bytes()[4] == b'-'
+        && prefix.as_bytes()[7] == b'-'
+    {
+        if let Ok(nd) = NaiveDate::parse_from_str(prefix, "%Y-%m-%d") {
             return Ok(format!(
                 "{:04}{:02}{:02}",
                 nd.year(),
@@ -1643,6 +1648,29 @@ mod tests {
         assert_eq!(rows[0].cache_read, 300);
         assert_eq!(rows[0].output_tokens, 400);
         assert!((rows[0].cost_usd - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn malformed_unicode_csv_date_returns_error_in_events_fallback() {
+        let csv = r#"Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
+2026-03-01,Usage,fixture-model,No,100,200,300,400,1000,$1.50
+2026-03-😀,Usage,fixture-model,No,1,2,3,4,10,$0.01
+"#;
+        let error = pick_usage_rows(Err(anyhow::anyhow!("synthetic events unavailable")), || {
+            parse_usage_csv(csv, "20260301", "20260331")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("Unrecognized CSV date"));
+    }
+
+    #[test]
+    fn csv_date_prefix_fallback_retains_valid_calendar_dates() {
+        let csv = r#"Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
+2026-03-01 12:00:00,Usage,fixture-model,No,100,200,300,400,1000,$1.50
+"#;
+        let rows = parse_usage_csv(csv, "20260301", "20260331").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].day_key, "2026-03-01");
     }
 
     #[test]

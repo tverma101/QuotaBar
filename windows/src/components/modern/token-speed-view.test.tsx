@@ -128,3 +128,10 @@ it("keeps a pending manual refresh for the same source when reopening", async ()
   expect(screen.getByRole("button", { name: "Refresh Token Speed" })).toBeEnabled()
   expect(invoke).toHaveBeenCalledTimes(2)
 })
+
+it("ignores unsupported provider IDs named after inherited object members", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={[{ baseProviderId: "constructor" }, { baseProviderId: "toString" }, { baseProviderId: "__proto__" }, { baseProviderId: "claude" }]} />)
+  await screen.findByRole("region", { name: "Claude" })
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("scan_generation_speed", expect.objectContaining({ sources: ["claude"] }))
+})
