@@ -254,27 +254,25 @@ final class PopoverScreenTests: XCTestCase {
         XCTAssertEqual(store.screen, .history)
     }
 
-    /// EmptyView remount: store slide id is sticky, view starts at animatedSlideID 0 — adoption must
-    /// clear the phantom transition so Settings hit-testing and the single-page pager recover.
-    func testAdoptedSlideStateAfterRemountClearsPhantomTransition() {
-        let adopted = DashboardView.adoptedSlideState(storeSlideID: 4, animatedSlideID: 0)
-        XCTAssertEqual(adopted.animatedSlideID, 4)
-        XCTAssertEqual(adopted.slideProgress, 1)
-        XCTAssertFalse(
-            DashboardView.screenTransitionIsActive(
-                reduceAnimations: false,
-                screenSlideID: 4,
-                animatedSlideID: adopted.animatedSlideID,
-                slideProgress: adopted.slideProgress
-            ),
-            "after remount adoption the pager must be at rest"
-        )
-    }
-
-    func testAdoptedSlideStateWhenAlreadyInSyncStaysAtRest() {
-        let adopted = DashboardView.adoptedSlideState(storeSlideID: 2, animatedSlideID: 2)
-        XCTAssertEqual(adopted.animatedSlideID, 2)
-        XCTAssertEqual(adopted.slideProgress, 1)
+    /// The first body runs before onAppear adopts the store's transition ID.
+    func testReopenDoesNotMountThePreviousSessionsOutgoingPage() {
+        let store = makeStore("ReopenAfterCustomize")
+        store.screen = .customize
+        store.screen = .dashboard
+        store.resetForPopoverClose()
+        XCTAssertEqual(store.screenSlideFrom, .customize)
+        XCTAssertGreaterThan(store.screenSlideID, 0)
+        XCTAssertFalse(DashboardView.screenTransitionIsActive(
+            reduceAnimations: false, screenSlideID: store.screenSlideID, animatedSlideID: nil, slideProgress: 1
+        ))
+        let mountedID = store.screenSlideID
+        XCTAssertFalse(DashboardView.screenTransitionIsActive(
+            reduceAnimations: false, screenSlideID: store.screenSlideID, animatedSlideID: mountedID, slideProgress: 1
+        ))
+        store.screen = .history
+        XCTAssertTrue(DashboardView.screenTransitionIsActive(
+            reduceAnimations: false, screenSlideID: store.screenSlideID, animatedSlideID: mountedID, slideProgress: 1
+        ), "After mounting, an actual new navigation still starts a slide")
     }
 
     /// MenuHostSafeNavigation coverage for Options-adjacent deferred actions (About / Updates) —

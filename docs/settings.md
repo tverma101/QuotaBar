@@ -159,6 +159,8 @@ Modern dashboard, then choose a page. **Esc** or the back button returns to the 
 | **Privacy & History** | Account names, screen sharing, saved usage history, export and clear |
 | **Tools & Support** | Saved layouts, customization profiles, local API, logs, issue reports, reset all settings |
 
+Saved-history CSV exports treat formula-looking labels and account text as text (the raw CSV may include a leading apostrophe). Numeric amounts are unchanged.
+
 The names and order follow macOS where both apps have the setting. In **Appearance**, **Panel Style**
 offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls the Offset style. Glass takes
 precedence when selected. New profiles start in Modern and saved layout choices carry forward. Usage

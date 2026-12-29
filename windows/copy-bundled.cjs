@@ -1,4 +1,4 @@
-const { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("fs")
+const { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("fs")
 const { dirname, join } = require("path")
 
 const root = __dirname
@@ -17,6 +17,46 @@ function writeIfChanged(filePath, next) {
   mkdirSync(dirname(filePath), { recursive: true })
   writeFileSync(filePath, next)
   return true
+}
+
+function assertDirectory(path) {
+  if (!lstatSync(path).isDirectory()) {
+    throw new Error("Cursor Nightly generation requires ordinary plugin directories")
+  }
+}
+
+function ordinaryFile(path, allowMissing = false) {
+  let stat
+  try {
+    stat = lstatSync(path)
+  } catch (error) {
+    if (allowMissing && error.code === "ENOENT") return false
+    throw error
+  }
+  if (!stat.isFile() || stat.nlink > 1) {
+    throw new Error("Cursor Nightly generation requires ordinary, unlinked plugin files")
+  }
+  return true
+}
+
+function buildCursorNightlyPlugin() {
+  const cursorDir = join(srcDir, "cursor")
+  const nightlyDir = join(srcDir, "cursor-nightly")
+  // Do not follow links when regenerating a tracked build input.
+  for (const directory of [srcDir, cursorDir, nightlyDir]) assertDirectory(directory)
+  const cursorPath = join(cursorDir, "plugin.js")
+  const nightlyPath = join(nightlyDir, "plugin.js")
+  ordinaryFile(cursorPath)
+  const exists = ordinaryFile(nightlyPath, true)
+  const cursorJs = readFileSync(cursorPath, "utf8")
+  const next = Buffer.from(
+    `globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";\n${cursorJs}`,
+    "utf8",
+  )
+  // Cargo watches the entire plugins directory. An identical rewrite would
+  // needlessly invalidate the CLI build script and its cached artifacts.
+  if (exists && readFileSync(nightlyPath).equals(next)) return
+  writeFileSync(nightlyPath, next, { flag: exists ? "w" : "wx" })
 }
 
 function shouldInclude(name) {
@@ -46,17 +86,6 @@ function syncDir(src, dst) {
     }
   }
   return updated
-}
-
-function buildCursorNightlyPlugin() {
-  const nightlyDir = join(srcDir, "cursor-nightly")
-  const cursorJs = readFileSync(join(srcDir, "cursor", "plugin.js"), "utf8")
-  const next = Buffer.from(
-    `globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";\n${cursorJs}`,
-    "utf8",
-  )
-  // Avoid touching mtime on unchanged builds so Cargo's rerun-if-changed on plugins/ stays fresh.
-  writeIfChanged(join(nightlyDir, "plugin.js"), next)
 }
 
 function bundlePlugins() {

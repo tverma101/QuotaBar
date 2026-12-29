@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// Keep the row's route disambiguation when the filter reduces the list to one
+/// model. The index still receives only the original provider and model IDs.
+struct HistoryModelSelection {
+    let filter: HistoryModelFilter
+    let automaticName: String
+}
+
 /// A card's models: one split bar for their token shares, then a line per model whose dot matches its
 /// piece of the bar. Long lists collapse behind a button.
 struct HistoryModelList: View {
@@ -7,7 +14,7 @@ struct HistoryModelList: View {
     let density: DensitySetting
     /// Leads each line; the other metric sits after it.
     let metric: TotalSpendMetric
-    var onModel: ((HistoryModelFilter) -> Void)?
+    var onModel: ((HistoryModelSelection) -> Void)?
 
     @AppStorage(ModelNameSetting.key) private var modelNameData = Data()
     @State private var showsAll = false
@@ -27,7 +34,13 @@ struct HistoryModelList: View {
                 let color = shares.pieces.count > 1 ? Self.color(rank: index) : nil
                 if let onModel {
                     Button {
-                        onModel(HistoryModelFilter(family: ProviderAccountID.family(of: row.providerID), slug: row.slug))
+                        var defaults = preferred
+                        defaults[row.slug] = nil
+                        let automatic = UsageModelLabel.labels(for: rows.map(\.slug), preferred: defaults)
+                        onModel(HistoryModelSelection(
+                            filter: HistoryModelFilter(family: family, slug: row.slug),
+                            automaticName: automatic[row.slug] ?? row.slug
+                        ))
                     } label: {
                         line(row, label: label, color: color).contentShape(Rectangle())
                     }

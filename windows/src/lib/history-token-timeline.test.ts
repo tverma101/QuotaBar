@@ -205,6 +205,20 @@ describe("token timeline", () => {
     expect(tokenTimelineSpan(timeline, null, "cost").entries.map((entry) => entry.id)).toEqual(["codex", "muse"])
   })
 
+  it("preserves unpriced saturated tokens in the selected-cost span total", () => {
+    const timeline = buildTokenTimeline([
+      row("cursor", "2026-12-11", 5, { costUsd: 0.25 }),
+      row("codex", "2026-12-11", 25, { tokenCountSaturated: true }),
+    ], now, "30 Days")
+    for (const index of [null, timeline.buckets.length - 1]) {
+      const span = tokenTimelineSpan(timeline, index, "cost")
+      expect(span.entries.map(entry => entry.id)).toEqual(["cursor"])
+      expect(span.totalTokens).toBe(30)
+      expect(span.costUsd).toBe(0.25)
+      expect(span.saturated).toBe(true)
+    }
+  })
+
   it("includes cost-only days in cost spans without inventing tokens", () => {
     const timeline = buildTokenTimeline([row("muse", "2026-12-11", 0, { costUsd: 4 })], now, "30 Days")
     expect(timeline.totalTokens).toBe(0)

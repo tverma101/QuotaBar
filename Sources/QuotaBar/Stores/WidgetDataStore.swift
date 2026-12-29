@@ -173,6 +173,9 @@ final class WidgetDataStore {
     private let retiredSourceHistory: [RetainedProviderHistory]
     /// Usage saved for Grok Build accounts other than the one on the card. It changes on a sign-in switch.
     private var otherGrokBuildHistory: [RetainedProviderHistory] = []
+    @ObservationIgnored private var grokBuildLocalHistory: GrokBuildLocalHistory?
+    @ObservationIgnored private var grokBuildLocalHistoryData: Data?
+    @ObservationIgnored private var grokBuildLocalAttemptAt: Date?
     var retainedHistory: [RetainedProviderHistory] { retiredSourceHistory + otherGrokBuildHistory }
     private(set) var excludedRetainedHistoryIDs: Set<String>
 
@@ -199,14 +202,16 @@ final class WidgetDataStore {
     private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
         let id = GrokBuildAccountHistory.providerID
         let others = otherGrokBuildHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
-        guard let latest = others.map(\.refreshedAt).max(), let provider = registry.provider(id: id) else { return values }
+        let local = grokBuildLocalHistory
+        guard let latest = (others.map(\.refreshedAt) + [local?.refreshedAt].compactMap { $0 }).max(),
+              let provider = registry.provider(id: id) else { return values }
         let card = values[id] ?? ProviderSnapshot(
             providerID: id, displayName: provider.displayName, lines: [], refreshedAt: latest
         )
         let renderDate = now()
-        let usage = UsageHistoryAggregator.combinedCardHistory(
-            [card.usageHistory].compactMap { $0 } + others.map(\.usage), now: renderDate
-        )
+        let saved = [card.usageHistory].compactMap { $0 } + others.map(\.usage)
+        let usage = local?.filling(saved, now: renderDate)
+            ?? UsageHistoryAggregator.combinedCardHistory(saved, now: renderDate)
         var result = values
         if let descriptor = registry.historyDescriptorsByProvider[id] {
             result[id] = UsageHistorySnapshotRenderer.render(
@@ -225,9 +230,47 @@ final class WidgetDataStore {
         guard registry.provider(id: id) != nil else { return }
         let shownIdentity = localSnapshots[id]?.usageHistory == nil ? nil : providerIdentityKeys[id]
         let histories = cache.otherGrokBuildHistories(shownIdentityKey: shownIdentity)
+        let localData = cache.grokBuildLocalHistoryData()
+        if localData != grokBuildLocalHistoryData {
+            grokBuildLocalHistoryData = localData
+            grokBuildLocalHistory = localData.flatMap(ProviderSnapshotCache.decodeGrokBuildLocalHistory)
+            historyPresentationRevision &+= 1
+        }
         guard histories != otherGrokBuildHistory else { return }
         otherGrokBuildHistory = histories
         historyPresentationRevision &+= 1
+    }
+
+    /// When Grok Build's local usage was last read, while its export is unavailable.
+    var grokBuildFallback: (isNeeded: Bool, readAt: Date?) {
+        let id = GrokBuildAccountHistory.providerID
+        let unavailable = providerErrors[id] != nil || localSnapshots[id]?.historyWarning != nil
+        let readAt = [grokBuildLocalHistory?.refreshedAt, grokBuildLocalAttemptAt].compactMap { $0 }.max()
+        return (unavailable || grokBuildLocalHistory != nil, readAt)
+    }
+
+    /// New local Grok Build usage should not wait out the backoff from its failed sign-in.
+    func allowGrokBuildFallbackRefresh() {
+        guard grokBuildFallback.isNeeded else { return }
+        failureRetryAfter[FailureBackoffKey(providerID: GrokBuildAccountHistory.providerID, domain: .accounting)] = nil
+    }
+
+    /// Keeps local Grok Build usage out of the account's snapshot. A completed export replaces it.
+    private func updateGrokBuildLocalHistory(from snapshot: ProviderSnapshot, local: ProviderUsageHistory?) {
+        if !ProviderRefreshContext.scope.skipsLocalAccounting { grokBuildLocalAttemptAt = snapshot.refreshedAt }
+        let next: GrokBuildLocalHistory?
+        if let local {
+            next = GrokBuildLocalHistory(usage: local.retainingHistory(through: now()), refreshedAt: snapshot.refreshedAt)
+        } else if snapshot.usageHistory != nil, Self.errorMessage(in: snapshot) == nil, grokBuildLocalHistory != nil {
+            next = nil
+        } else {
+            return
+        }
+        grokBuildLocalHistoryData = cache.storeGrokBuildLocalHistory(next)
+        grokBuildLocalHistory = next
+        historyPresentationRevision &+= 1
+        invalidateMergedHistoryCache()
+        rebuildRenderedSnapshots(changedProviderID: GrokBuildAccountHistory.providerID)
     }
 
     func historyAccountIdentity(for providerID: String) -> String? {
@@ -1749,6 +1792,8 @@ final class WidgetDataStore {
         // The large snapshot fragment can be prepared off the actor without touching any cache
         // state. All ownership/identity decisions, the final merge/write, freshness mark and
         // in-memory publication remain one uninterrupted actor turn after this suspension.
+        let localFallbackHistory = fetchedSnapshot?.localFallbackHistory
+        fetchedSnapshot?.localFallbackHistory = nil
         var prepared: ProviderSnapshotJSON.PreparedFragment? = nil
         if let candidate = fetchedSnapshot, candidate.usageHistory != nil,
            Self.errorMessage(in: candidate) == nil, candidate.errorCategory != .cancelled,
@@ -1860,6 +1905,9 @@ final class WidgetDataStore {
                 .refresh,
                 "\(providerID) slow refresh (\(durationMs)ms, threshold=\(Int(slowProviderRefreshThreshold * 1000))ms)"
             )
+        }
+        if providerID == GrokBuildAccountHistory.providerID {
+            updateGrokBuildLocalHistory(from: snapshot, local: localFallbackHistory)
         }
         if let message = Self.errorMessage(in: snapshot) {
             // Failed refresh: surface the error but keep the last good snapshot on screen rather than

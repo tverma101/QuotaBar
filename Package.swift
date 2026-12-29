@@ -74,6 +74,7 @@ let package = Package(
             resources: [
                 .copy("Resources/ProviderIcons"),
                 .copy("Resources/portable_layout.json"),
+                .copy("Resources/freebuff_model_catalog.json"),
                 .copy("Resources/pricing_supplement.json"),
                 .copy("Resources/pricing_litellm_snapshot.json"),
                 .copy("Resources/pricing_models_dev_snapshot.json")

@@ -1,7 +1,6 @@
 import { familyName, providerFamily } from "@/lib/provider-family"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 
-export type HistoryScope = "all" | `provider:${string}` | `source:${string}`
 export type HistorySource = { id: string; family: string; name: string; familyLabel: string }
 
 /** Stable account choices, including sources whose local registration was removed. */
@@ -30,11 +29,9 @@ export function historySources(
 }
 
 export function scopedHistoryRows(
-  rows: readonly UsageDailyRow[], sources: HistorySource[], scope: HistoryScope,
-  hidden: ReadonlySet<string>, enabled: ReadonlySet<string> | null,
+  rows: readonly UsageDailyRow[], sources: HistorySource[], enabled: ReadonlySet<string> | null,
 ): UsageDailyRow[] {
-  const accepted = new Map(sources.filter(source => !hidden.has(source.id) && (!enabled || enabled.has(source.id))
-    && (scope === "all" || scope === `provider:${source.family}` || scope === `source:${source.id}`))
+  const accepted = new Map(sources.filter(source => !enabled || enabled.has(source.id))
     .map(source => [source.id, source.name]))
   const selected: UsageDailyRow[] = []
   for (const row of rows) {

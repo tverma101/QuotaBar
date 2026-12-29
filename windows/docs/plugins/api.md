@@ -325,6 +325,19 @@ if (rows.length === 0) {
 const token = rows[0].value
 ```
 
+### Reusing History Reads
+
+```typescript
+host.sqlite.stamp(dbPath: string): string
+host.sqlite.memoGet(key: string, stamp: string): string
+host.sqlite.memoSet(key: string, stamp: string, value: string): void
+```
+
+`stamp` changes whenever the database is written and is empty when it can't be read. `memoSet`
+keeps a result for this plugin in memory, and `memoGet` returns it while the stamp still matches,
+or an empty string. Store a result only if the stamp is unchanged after the read. Entries are
+limited to 8 MiB each and 32 MiB in total.
+
 ### Exec (Read-Write)
 
 ```typescript
@@ -601,12 +614,15 @@ QuotaBar downloads ccusage on demand via `bunx` / `pnpm dlx` / `npm exec` / `npx
 ```typescript
 host.cursorLogs.queryDaily(opts?: {
   since?: string, // YYYYMMDD or YYYY-MM-DD; default last 30 days
+  saved?: boolean, // read saved Grok Build usage instead of transcripts
 }):
   | { status: "ok", data: { daily: CursorDailyUsage[] } }
   | { status: "no_data", data: { daily: [] } }
 ```
 
 Reads `~/.cursor/projects/*/agent-transcripts/**/*.jsonl` (override with `CURSOR_AGENT_HOME`). Token counts are **estimated** from message text length (chars ÷ 4), bucketed by transcript file mtime. Not billing usage.
+
+With `saved: true`, it instead returns measured daily usage from T3 Code's saved Grok Build usage and the Cursor SDK stores, with `inputTokens`, `outputTokens`, an estimated `costUsd`, and a `models` breakdown.
 
 ## ccusage (Token Usage)
 

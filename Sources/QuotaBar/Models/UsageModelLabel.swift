@@ -4,9 +4,12 @@ import Foundation
 /// short name. Decide once per group, before collapsing the visible list.
 enum UsageModelLabel {
     static func short(_ id: String) -> String {
-        guard let slash = id.lastIndex(of: "/"), slash > id.startIndex else { return id }
-        let tail = id[id.index(after: slash)...]
-        return tail.isEmpty ? id : String(tail)
+        // A catalog label like "Flash 10/17", a path, and a URL aren't model routes.
+        guard id.contains("/"), !id.contains(where: \.isWhitespace) else { return id }
+        let parts = id.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              let name = parts.last else { return id }
+        return String(name)
     }
 
     static func labels(for ids: some Sequence<String>, preferred: [String: String]? = nil) -> [String: String] {

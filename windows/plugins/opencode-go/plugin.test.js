@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { makeCtx } from "../test-helpers.js";
+import { makeCtx, withHistoryMemo } from "../test-helpers.js";
 
 const AUTH_PATH = "~/.local/share/opencode/auth.json";
 
@@ -92,6 +92,22 @@ describe("opencode-go plugin", () => {
       { type: "text", label: "Last 30 Days", scope: "detail" },
       { type: "barChart", label: "Usage Trend", scope: "detail" },
     ]);
+  });
+
+  it("reuses local history while the database is unchanged", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-06T12:00:00.000Z"));
+    const ctx = makeCtx();
+    setHistoryQuery(ctx, [{ createdMs: Date.parse("2026-03-06T11:00:00.000Z"), cost: 3 }]);
+    const memo = withHistoryMemo(ctx);
+    const plugin = await loadPlugin();
+    const historyReads = () => ctx.host.sqlite.query.mock.calls.filter(([, sql]) => sql.includes("FROM message")).length;
+    const first = plugin.probe(ctx);
+    expect(plugin.probe(ctx)).toEqual(first);
+    expect(historyReads()).toBe(1);
+    memo.stamp = "two";
+    plugin.probe(ctx);
+    expect(historyReads()).toBe(2);
   });
 
   it("throws when neither auth nor local history is present", async () => {

@@ -6,6 +6,27 @@ import XCTest
 final class LocalHistoryChangeScheduleTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_795_000_000)
 
+    func testLocalGrokBuildUsageIsWatchedOnlyWhileItsExportIsUnavailable() throws {
+        let home = try makeTempDir()
+        let store = home.appendingPathComponent(".cursor/projects/p/sdk-agent-store/s")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        try writeFile(store.appendingPathComponent("index.db"), modifiedAt: start)
+        var sources = emptySources()
+        sources.grokBuildLocalHome = home
+        var schedule = LocalHistoryChangeSchedule(sources: sources)
+        func probe(_ offset: TimeInterval) -> Set<String> {
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"], historyRefreshedAt: { _ in nil }, isVisible: true,
+                onBatteryOrLowPower: false, now: start.addingTimeInterval(offset), uptime: offset
+            )
+        }
+        XCTAssertEqual(probe(10), [])
+        schedule.observeCursorFallback(isNeeded: true, readAt: nil)
+        XCTAssertEqual(probe(20), ["cursor"])
+        schedule.observeCursorFallback(isNeeded: true, readAt: start.addingTimeInterval(20))
+        XCTAssertEqual(probe(1_000), [])
+    }
+
     func testOpenCodeWALChangeRespectsVisibleAndHiddenIntervalsAndStaysIdleWhenUnchanged() throws {
         let root = try makeTempDir()
         let db = root.appendingPathComponent("opencode.db")

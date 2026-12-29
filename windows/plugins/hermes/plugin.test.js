@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { DatabaseSync } from "node:sqlite"
 import { expect, it } from "vitest"
-import { makeCtx } from "../test-helpers.js"
+import { makeCtx, withHistoryMemo } from "../test-helpers.js"
 import "./plugin.js"
 
 const probe = globalThis.__openusage_plugin.probe
@@ -72,4 +72,18 @@ it("does not publish partial totals for corrupt accounting", () => {
   expect(() => probe(ctx)).toThrow("Hermes usage history could not be read.")
   expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
   db.close()
+})
+
+it("reuses history while the database is unchanged", () => {
+  const { ctx, db } = fixture()
+  const memo = withHistoryMemo(ctx)
+  const at = new Date(2026, 1, 4, 9).getTime() / 1000
+  db.prepare("INSERT INTO sessions VALUES ('a', ?, ?, NULL, NULL, 'A', 10, 0, 0, 0, 0, 1, 1)").run(at, at + 1)
+  const first = probe(ctx)
+  const reads = ctx.host.sqlite.query.mock.calls.length
+  expect(probe(ctx)).toEqual(first)
+  expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(reads)
+  db.exec("UPDATE sessions SET input_tokens = 20")
+  memo.stamp = "two"
+  expect(probe(ctx).lines[0].value).toBe("~$1.00 · 20 tokens")
 })

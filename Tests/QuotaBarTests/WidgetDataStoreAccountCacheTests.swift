@@ -207,6 +207,53 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         }
     }
 
+    func testLocalGrokBuildUsageFillsGapsWithoutJoiningAccountHistory() async throws {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        func usage(_ days: [(String, Int)]) -> ProviderUsageHistory {
+            ProviderUsageHistory(series: DailyUsageSeries(daily: days.map {
+                DailyUsageEntry(date: $0.0, totalTokens: $0.1, costUSD: nil)
+            }))
+        }
+        let defaults = makeUserDefaults("grok-local")
+        func makeCache() -> ProviderSnapshotCache {
+            ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+        }
+        var recorded = snapshot("cursor", used: 40)
+        recorded.usageHistory = usage([("2026-11-26", 500), ("2026-11-27", 100)])
+        makeCache().store(recorded, producedByIdentityKey: "cursor-account-A")
+
+        let runtime = VerifiedCursorProvider(snapshot: recorded, identity: "cursor-account-A")
+        runtime.snapshot = .error(provider: runtime.provider, message: "Sign-in unavailable", category: .credentialAccess)
+        runtime.snapshot.localFallbackHistory = usage([("2026-11-26", 200), ("2026-11-27", 300), ("2026-11-28", 50)])
+        let registry = WidgetRegistry(providers: [runtime.provider], descriptors: CursorProvider().widgetDescriptors)
+        func makeStore() -> WidgetDataStore {
+            WidgetDataStore(
+                registry: registry, providers: [runtime], cache: makeCache(), defaults: defaults, now: { now },
+                providerIdentityKeys: ["cursor": "cursor-account-A"]
+            )
+        }
+        let store = makeStore()
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertEqual(tokens(store), 850)
+        XCTAssertEqual(store.localSnapshots["cursor"]?.usageHistory, recorded.usageHistory)
+        XCTAssertTrue(store.grokBuildFallback.isNeeded)
+        XCTAssertEqual(tokens(makeStore()), 850, "local usage survives a relaunch")
+
+        runtime.snapshot.localFallbackHistory = usage([("2026-11-26", 200), ("2026-11-27", 300), ("2026-11-28", 60)])
+        await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            _ = await store.refresh(providerID: "cursor", bypassSnapshotCache: true)
+            XCTAssertEqual(tokens(store), 850)
+            store.allowGrokBuildFallbackRefresh()
+            _ = await store.refresh(providerID: "cursor", bypassSnapshotCache: true)
+            XCTAssertEqual(tokens(store), 860, "new local usage skips the sign-in backoff")
+        }
+
+        runtime.snapshot = recorded
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertEqual(tokens(store), 600, "a completed export replaces local usage")
+        XCTAssertNil(makeCache().grokBuildLocalHistoryData())
+    }
+
     func testOnlyABlockedGrokBuildSignInOffersTheKeychainRequest() async {
         let runtime = VerifiedCursorProvider(snapshot: snapshot("cursor", used: 1), identity: "cursor-account-A")
         let defaults = makeUserDefaults("grok-keychain-request")

@@ -28,3 +28,31 @@ struct GrokBuildAccountHistory: Codable, Equatable {
         return snapshot
     }
 }
+
+/// Grok Build usage saved on this Mac, shown while the account's usage export cannot be read.
+struct GrokBuildLocalHistory: Codable, Equatable {
+    var usage: ProviderUsageHistory
+    var refreshedAt: Date
+
+    /// Fills days the saved account histories do not cover. A day where this Mac's copy holds more
+    /// usage replaces the saved one, so the same usage is never counted twice.
+    func filling(_ saved: [ProviderUsageHistory], now: Date) -> ProviderUsageHistory {
+        var savedTokens: [String: Int] = [:]
+        var days = Set(usage.series.daily.map(\.date))
+        for history in saved {
+            for day in history.series.daily {
+                days.insert(day.date)
+                let (sum, overflow) = savedTokens[day.date, default: 0].addingReportingOverflow(day.totalTokens)
+                savedTokens[day.date] = overflow ? .max : sum
+            }
+        }
+        let localDays = Set(usage.series.daily.compactMap { day in
+            day.totalTokens > savedTokens[day.date, default: 0] ? day.date : nil
+        })
+        let savedDays = days.subtracting(localDays)
+        return UsageHistoryAggregator.combinedCardHistory(
+            saved.map { $0.retainingHistory(lifetimeDayKeys: savedDays) } + [usage.retainingHistory(lifetimeDayKeys: localDays)],
+            now: now
+        )
+    }
+}

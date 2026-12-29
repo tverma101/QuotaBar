@@ -3,6 +3,7 @@ import Foundation
 enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case claude = "Claude"
     case codex = "Codex"
+    case cursor = "Grok Build"
     case antigravity = "Antigravity"
     case freebuff = "Freebuff"
     case muse = "Muse Code"
@@ -17,6 +18,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: "Timed from request start to the last streamed line."
         case .codex: "Timed from Codex’s recorded reasoning and message spans, through the usage record when a response ends in a tool call."
+        case .cursor: "Timed from the start of each model call to the end of its reply, including reading its prompt. Runs without call logs use the whole run."
         case .antigravity: "Timed from step creation to the end of generation."
         case .freebuff: "Timed from start to finish of each auto-run manager call, including reading its prompt. Chat turns record no timing."
         case .muse: "Timed using Muse Code's recorded model-call duration, not just the streamed output."
@@ -31,7 +33,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     /// reads low next to tools that time only the writing.
     var timesWaiting: Bool {
         switch self {
-        case .claude, .freebuff, .capy, .muse, .pi: true
+        case .claude, .cursor, .freebuff, .capy, .muse, .pi: true
         case .codex, .antigravity, .opencode, .zcode: false
         }
     }
@@ -41,6 +43,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: "claude"
         case .codex: "codex"
+        case .cursor: "cursor"
         case .antigravity: "antigravity"
         case .freebuff: "freebuff"
         case .muse: "muse"
@@ -56,6 +59,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: "claude"
         case .codex: "codex"
+        case .cursor: "cursor"
         case .antigravity: "antigravity"
         case .freebuff: "freebuff"
         case .muse: "muse"
@@ -371,7 +375,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, capy
+        case customProviders, customUnavailable, claude, codex, cursor, antigravity, freebuff, muse, opencode, pi, zcode, capy
     }
 
     var customProviders: [CustomProvider] = []
@@ -379,6 +383,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
 
     var claude = GenerationSpeedReading()
     var codex = GenerationSpeedReading()
+    var cursor = GenerationSpeedReading()
     var antigravity = GenerationSpeedReading()
     var freebuff = GenerationSpeedReading()
     var muse = GenerationSpeedReading()
@@ -417,8 +422,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     static func visibleSections(
         for report: Self?,
         enabledProviderIDs: Set<String>,
-        orderedProviderIDs: [String],
-        selection: SpendPeriodSettings.Selection? = nil
+        orderedProviderIDs: [String]
     ) -> [Section] {
         let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
         var familyOrder: [String: Int] = [:]
@@ -439,8 +443,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
             // Being enabled is not enough: only list a source the scan found on this Mac, with
             // timing in the selected period, older timing, or a real read problem. Otherwise
             // every enabled provider adds a random "No Timed Responses" row.
-            let hasSamples = selection.map { $0.hasSamples(in: reading) } ?? (reading.week.samples > 0)
-            guard hasSamples || reading.hasAnySamples || reading.issue != nil else { return nil }
+            guard reading.hasAnySamples || reading.issue != nil else { return nil }
             let rank = source.dashboardProviderID.flatMap { familyOrder[$0] }
                 ?? (familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0))
             return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
@@ -457,6 +460,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
         switch source {
         case .claude: claude
         case .codex: codex
+        case .cursor: cursor
         case .antigravity: antigravity
         case .freebuff: freebuff
         case .muse: muse
@@ -479,6 +483,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     mutating func removeChartPoints() {
         claude.removeChartPoints()
         codex.removeChartPoints()
+        cursor.removeChartPoints()
         antigravity.removeChartPoints()
         freebuff.removeChartPoints()
         muse.removeChartPoints()

@@ -44,6 +44,8 @@ struct LocalHistoryChangeSchedule: Sendable {
         var piSessionsDirectory: @Sendable () -> URL
         var zaiSQLiteDB: @Sendable () -> URL
         var zaiLevelDBDirectory: @Sendable () -> URL
+        /// Home folder holding Grok Build usage saved on this Mac.
+        var grokBuildLocalHome: URL? = nil
 
         static func live(
             environment: EnvironmentReading = QuotaBarEnvironmentReader(),
@@ -117,7 +119,8 @@ struct LocalHistoryChangeSchedule: Sendable {
                         "Library/Application Support/ZCode/session/Local Storage/leveldb",
                         isDirectory: true
                     )
-                }
+                },
+                grokBuildLocalHome: homeDirectory
             )
         }
 
@@ -241,6 +244,8 @@ struct LocalHistoryChangeSchedule: Sendable {
     private var zaiLevelDBCache = FileTreeCache()
     private var lastCursorMeterSignature: String?
     private var cursorHasNewActivity = false
+    private var cursorFallback: (isNeeded: Bool, readAt: Date?) = (false, nil)
+    private var cursorStores: (discoveredAt: TimeInterval, databases: [URL])?
 
     init(
         sources: Sources = .live(),
@@ -266,6 +271,11 @@ struct LocalHistoryChangeSchedule: Sendable {
             cursorHasNewActivity = true
         }
         lastCursorMeterSignature = signature
+    }
+
+    /// While Grok Build's export is unavailable, changes to usage saved on this Mac refresh its card.
+    mutating func observeCursorFallback(isNeeded: Bool, readAt: Date?) {
+        cursorFallback = (isNeeded, readAt)
     }
 
     /// Dictionary-backed counterpart of the closure API below, for callers that capture provider
@@ -479,8 +489,38 @@ struct LocalHistoryChangeSchedule: Sendable {
                 cursorHasNewActivity = false
                 changed.formUnion(ids)
             }
+        } else if let ids = byFamily["cursor"], cursorFallback.isNeeded, let home = sources.grokBuildLocalHome {
+            let readAt = cursorFallback.readAt
+            if let stale = Self.staleIDs(
+                providerIDs: ids,
+                minInterval: cursorCooldown,
+                lastRequest: lastRequestUptime["cursor"],
+                historyRefreshedAt: { _ in readAt },
+                now: now,
+                uptime: uptime,
+                sourceModifiedAt: { cursorLocalModifiedAt(home: home, uptime: uptime) }
+            ) {
+                lastRequestUptime["cursor"] = uptime
+                changed.formUnion(stale)
+            }
         }
         return changed
+    }
+
+    private mutating func cursorLocalModifiedAt(home: URL, uptime: TimeInterval) -> Date? {
+        if cursorStores.map({ uptime - $0.discoveredAt >= discoveryInterval }) ?? true {
+            let children = { (url: URL) in
+                (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+            }
+            let databases = children(home.appendingPathComponent(".cursor/projects"))
+                .flatMap { children($0.appendingPathComponent("sdk-agent-store")) }
+                .map { $0.appendingPathComponent("index.db") }
+            cursorStores = (uptime, databases)
+        }
+        let cache = home.appendingPathComponent(".t3/userdata/usage-cursor-account-cache-v2.json")
+        return (cursorStores?.databases ?? []).reduce(Self.modifiedAt(cache)) { newest, database in
+            Self.latest(newest, Self.sqliteWithSidecarsModifiedAt(database))
+        }
     }
 
     private static func staleIDs(
@@ -846,5 +886,9 @@ actor LocalHistoryChangeProbe {
 
     func observeCursorSnapshot(_ snapshot: ProviderSnapshot?) {
         schedule.observeCursorSnapshot(snapshot)
+    }
+
+    func observeCursorFallback(isNeeded: Bool, readAt: Date?) {
+        schedule.observeCursorFallback(isNeeded: isNeeded, readAt: readAt)
     }
 }

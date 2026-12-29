@@ -108,5 +108,5 @@ it("formats speeds and reply times", () => {
 })
 
 it("maps provider cards to the tool that records their timing", () => {
-  expect(["antigravity-ide", "zai", "opencode-go", "cursor"].map(speedSourceFor)).toEqual(["antigravity", "zcode", "opencode", null])
+  expect(["antigravity-ide", "zai", "opencode-go", "cursor"].map(speedSourceFor)).toEqual(["antigravity", "zcode", "opencode", "cursor"])
 })

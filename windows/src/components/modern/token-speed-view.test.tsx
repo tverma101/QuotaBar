@@ -1,18 +1,28 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, expect, it, vi } from "vitest"
 
-const { invoke, saveView } = vi.hoisted(() => ({ invoke: vi.fn(), saveView: vi.fn(async () => {}) }))
-vi.mock("@tauri-apps/api/core", () => ({ invoke }))
+const { invoke, readView, writeView } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  readView: vi.fn(),
+  writeView: vi.fn(),
+}))
+vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri: () => false }))
+vi.mock("@tauri-apps/plugin-store", () => ({
+  LazyStore: class {
+    async get(key: string) { return key === "tokenSpeedView" ? readView() : undefined }
+    async set(key: string, value: unknown) { if (key === "tokenSpeedView") writeView(value) }
+    async save() {}
+  },
+}))
 vi.mock("@/lib/settings", async (original) => ({
   ...(await original<typeof import("@/lib/settings")>()),
   loadLocalModelNames: async () => [],
   saveLocalModelNames: async (source: string, model: string, name: string | null) => name ? [{ source, model, name }] : [],
-  loadTokenSpeedView: async () => ({ focus: "speed", period: "Today" }),
-  saveTokenSpeedView: saveView,
 }))
 
 import { TokenSpeedView } from "@/components/modern/token-speed-view"
 import { useGenerationSpeedStore } from "@/stores/generation-speed-store"
+import { DEFAULT_TOKEN_SPEED_VIEW, loadTokenSpeedView, resetAllUserPreferences } from "@/lib/settings"
 
 const empty = { issue: null, points: [], pointModels: [] }
 const report = async (_command: string, args: { window: { nowMs: number } }) => {
@@ -25,7 +35,7 @@ const report = async (_command: string, args: { window: { nowMs: number } }) => 
       writing: { opus: { tokensPerSecond: 200, startSeconds: 0.5, calls: 80 } },
     },
     codex: { ...empty, issue: "unavailable" },
-    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, pi: empty, zcode: empty,
+    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, pi: empty, zcode: empty, cursor: empty,
   }
 }
 const providers = ["claude", "codex", "cursor", "freebuff"].map((baseProviderId) => ({ baseProviderId }))
@@ -33,7 +43,9 @@ const figures = () => [...document.querySelectorAll("[data-figure]")].map((node)
 
 beforeEach(() => {
   invoke.mockReset()
-  saveView.mockClear()
+  let stored: unknown = { focus: "speed", period: "Today" }
+  readView.mockReset().mockImplementation(async () => stored)
+  writeView.mockReset().mockImplementation((view) => { stored = view })
   useGenerationSpeedStore.setState({
     report: null, scannedAt: null, scannedSources: "", scannedDays: 0, loading: false, failed: false, focus: "speed", period: "Today",
   })
@@ -43,7 +55,7 @@ it("shows one model at a time and switches when another is clicked", async () =>
   invoke.mockImplementation(report)
   render(<TokenSpeedView providers={providers} />)
   const card = await screen.findByRole("region", { name: "Claude" })
-  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff", "pi"] }))
+  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "cursor", "freebuff", "pi"] }))
   expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
 
   fireEvent.click(within(card).getByRole("button", { name: /haiku/ }))
@@ -52,7 +64,7 @@ it("shows one model at a time and switches when another is clicked", async () =>
 
   fireEvent.click(within(card).getByRole("button", { name: /Swap Focus to Response Time/ }))
   expect(figures()).toEqual(["2.0savg response", "40.0tok/s incl. wait"])
-  expect(saveView).toHaveBeenCalledWith({ focus: "responseTime", period: "Today" })
+  await waitFor(() => expect(writeView).toHaveBeenCalledWith({ focus: "responseTime", period: "Today" }))
 
   // A tool whose history can't be read says so; one that never recorded timing isn't listed.
   expect(screen.getByText("Couldn’t Read Timing")).toBeInTheDocument()
@@ -182,9 +194,68 @@ it("lets a user inspect, change and restore a model name without rescanning or m
   expect(invoke).toHaveBeenCalledTimes(1)
 })
 
+it("merges an explicit click while an older hydration is delayed", async () => {
+  let finish!: (view: unknown) => void
+  readView.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  readView.mockResolvedValue({ focus: "speed", period: "30 Days" })
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  await screen.findByRole("region", { name: "Claude" })
+  fireEvent.click(screen.getByRole("button", { name: /Swap Focus to Response Time/ }))
+  await waitFor(() => expect(writeView).toHaveBeenCalledWith({ focus: "responseTime", period: "30 Days" }))
+  await act(async () => finish({ focus: "speed", period: "30 Days" }))
+  expect(useGenerationSpeedStore.getState()).toMatchObject({ focus: "responseTime", period: "30 Days" })
+})
+
+
+it("orders Reset All after an earlier preference edit even when its disk read is delayed", async () => {
+  invoke.mockImplementation(report)
+  const first = render(<TokenSpeedView providers={providers} />)
+  await screen.findByRole("region", { name: "Claude" })
+  let finish!: (view: unknown) => void
+  readView.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  fireEvent.click(screen.getByRole("button", { name: /Swap Focus to Response Time/ }))
+  await waitFor(() => expect(readView).toHaveBeenCalledTimes(2))
+  first.unmount()
+  const reset = resetAllUserPreferences()
+  await act(async () => { finish({ focus: "speed", period: "Today" }); await reset })
+  expect(writeView).toHaveBeenLastCalledWith(DEFAULT_TOKEN_SPEED_VIEW)
+  render(<TokenSpeedView providers={providers} />)
+  await waitFor(() => expect(useGenerationSpeedStore.getState()).toMatchObject(DEFAULT_TOKEN_SPEED_VIEW))
+  await expect(loadTokenSpeedView()).resolves.toEqual(DEFAULT_TOKEN_SPEED_VIEW)
+})
+
+
+it("serializes two explicit field edits without restoring a stale preference pair", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  await screen.findByRole("region", { name: "Claude" })
+  let finish!: (view: unknown) => void
+  readView.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  fireEvent.click(screen.getByRole("button", { name: /Swap Focus to Response Time/ }))
+  fireEvent.click(screen.getByRole("button", { name: "30 Days" }))
+  await act(async () => finish({ focus: "speed", period: "Today" }))
+  await waitFor(() => expect(writeView).toHaveBeenLastCalledWith({ focus: "responseTime", period: "30 Days" }))
+  expect(useGenerationSpeedStore.getState()).toMatchObject({ focus: "responseTime", period: "30 Days" })
+})
+
 it("ignores unsupported provider IDs named after inherited object members", async () => {
   invoke.mockImplementation(report)
   render(<TokenSpeedView providers={[{ baseProviderId: "constructor" }, { baseProviderId: "toString" }, { baseProviderId: "__proto__" }, { baseProviderId: "claude" }]} />)
   await screen.findByRole("region", { name: "Claude" })
   expect(invoke).toHaveBeenCalledExactlyOnceWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "pi"] }))
+})
+
+it("scans once for a longer saved period and shares a scan already running", async () => {
+  readView.mockResolvedValue({ focus: "speed", period: "60 Days" })
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  await screen.findByRole("region", { name: "Claude" })
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(useGenerationSpeedStore.getState().scannedDays).toBe(60)
+
+  invoke.mockClear()
+  const { load } = useGenerationSpeedStore.getState()
+  await act(async () => { await Promise.all([load(["claude"], false, 90), load(["claude"], false, 30)]) })
+  expect(invoke).toHaveBeenCalledTimes(1)
 })

@@ -9,13 +9,13 @@ struct HistoryInteractiveReport: View {
     var scrollToTop: (() -> Void)?
 
     @State private var period: HistoryReportPeriod?
-    @State private var model: HistoryModelFilter?
+    @State private var model: HistoryModelSelection?
     @AppStorage(ModelNameSetting.key) private var modelNameData = Data()
     @State private var editingModel = false
     @State private var filtered: HistorySelectionResult?
 
     var body: some View {
-        let request = HistorySelectionRequest(report: report, model: model)
+        let request = HistorySelectionRequest(report: report, model: model?.filter)
         let current = filtered?.request == request ? filtered?.report : nil
         let loadingModel = model != nil && current == nil
         modelButton
@@ -38,7 +38,8 @@ struct HistoryInteractiveReport: View {
     @ViewBuilder
     private var modelButton: some View {
         if let model {
-            let label = ModelNameSetting.read(modelNameData, source: model.family)[model.slug] ?? model.slug
+            let filter = model.filter
+            let label = ModelNameSetting.read(modelNameData, source: filter.family)[filter.slug] ?? model.automaticName
             HStack(spacing: 8) {
                 Button {
                     self.model = nil
@@ -62,32 +63,33 @@ struct HistoryInteractiveReport: View {
             .buttonStyle(.plain)
             .font(.system(size: density.supportingPointSize))
             if editingModel {
-                ModelNameEditor(source: model.family, model: model.slug, automaticName: UsageModelLabel.short(model.slug)) {
+                ModelNameEditor(source: filter.family, model: filter.slug, automaticName: model.automaticName) {
                     editingModel = false
                 }
             }
         }
     }
 
-    private var modelAction: ((HistoryModelFilter) -> Void)? {
+    private var modelAction: ((HistoryModelSelection) -> Void)? {
         guard model == nil, report.detailIndex != nil else { return nil }
         return { selection in selectModel(selection) }
     }
 
     private func refreshModel(_ request: HistorySelectionRequest) async {
-        guard let model, let index = report.detailIndex, filtered?.request != request,
+        guard let model = request.model, let index = report.detailIndex, filtered?.request != request,
               let result = await index.prepare(model: model, now: report.generatedAt, calendar: calendar),
               !Task.isCancelled else { return }
         if result.isEmpty {
             self.model = nil
             filtered = nil
+            editingModel = false
         } else {
             filtered = HistorySelectionResult(request: request, report: result)
         }
     }
 
-    private func selectModel(_ filter: HistoryModelFilter) {
-        model = filter
+    private func selectModel(_ selection: HistoryModelSelection) {
+        model = selection
         scrollToTop?()
     }
 }
@@ -97,7 +99,7 @@ private struct HistoryPeriodCards: View {
     let density: DensitySetting
     let calendar: Calendar
     let period: HistoryReportPeriod?
-    let onModel: ((HistoryModelFilter) -> Void)?
+    let onModel: ((HistoryModelSelection) -> Void)?
 
     @State private var filtered: HistorySelectionResult?
 
@@ -150,16 +152,20 @@ struct HistoryProviderCards: View {
     let report: HistoryReport
     let density: DensitySetting
     var periodTitle: String?
-    var onModel: ((HistoryModelFilter) -> Void)?
+    var onModel: ((HistoryModelSelection) -> Void)?
 
     var body: some View {
         let total = report.range == .allTime ? report.lifetime : report.last30
-        ForEach(HistorySectionGroup.groups(for: report)) { group in
-            HistoryProviderCard(
-                section: group.section, accounts: group.accounts, periodCost: total.cost, density: density,
-                range: report.range, periodCostIsIncomplete: total.hasIncompleteCost, periodTitle: periodTitle,
-                onModel: onModel
-            )
+        // The chart and the first provider should not have to wait for every
+        // model row in the report to mount, especially when switching ranges.
+        LazyVStack(spacing: density.sectionSpacing) {
+            ForEach(HistorySectionGroup.groups(for: report)) { group in
+                HistoryProviderCard(
+                    section: group.section, accounts: group.accounts, periodCost: total.cost, density: density,
+                    range: report.range, periodCostIsIncomplete: total.hasIncompleteCost, periodTitle: periodTitle,
+                    onModel: onModel
+                )
+            }
         }
     }
 }

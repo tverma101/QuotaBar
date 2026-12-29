@@ -30,7 +30,7 @@ export function speedPeriodDays(period: SpeedPeriod): number {
   return period === "Today" || period === "Yesterday" ? 1 : Number.parseInt(period, 10)
 }
 
-export type SpeedSource = "claude" | "codex" | "antigravity" | "freebuff" | "muse" | "opencode" | "pi" | "zcode"
+export type SpeedSource = "claude" | "codex" | "cursor" | "antigravity" | "freebuff" | "muse" | "opencode" | "pi" | "zcode"
 
 /** How one model's replies split into waiting and writing. */
 type WritingEstimate = { tokensPerSecond: number; startSeconds: number; calls: number }
@@ -65,7 +65,7 @@ export type SpeedReport = Record<SpeedSource, SpeedReading> & {
 export type SpeedScanWindow = { nowMs: number; todayMs: number; yesterdayMs: number; weekMs: number; historyMs: number }
 
 /** Tools whose recorded time also covers waiting for the first token, so their speeds read low. */
-const TIMES_WAITING: ReadonlySet<SpeedSource> = new Set<SpeedSource>(["claude", "freebuff", "muse", "pi"])
+const TIMES_WAITING: ReadonlySet<SpeedSource> = new Set<SpeedSource>(["claude", "cursor", "freebuff", "muse", "pi"])
 
 /** What a model's speed covers, so a card that counts waiting isn't read as slow writing. */
 export function speedUnit(source: SpeedSource | undefined, model: SpeedModel): string {
@@ -79,6 +79,10 @@ export const SPEED_SOURCES: Record<SpeedSource, { title: string; timing: string 
   codex: {
     title: "Codex",
     timing: "Timed from Codex’s recorded reasoning and message spans, through the usage record when a response ends in a tool call.",
+  },
+  cursor: {
+    title: "Grok Build",
+    timing: "Timed from the start of each model call to the end of its reply, including reading its prompt. Runs without call logs use the whole run.",
   },
   antigravity: { title: "Antigravity", timing: "Timed from step creation to the end of generation." },
   freebuff: {
@@ -97,6 +101,7 @@ export const SPEED_SOURCES: Record<SpeedSource, { title: string; timing: string 
 const SOURCE_BY_PROVIDER: Record<string, SpeedSource> = {
   claude: "claude",
   codex: "codex",
+  cursor: "cursor",
   antigravity: "antigravity",
   "antigravity-cli": "antigravity",
   "antigravity-ide": "antigravity",

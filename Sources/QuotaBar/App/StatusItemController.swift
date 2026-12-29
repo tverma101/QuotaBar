@@ -399,9 +399,7 @@ final class StatusItemController: NSObject {
         entry.statusItem.menu = nil
     }
 
-    /// Opens the dashboard popover on the Settings screen — Settings is an in-popover screen, not a
-    /// separate window. The screen is set before showing the panel so it opens already sized to Settings,
-    /// but **without** bumping `screenSlideID` (EmptyView remount starts `animatedSlideID` at 0).
+    /// Set the destination before showing the panel so the first layout measures Settings.
     private func openSettings(_ page: SettingsPage? = nil, anchoredTo entry: MenuBarStatusItem? = nil) {
         container.layout.presentWithoutSlide(.settings)
         container.layout.settingsPage = page

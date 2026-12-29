@@ -1687,6 +1687,9 @@ mod tests {
                     if (ctx.host.sqlite) {{
                         ctx.host.sqlite.query = () => \"[]\";
                         ctx.host.sqlite.exec = () => undefined;
+                        ctx.host.sqlite.stamp = () => \"\";
+                        ctx.host.sqlite.memoGet = () => \"\";
+                        ctx.host.sqlite.memoSet = () => undefined;
                     }}
                     if (ctx.host.keychain) {{
                         for (const key of Object.keys(ctx.host.keychain)) {{

@@ -12,6 +12,7 @@
   var HISTORY_COOLDOWN = 5 * 60 * 1000
   var MAX_HISTORY_RECEIPTS = 10000
   var MAX_HISTORY_BYTES = 2 * 1024 * 1024
+  var DESKTOP_VERSION = 2
 
   function isAbsolutePath(p) {
     return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)
@@ -81,8 +82,7 @@
     return total
   }
 
-  // Only use the model that a receipt records. The thread's currently selected
-  // model can be different by the time an old message is read.
+  // Desktop turns name no model, so they fall back to their thread's saved selection.
   function modelID(value) {
     if (typeof value !== "string") return null
     var name = value.trim()
@@ -180,61 +180,120 @@
     for (var id of Object.keys(state.chats)) if (!observed.has(id)) delete state.chats[id]
   }
 
-  /** Token receipts from every Freebuff Desktop project, or null when Desktop has none on this PC. */
-  function readDesktopHistory(ctx, cutoff) {
+  /** Every Freebuff Desktop project database on this PC. */
+  function desktopDatabases(ctx) {
     var home = homeDir(ctx)
     var appData = ctx.host.env.get("APPDATA")
     var roots = [home && home + "/.config/freebuff-desktop/projects"]
     if (isAbsolutePath(appData || "")) roots.push(appData.replace(/[\\/]+$/, "") + "/freebuff-desktop/projects")
-    var receipts = []
-    var found = false
-    var query = function (db, sql) { return JSON.parse(ctx.host.sqlite.query(db, sql)) }
+    var databases = []
     for (var root of roots) {
       if (!root || !ctx.host.fs.exists(root)) continue
       for (var project of ctx.host.fs.listDir(root)) {
         if (!project || /[\\/]/.test(project) || project === ".." || project === ".") continue
         var db = root + "/" + project + "/desktop-v2.db"
-        if (!ctx.host.fs.exists(db)) continue
-        found = true
-        var managers = query(db, "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'")
-        var sql = "WITH receipts AS (" +
-          "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
-          "m.ts AS stamp, m.metrics_json AS metrics FROM messages m JOIN threads t ON t.id = m.thread_id" +
-          " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
-        if (managers.length) {
-          // CASE keeps malformed manager JSON from aborting the whole query.
-          var manager = "CASE WHEN json_valid(r.manager_json) THEN r.manager_json END"
-          sql += " UNION ALL SELECT 'mission-manager:' || r.thread_id || ':' || r.id," +
-            "COALESCE(json_extract(" + manager + ", '$.startedAt'), r.created_at)," +
-            "json_object('usage', json_extract(" + manager + ", '$.usage')," +
-            "'model', json_extract(" + manager + ", '$.model')," +
-            "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))" +
-            " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
-            " WHERE t.harness_id = 'codebuff'" +
-            " AND json_extract(" + manager + ", '$.harnessId') = 'codebuff'" +
-            " AND json_type(" + manager + ", '$.usage') = 'object'"
-        }
-        var rows = query(db, sql + "), bounded AS (" +
-          "SELECT id, stamp, CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
-          " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + cutoff +
-          " ORDER BY CAST(stamp AS REAL) DESC LIMIT " + (MAX_HISTORY_RECEIPTS + 1) + ")" +
-          " SELECT id, stamp, json_extract(usage, '$.usage.inputTokens') AS inputTokens," +
-          " COALESCE(json_extract(usage, '$.usage.model'), json_extract(usage, '$.model')) AS model," +
-          " json_extract(usage, '$.usage.outputTokens') AS outputTokens," +
-          " json_extract(usage, '$.usage.totalTokens') AS totalTokens," +
-          " json_extract(usage, '$.usage.cachedInputTokens') AS cachedInputTokens," +
-          " json_extract(usage, '$.usage.reasoningOutputTokens') AS reasoningOutputTokens," +
-          " json_extract(usage, '$.usageIncomplete') AS usageIncomplete FROM bounded")
-        if (receipts.length + rows.length > MAX_HISTORY_RECEIPTS) throw "Freebuff Desktop history exceeded its receipt budget."
-        for (var row of rows) {
-          var stamp = Number(row.stamp)
-          if (!nonempty(row.id) || !Number.isFinite(stamp)) continue
-          var tokens = historyTokenCount(row)
-          receipts.push({ id: row.id, stamp: stamp, tokens: tokens, model: modelID(row.model), partial: tokens === null || row.usageIncomplete === 1 })
-        }
+        if (ctx.host.fs.exists(db)) databases.push(db)
       }
     }
-    return found ? receipts : null
+    return databases
+  }
+
+  /** Identifies the current contents of every Desktop database, or null when unknown. */
+  function desktopStamp(ctx, databases, window) {
+    var sqlite = ctx.host.sqlite
+    if (typeof sqlite.stamp !== "function") return null
+    var parts = [String(Number(window))]
+    for (var db of databases) {
+      var stamp = sqlite.stamp(db)
+      if (!stamp) return null
+      parts.push(db + "=" + stamp)
+    }
+    return ctx.host.crypto.sha256Hex(parts.join("\n"))
+  }
+
+  function desktopSQL(ctx, db, window, now) {
+    var query = function (sql) { return JSON.parse(ctx.host.sqlite.query(db, sql)) }
+    var managers = query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'")
+    var columns = new Set(query("SELECT name FROM pragma_table_info('threads')").map(row => row.name))
+    var selected = []
+    if (columns.has("model")) selected.push("NULLIF(t.model, '')")
+    if (columns.has("world_snapshot")) {
+      selected.push("CASE WHEN json_valid(t.world_snapshot) THEN json_extract(t.world_snapshot, '$.model') END")
+    }
+    var threadModel = selected.length ? "COALESCE(" + selected.join(", ") + ", NULL)" : "NULL"
+    var sql = "WITH receipts AS (" +
+      "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
+      "m.ts AS stamp, m.metrics_json AS metrics, 0 AS malformed_manager, " + threadModel + " AS selected" +
+      " FROM messages m JOIN threads t ON t.id = m.thread_id" +
+      " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
+    if (managers.length) {
+      // Every JSON expression is guarded, even if SQLite reorders predicates.
+      // Keep malformed receipts as unknown-token rows, not invented zeroes.
+      var manager = "CASE WHEN json_valid(r.manager_json) THEN r.manager_json END"
+      var malformed = "json_valid(r.manager_json) IS NOT 1"
+      sql += " UNION ALL SELECT 'mission-manager:' || r.thread_id || ':' || r.id," +
+        "COALESCE(json_extract(" + manager + ", '$.startedAt'), r.created_at)," +
+        "json_object('usage', json_extract(" + manager + ", '$.usage')," +
+        "'model', json_extract(" + manager + ", '$.model')," +
+        "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))," + malformed + ", " + threadModel +
+        " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
+        " WHERE t.harness_id = 'codebuff'" +
+        " AND (" + malformed + " OR (json_extract(" + manager + ", '$.harnessId') = 'codebuff'" +
+        " AND json_type(" + manager + ", '$.usage') = 'object'))"
+    }
+    var field = function (name) { return "json_extract(usage, '$.usage." + name + "') AS " + name }
+    var count = function (name) {
+      return "(typeof(" + name + ") IN ('integer', 'real') AND " + name + " >= 0 AND " + name +
+        " <= 9007199254740991 AND " + name + " = CAST(" + name + " AS INTEGER))"
+    }
+    var within = function (name, limit) { return "(" + name + " IS NULL OR (" + count(name) + " AND " + name + " <= " + limit + "))" }
+    var valid = count("inputTokens") + " AND " + count("outputTokens") +
+      " AND inputTokens + outputTokens <= 9007199254740991" +
+      " AND (totalTokens IS NULL OR (typeof(totalTokens) IN ('integer', 'real') AND totalTokens = inputTokens + outputTokens))" +
+      " AND " + within("cachedInputTokens", "inputTokens") + " AND " + within("reasoningOutputTokens", "outputTokens")
+    var days = []
+    var day = new Date(window)
+    for (var i = 0; i < 31; i++) {
+      days.push("(" + Number(day) + ")")
+      day.setDate(day.getDate() + 1)
+    }
+    return sql + "), bounded AS MATERIALIZED (" +
+      "SELECT id, CAST(stamp AS REAL) AS stamp, malformed_manager, selected," +
+      " CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
+      " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + Number(window) + ")," +
+      " fields AS MATERIALIZED (SELECT id, stamp, malformed_manager, selected, " +
+      ["inputTokens", "outputTokens", "totalTokens", "cachedInputTokens", "reasoningOutputTokens"].map(field).join(", ") + "," +
+      " COALESCE(NULLIF(json_extract(usage, '$.usage.model'), ''), NULLIF(json_extract(usage, '$.model'), '')) AS recorded," +
+      " json_extract(usage, '$.usageIncomplete') AS usageIncomplete FROM bounded)," +
+      " counted AS MATERIALIZED (SELECT id, stamp, malformed_manager, selected, recorded," +
+      " CASE WHEN " + valid + " THEN CAST(inputTokens + outputTokens AS INTEGER) END AS tokens," +
+      " usageIncomplete = 1 AS incomplete FROM fields)," +
+      " days(start) AS (VALUES " + days.join(", ") + ")" +
+      // Cloud receipts stay separate so hosted history can replace them; later ones wait for their time.
+      " SELECT id, stamp, tokens, recorded, selected, (tokens IS NULL OR incomplete IS 1) AS partial," +
+      " malformed_manager AS malformedManager FROM counted WHERE substr(id, 1, 6) = 'cloud:' OR stamp > " + now +
+      " UNION ALL SELECT NULL, dayStart, SUM(tokens), recorded, selected," +
+      " MAX(tokens IS NULL OR incomplete IS 1), MAX(malformed_manager) FROM (" +
+      " SELECT *, (SELECT MAX(start) FROM days WHERE start <= stamp) AS dayStart FROM counted" +
+      " WHERE substr(id, 1, 6) != 'cloud:' AND stamp <= " + now + ") GROUP BY dayStart, recorded, selected"
+  }
+
+  /** Token totals from every Freebuff Desktop project, or null when Desktop has none on this PC. */
+  function readDesktopHistory(ctx, databases, window, now) {
+    if (!databases.length) return null
+    var receipts = []
+    for (var db of databases) {
+      var rows = JSON.parse(ctx.host.sqlite.query(db, desktopSQL(ctx, db, window, now)))
+      for (var row of rows) {
+        var stamp = Number(row.stamp)
+        if (!Number.isFinite(stamp) || (row.id !== null && !nonempty(row.id))) continue
+        var receipt = { stamp: stamp, tokens: row.tokens, model: modelID(row.recorded) || modelID(row.selected), partial: row.partial === 1 }
+        if (row.id !== null) receipt.id = row.id
+        if (row.malformedManager === 1) receipt.malformedManager = true
+        receipts.push(receipt)
+      }
+    }
+    return receipts
   }
 
   function probe(ctx) {
@@ -259,9 +318,9 @@
           // Hosted runs belong to one login; Desktop's history belongs to this PC.
           if (!account || cached.account === account) state = cached
           else {
-            state.desktop = cached.desktop
-            state.desktopAttempt = cached.desktopAttempt
-            state.desktopFound = cached.desktopFound
+            for (var key of ["desktop", "desktopAttempt", "desktopFound", "desktopStamp", "desktopVersion", "desktopError"]) {
+              state[key] = cached[key]
+            }
           }
         }
       } catch (e) { ctx.host.log.warn("Freebuff history cache could not be loaded.") }
@@ -280,14 +339,31 @@
         state.hostedError = e !== ERR_SIGNED_OUT
       }
     }
-    if (!state.desktop.length || due(state.desktopAttempt)) {
+    var databases = []
+    var stamp = null
+    var listed = true
+    try {
+      databases = desktopDatabases(ctx)
+      stamp = desktopStamp(ctx, databases, window)
+    } catch (e) {
+      listed = false
+      ctx.host.log.warn("Freebuff Desktop history refresh did not complete: " + String(e))
+      if (!state.desktopError) changed = true
+      state.desktopError = true
+    }
+    var stale = state.desktopVersion !== DESKTOP_VERSION || (stamp
+      ? stamp !== state.desktopStamp || state.desktopError
+      : !state.desktop.length || due(state.desktopAttempt))
+    if (listed && stale) {
       state.desktopAttempt = now
       changed = true
       try {
-        var desktop = readDesktopHistory(ctx, cutoff)
+        var desktop = readDesktopHistory(ctx, databases, window, now)
         state.desktopFound = desktop !== null
         state.desktop = desktop || []
         state.desktopError = false
+        state.desktopVersion = DESKTOP_VERSION
+        state.desktopStamp = stamp && desktopStamp(ctx, databases, window) === stamp ? stamp : null
       } catch (e) {
         ctx.host.log.warn("Freebuff Desktop history refresh did not complete: " + String(e))
         state.desktopError = true
@@ -307,9 +383,11 @@
     var daily = new Map()
     var incomplete = !!((token && state.hostedError) || state.desktopError)
     var seen = new Set()
+    var malformedManagerSeen = false
     function count(id, receipt) {
       if (seen.has(id) || receipt.stamp < Number(window) || receipt.stamp > now) return
       if (receipt.partial || receipt.pending) incomplete = true
+      if (receipt.malformedManager) malformedManagerSeen = true
       if (!Number.isSafeInteger(receipt.tokens) || receipt.tokens < 0) return
       seen.add(id)
       var key = localDateKey(new Date(receipt.stamp))
@@ -324,7 +402,7 @@
       daily.set(key, day)
     }
     for (var id of Object.keys(state.runs)) count(id, state.runs[id])
-    for (var row of state.desktop) count(row.id, row)
+    for (var row of state.desktop) count(row.id || row, row)
     var days = Array.from(daily.values())
     if (days.length && (!ctx.account?.instanceId || ctx.account.instanceId === "freebuff")) {
       ctx.host.usageDaily?.ingest({ displayName: "Freebuff", daily: days })
@@ -336,7 +414,7 @@
     addDay("Today", today)
     addDay("Yesterday", yesterday)
     if (!days.length) {
-      if (state.desktopError) throw "Freebuff's history on this PC could not be read. Refresh to try again."
+      if (state.desktopError || malformedManagerSeen) throw "Freebuff's history on this PC could not be read. Refresh to try again."
       if (!state.desktopFound && !Object.keys(state.runs).length) {
         if (token && state.hostedError) throw "Freebuff's cloud history could not be loaded. Refresh to try again."
         throw ERR_NO_HISTORY

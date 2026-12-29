@@ -15,7 +15,7 @@ struct HistoryProviderCard: View {
     /// incomplete instead of printed as a precise "N% of cost".
     var periodCostIsIncomplete: Bool = false
     var periodTitle: String?
-    var onModel: ((HistoryModelFilter) -> Void)?
+    var onModel: ((HistoryModelSelection) -> Void)?
 
     @Environment(LayoutStore.self) private var layout
     @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost

@@ -4,6 +4,14 @@ import XCTest
 @testable import QuotaBar
 
 final class ModelNameSettingTests: XCTestCase {
+    func testOnlyModelRoutesAreShortened() {
+        for name in ["DeepSeek V4.1 Flash 10/17", "Fast / Long", "https://example.test/flash",
+                     "/local/models/fast", "../models/fast", "vendor//fast", "vendor/"] {
+            XCTAssertEqual(UsageModelLabel.short(name), name)
+        }
+        XCTAssertEqual(UsageModelLabel.short("gateway/vendor/flash"), "flash")
+    }
+
     func testChangingOneSourceDoesNotRenameOtherRoutesRequestedModelsOrProviders() throws {
         let model = "vendor/flash"
         var data = try ModelNameSetting.updating(Data(), source: "custom/freebuff-work", model: model, name: "  Work Model  ")

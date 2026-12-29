@@ -2,7 +2,6 @@ import { create } from "zustand"
 import {
   loadAlwaysShowPacing, loadShowTurnedOffUsage, loadTotalSpendPeriods, loadTraySnooze,
   saveAlwaysShowPacing, saveShowTurnedOffUsage, saveTotalSpendPeriods, saveTraySnooze,
-  loadHiddenHistorySources, saveHiddenHistorySources,
 } from "@/lib/settings"
 import { DEFAULT_TRAY_SNOOZE, type TraySnoozePreferences } from "@/lib/tray-snooze-preferences"
 import type { SpendPeriods } from "@/lib/spend-periods"
@@ -10,7 +9,6 @@ import type { SpendPeriods } from "@/lib/spend-periods"
 const defaults = {
   alwaysShowPacing: false, showTurnedOffUsage: true,
   spendPeriods: null as SpendPeriods | null, traySnooze: DEFAULT_TRAY_SNOOZE,
-  hiddenHistorySources: [] as string[],
 }
 
 export const useUsagePresentationStore = create<{
@@ -18,14 +16,12 @@ export const useUsagePresentationStore = create<{
   showTurnedOffUsage: boolean
   spendPeriods: SpendPeriods | null
   traySnooze: TraySnoozePreferences
-  hiddenHistorySources: string[]
   restore: () => Promise<void>
   reset: () => void
   setAlwaysShowPacing: (value: boolean) => Promise<void>
   setShowTurnedOffUsage: (value: boolean) => Promise<void>
   updateSpendPeriods: (update: (periods: SpendPeriods | null) => SpendPeriods | null) => Promise<void>
   updateTraySnooze: (edit: (current: TraySnoozePreferences) => TraySnoozePreferences) => Promise<void>
-  setHistorySourceVisible: (id: string, visible: boolean) => Promise<void>
 }>((set, get) => {
   let revision = 0
   let resetGeneration = 0
@@ -45,16 +41,15 @@ export const useUsagePresentationStore = create<{
     ...defaults,
     restore: async () => {
       const restoring = revision
-      const [alwaysShowPacing, showTurnedOffUsage, spendPeriods, traySnooze, hiddenHistorySources] = await Promise.all([
-        loadAlwaysShowPacing(), loadShowTurnedOffUsage(), loadTotalSpendPeriods(), loadTraySnooze(), loadHiddenHistorySources(),
+      const [alwaysShowPacing, showTurnedOffUsage, spendPeriods, traySnooze] = await Promise.all([
+        loadAlwaysShowPacing(), loadShowTurnedOffUsage(), loadTotalSpendPeriods(), loadTraySnooze(),
       ])
-      if (revision === restoring) set({ alwaysShowPacing, showTurnedOffUsage, spendPeriods, traySnooze, hiddenHistorySources })
+      if (revision === restoring) set({ alwaysShowPacing, showTurnedOffUsage, spendPeriods, traySnooze })
     },
     reset: () => {
       revision += 1
       resetGeneration += 1
-      // Visibility of retained usage is a local privacy choice.
-      set({ ...defaults, hiddenHistorySources: get().hiddenHistorySources })
+      set({ ...defaults })
     },
     setAlwaysShowPacing: (alwaysShowPacing) =>
       edit(() => saveAlwaysShowPacing(alwaysShowPacing), () => set({ alwaysShowPacing })),
@@ -73,16 +68,6 @@ export const useUsagePresentationStore = create<{
         next = update(get().traySnooze)
         return saveTraySnooze(next)
       }, () => set({ traySnooze: next }))
-    },
-    setHistorySourceVisible: (id, visible) => {
-      let hiddenHistorySources: string[]
-      return edit(() => {
-        const hidden = new Set(get().hiddenHistorySources)
-        if (visible) hidden.delete(id)
-        else hidden.add(id)
-        hiddenHistorySources = [...hidden]
-        return saveHiddenHistorySources(hiddenHistorySources)
-      }, () => set({ hiddenHistorySources }))
     },
   }
 })

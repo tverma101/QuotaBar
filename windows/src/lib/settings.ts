@@ -86,7 +86,6 @@ export type UsageAlertSound =
 
 const SETTINGS_STORE_PATH = "settings.json";
 const SAVED_LAYOUTS_KEY = "savedLayouts.v1";
-const HIDDEN_HISTORY_SOURCES_KEY = "hiddenHistorySources.v1";
 const PLUGIN_SETTINGS_KEY = "plugins";
 const AUTO_UPDATE_SETTINGS_KEY = "autoUpdateInterval";
 const THEME_MODE_KEY = "themeMode";
@@ -412,15 +411,6 @@ export function loadSavedLayouts(): Promise<unknown> {
 
 export function saveSavedLayouts(value: SavedLayoutLibrary): Promise<void> {
   return saveSettingWithRollback(SAVED_LAYOUTS_KEY, value);
-}
-
-export async function loadHiddenHistorySources(): Promise<string[]> {
-  const entries = await store.get<unknown>(HIDDEN_HISTORY_SOURCES_KEY);
-  return Array.isArray(entries) ? [...new Set(entries.filter((id): id is string => typeof id === "string"))] : [];
-}
-
-export function saveHiddenHistorySources(ids: string[]): Promise<void> {
-  return saveSettingWithRollback(HIDDEN_HISTORY_SOURCES_KEY, ids);
 }
 
 // TODO(remove after 2026-09-01): One-time Windsurf -> Devin settings migration.
@@ -1236,7 +1226,7 @@ export async function saveLocalModelNames(source: string, model: string, name: s
   return entries;
 }
 
-export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+async function readTokenSpeedView(): Promise<TokenSpeedView> {
   const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
   return {
     focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
@@ -1244,8 +1234,18 @@ export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
   };
 }
 
-export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
-  await saveSettingWithRollback(TOKEN_SPEED_VIEW_KEY, view);
+export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+  await pendingSettingsWrite;
+  return readTokenSpeedView();
+}
+
+export async function saveTokenSpeedView(changes: Partial<TokenSpeedView>): Promise<TokenSpeedView> {
+  let view!: TokenSpeedView;
+  await saveSettings(async () => {
+    view = { ...await readTokenSpeedView(), ...changes };
+    return [[TOKEN_SPEED_VIEW_KEY, view]];
+  });
+  return view;
 }
 
 export async function loadShowAccountIdentity(): Promise<boolean> {

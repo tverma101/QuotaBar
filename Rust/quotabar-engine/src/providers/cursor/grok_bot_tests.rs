@@ -322,3 +322,140 @@ fn rejected_grok_bot_token_picks_up_the_token_grok_bot_renewed() {
     );
     assert!(!urls.iter().any(|u| u == REFRESH_URL));
 }
+
+fn encrypted_store(
+    token: &str,
+    keychain: Arc<Keychain>,
+    grok_bot: Arc<FakeGrokBot>,
+) -> CursorAuthStore {
+    use super::auth::{ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY};
+    let sealed = |value: &str| {
+        format!(
+            "cursor-safe-storage:v1:{}",
+            STANDARD.encode(encrypt_v10(value, "desktop"))
+        )
+    };
+    let sqlite = MemorySqlite::new(HashMap::from([
+        (ACCESS_TOKEN_KEY.to_owned(), sealed(token)),
+        (REFRESH_TOKEN_KEY.to_owned(), sealed("session_rt_bound")),
+    ]));
+    CursorAuthStore::with_backends(Arc::new(sqlite), keychain).with_grok_bot(grok_bot)
+}
+
+fn desktop_keychain() -> Arc<Keychain> {
+    Arc::new(Keychain {
+        values: HashMap::from([(super::safe_storage::SERVICE.into(), "desktop".into())]),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn encrypted_desktop_login_is_decrypted_read_only() {
+    let token = jwt("auth0|desktop", 1_900_000_000);
+    let store = encrypted_store(&token, desktop_keychain(), FakeGrokBot::new(vec![Ok(None)]));
+    assert!(store.has_local_credentials());
+    assert!(store
+        .cache_identity_key_for_launch()
+        .starts_with("cursor-unresolved-"));
+    let state = store.load_auth_state(None, NOW, false).unwrap().unwrap();
+    assert_eq!(state.source, CursorAuthSource::EncryptedSqlite);
+    assert_eq!(state.access_token, token);
+    assert_eq!(state.refresh_token, None);
+    assert_eq!(
+        store.save_access_token("new", &state, NOW),
+        Err(CursorAuthError::SessionExpired)
+    );
+}
+
+#[test]
+fn missing_desktop_key_uses_grok_bot_or_reports_the_sign_in() {
+    let token = jwt("auth0|desktop", 1_900_000_000);
+    let bot = jwt("auth0|grok-bot-user", 1_900_000_000);
+    let store = encrypted_store(
+        &token,
+        Arc::new(Keychain::default()),
+        FakeGrokBot::new(vec![Ok(Some(bot.clone()))]),
+    );
+    assert_eq!(
+        store
+            .load_auth_state(None, NOW, false)
+            .unwrap()
+            .unwrap()
+            .access_token,
+        bot
+    );
+
+    let store = encrypted_store(
+        &token,
+        Arc::new(Keychain::default()),
+        FakeGrokBot::new(vec![Ok(None)]),
+    );
+    assert_eq!(
+        store.load_auth_state(None, NOW, false),
+        Err(CursorAuthError::SessionExpired)
+    );
+}
+
+#[test]
+fn rejected_desktop_login_falls_back_to_grok_bot() {
+    let token = jwt("auth0|desktop", 1_900_000_000);
+    let bot = jwt("auth0|grok-bot-user", 1_900_000_000);
+    let store = encrypted_store(
+        &token,
+        desktop_keychain(),
+        FakeGrokBot::new(vec![Ok(Some(bot.clone()))]),
+    );
+    let http = Arc::new(FnClient::new(move |req| {
+        assert_ne!(req.url, REFRESH_URL);
+        let ok = req
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && *v == format!("Bearer {bot}"));
+        Ok(Response {
+            status: if ok { 404 } else { 401 },
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }));
+    let snap = CursorProvider::new(store, http).refresh(&ctx());
+    assert_ne!(snap.error_category, Some(ErrorCategory::AuthExpired));
+}
+
+#[test]
+fn unavailable_sign_in_still_reports_usage_saved_on_this_computer() {
+    let home = tempfile::tempdir().unwrap();
+    let at = (NOW * 1000.0) as i64 - 60_000;
+    super::local::tests::write_cache(
+        home.path(),
+        at,
+        json!([[at, 0, 1, 10, 20, 0, 5, null, "one"]]),
+    );
+    let store = encrypted_store(
+        &jwt("auth0|desktop", 1_900_000_000),
+        Arc::new(Keychain::default()),
+        FakeGrokBot::new(vec![Ok(None)]),
+    );
+    let http = Arc::new(FnClient::new(|req| {
+        panic!("unexpected request {}", req.url)
+    }));
+    let provider = CursorProvider::new(store, http)
+        .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()))
+        .with_local_home(home.path().to_path_buf());
+    let snap = provider.refresh(&ctx());
+    assert!(snap.is_error());
+    assert!(snap.usage_history.is_none());
+    let history = snap.local_fallback_history.unwrap();
+    assert_eq!(
+        history
+            .series
+            .daily
+            .iter()
+            .map(|day| day.total_tokens)
+            .sum::<i64>(),
+        35
+    );
+
+    let mut meters = RefreshContext::new(Scope::PanelMeters);
+    meters.now = NOW;
+    assert!(provider.refresh(&meters).local_fallback_history.is_none());
+}

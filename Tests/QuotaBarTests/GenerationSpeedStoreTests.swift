@@ -368,8 +368,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let visible = GenerationSpeedReport.visibleSections(
             for: report,
             enabledProviderIDs: ["freebuff", "codex@work", "claude"],
-            orderedProviderIDs: ["freebuff", "codex@work", "claude"],
-            selection: .init(preset: .today)
+            orderedProviderIDs: ["freebuff", "codex@work", "claude"]
         )
         XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex"])
 
@@ -379,8 +378,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let withQuiet = GenerationSpeedReport.visibleSections(
             for: report,
             enabledProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
-            orderedProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
-            selection: .init(preset: .today)
+            orderedProviderIDs: ["freebuff", "codex@work", "claude", "zai"]
         )
         XCTAssertEqual(withQuiet.map(\.title), ["Freebuff", "Codex", "Claude", "ZCode"])
 
@@ -390,16 +388,14 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let withoutPi = GenerationSpeedReport.visibleSections(
             for: report,
             enabledProviderIDs: ["codex@work"],
-            orderedProviderIDs: ["codex@work"],
-            selection: .init(preset: .today)
+            orderedProviderIDs: ["codex@work"]
         )
         XCTAssertEqual(withoutPi.map(\.title), ["Codex"])
 
         let withPi = GenerationSpeedReport.visibleSections(
             for: report,
             enabledProviderIDs: ["codex@work", "pi"],
-            orderedProviderIDs: ["codex@work"],
-            selection: .init(preset: .today)
+            orderedProviderIDs: ["codex@work"]
         )
         XCTAssertEqual(withPi.map(\.title), ["Codex", "Pi"])
 
@@ -407,8 +403,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let piEnabledWithoutData = GenerationSpeedReport.visibleSections(
             for: report,
             enabledProviderIDs: ["codex@work", "pi"],
-            orderedProviderIDs: ["codex@work"],
-            selection: .init(preset: .today)
+            orderedProviderIDs: ["codex@work"]
         )
         XCTAssertEqual(piEnabledWithoutData.map(\.title), ["Codex"])
 
@@ -416,7 +411,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             for: ["codex@work", "zai", "cursor"],
             includePi: true
         )
-        XCTAssertEqual(enabledKeys, ["codex", "zcode"])
+        XCTAssertEqual(enabledKeys, ["codex", "cursor", "zcode"])
         XCTAssertEqual(
             GenerationSpeedReport.enabledSourceKeys(for: ["pi"], includePi: true),
             ["pi"]

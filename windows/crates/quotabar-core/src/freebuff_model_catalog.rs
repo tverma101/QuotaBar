@@ -8,6 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const CATALOG_FILENAME: &str = "freebuff-model-identities.json";
+/// Public model identities shared with macOS, so fresh installs name models without a request.
+const BUNDLED_CATALOG: &str =
+    include_str!("../../../../Sources/QuotaBar/Resources/freebuff_model_catalog.json");
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,7 +36,8 @@ pub struct FreebuffModelCatalog {
 
 impl FreebuffModelCatalog {
     /// Loads a saved Freebuff model catalog from `app_data_dir` (and on macOS, falls back to the
-    /// shared QuotaBar Application Support directory if absent in `app_data_dir`).
+    /// shared QuotaBar Application Support directory if absent in `app_data_dir`). Without a saved
+    /// catalog, the bundled snapshot is used.
     pub fn load(app_data_dir: &Path) -> Self {
         for path in candidate_paths(app_data_dir) {
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -47,7 +51,10 @@ impl FreebuffModelCatalog {
                 }
             }
         }
-        Self::default()
+        Self::from_json(BUNDLED_CATALOG).unwrap_or_else(|error| {
+            log::error!("bundled Freebuff model identities could not be decoded: {error}");
+            Self::default()
+        })
     }
 
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
@@ -181,6 +188,25 @@ fn strip_trailing_word_ignore_ascii_case<'a>(text: &'a str, word: &str) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_installs_use_the_bundled_catalog_and_saved_catalogs_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = FreebuffModelCatalog::load(dir.path());
+        assert_eq!(
+            bundled.resolve("deepseek/deepseek-v4-flash").as_deref(),
+            Some("DeepSeek V4.1 Flash")
+        );
+        assert_eq!(bundled.resolve("m-8db1ccbba6").as_deref(), Some("DeepSeek V4.1 Flash"));
+        std::fs::write(
+            dir.path().join(CATALOG_FILENAME),
+            r#"{"entries":[{"key":"m-8db1ccbba6","displayName":"Saved Name"}]}"#,
+        )
+        .unwrap();
+        let saved = FreebuffModelCatalog::load(dir.path());
+        assert_eq!(saved.resolve("m-8db1ccbba6").as_deref(), Some("Saved Name"));
+        assert_eq!(saved.resolve("deepseek/deepseek-v4-flash"), None);
+    }
 
     #[test]
     fn legacy_digest_matches_freebuff_published_contract() {

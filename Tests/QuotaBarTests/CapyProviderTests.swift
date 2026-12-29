@@ -114,7 +114,9 @@ final class CapyProviderTests: XCTestCase {
 
     func testABackgroundScanStaysWithinTheSharedCPULimit() throws {
         try write((0..<150).map { reply("\($0)") }, to: "blob/3/00/0", as: .blob)
-        for copy in 1..<30 {
+        // With -O, 30 blobs take about 35 ms of thread CPU on Apple silicon.
+        // Give the pacer enough work to consume its initial credit on a fast build.
+        for copy in 1..<120 {
             try FileManager.default.copyItem(at: storage("blob/3/00/0"), to: storage("blob/3/00/\(copy)"))
         }
         func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }

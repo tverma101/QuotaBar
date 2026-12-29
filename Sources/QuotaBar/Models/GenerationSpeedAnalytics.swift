@@ -61,8 +61,6 @@ struct GenerationSpeedAnalytics: Sendable {
         models.first { $0.id == id } ?? models.first
     }
 
-    var hasResponses: Bool { totals.samples > 0 }
-
     private static func median(_ replies: [GenerationSpeedCurve.Reply], minimumSamples: Int) -> Double? {
         replies.count >= minimumSamples ? GenerationSpeedCurve.typicalRate(replies) : nil
     }
@@ -132,7 +130,8 @@ struct GenerationSpeedAnalytics: Sendable {
                 )
                 allReplies.append(reply)
                 replies[name, default: []].append(reply)
-                pointTotals[name, default: .init()].add(point.totals)
+                // Fixed periods already have exact per-model totals from the scanner.
+                if bucket == nil { pointTotals[name, default: .init()].add(point.totals) }
                 if isEstimated { writing[name, default: .init()].add(point.writing) }
             } else if previousRange?.contains(finished) == true {
                 previous.add(point.totals)

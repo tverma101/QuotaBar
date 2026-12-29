@@ -206,6 +206,22 @@
   }
 
   function loadHistory(ctx, paths) {
+    const sqlite = ctx.host.sqlite;
+    if (typeof sqlite.stamp !== "function") return readHistory(ctx, paths);
+    const stampOf = () => {
+      const stamps = paths.map(path => sqlite.stamp(path));
+      return stamps.every(Boolean) ? stamps.join(",") : "";
+    };
+    const key = "history:" + paths.join("\n");
+    const stamp = stampOf();
+    const saved = stamp && sqlite.memoGet(key, stamp);
+    if (saved) return { ok: true, rows: JSON.parse(saved) };
+    const history = readHistory(ctx, paths);
+    if (history.ok && stamp && stampOf() === stamp) sqlite.memoSet(key, stamp, JSON.stringify(history.rows));
+    return history;
+  }
+
+  function readHistory(ctx, paths) {
     const rows = [];
     const seen = new Set();
     const usage = "json_object('cost', data -> '$.cost', 'tokens', data -> '$.tokens') AS usage";

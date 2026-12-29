@@ -149,7 +149,7 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
         let now = TestLocalInstant.date(2026, 10, 5, 12)
         let history = Self.history(
             daily: [(0, 96_700_000, 3.05), (-40, 578_100_000, 25.15)],
-            models: [(0, "recent-model", 96_700_000, 3.05), (-40, "older-model", 578_100_000, 25.15)],
+            models: [(0, "vendor/recent-model", 96_700_000, 3.05), (-40, "older-model", 578_100_000, 25.15)],
             estimates: []
         )
         let report = HistoryDashboardAggregator.report(.init(
@@ -197,9 +197,13 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
         try await panel.perform(.click("All Time"), output: output)
         XCTAssertTrue(includes("older-model"))
         try await panel.perform(.click("recent-model"), output: output)
-        XCTAssertTrue(includes("Clear Model Filter"))
+        XCTAssertTrue(includes("Clear Model Filter: recent-model"))
+        XCTAssertFalse(includes("vendor/recent-model"))
         XCTAssertFalse(includes("older-model"))
         XCTAssertTrue(includes("Edit Model Name"))
+        try await panel.perform(.click("Edit Model Name"), output: output)
+        XCTAssertTrue(includes("vendor/recent-model"), "The editor must retain the recorded route")
+        try await panel.perform(.click("Cancel"), output: output)
         try await panel.perform(.click("Clear Model Filter"), output: output)
         XCTAssertTrue(includes("older-model"))
     }

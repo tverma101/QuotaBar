@@ -192,14 +192,14 @@ private struct HistoryTimelineChartSection: View {
                     .foregroundStyle(Color.primary.opacity(0.08))
                     .accessibilityHidden(true)
             }
-            ForEach(model.segments) { segment in
-                RectangleMark(xStart: .value("Start", segment.xStart), xEnd: .value("End", segment.xEnd),
-                              yStart: .value("From", segment.yStart), yEnd: .value("To", segment.yEnd))
-                    .cornerRadius(model.cornerRadius)
-                    .foregroundStyle(segment.color)
-                    .opacity(pinnedBucketID == nil || segment.bucketID == pinnedBucketID ? 1 : 0.35)
-                    .accessibilityHidden(true)
-            }
+            RectanglePlot(
+                model.segments(highlighting: pinnedBucketID),
+                xStart: .value("Start", \.xStart), xEnd: .value("End", \.xEnd),
+                yStart: .value("From", \.yStart), yEnd: .value("To", \.yEnd)
+            )
+            .foregroundStyle(\.color)
+            .cornerRadius(model.cornerRadius)
+            .accessibilityHidden(true)
         }
         let scaled = plot
             .chartXScale(domain: model.domain)

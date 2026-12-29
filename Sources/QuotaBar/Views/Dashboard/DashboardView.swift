@@ -1,23 +1,17 @@
 import SwiftUI
 
-/// The popover content: the provider/metric list (or the Customize / Settings screen) as a scroll
-/// view between fixed chrome — a top back/title bar on Customize/Settings and bottom identity/action
-/// chrome on Usage and History. Customize and Settings use a top bar and scrolling content.
-///
-/// The chrome is fixed: it's keyed off `layout.screen` and applied uniformly in `screenView`, so on a
-/// screen switch only the content slides while the footer and top bar stay put. Each screen's scroll
+/// A single set of controls stays fixed above the sliding pages. Each screen's scroll
 /// content underlaps the footer with the native soft scroll-edge fade (`softBottomScrollEdge` →
 /// `.scrollEdgeEffectStyle(.soft)`, macOS 26+) — Apple's blurred boundary, not a custom gradient or a
 /// material bar. On macOS 15 the footer/top bar still pin via `safeAreaInset`, just without the blur
 /// (content scrolls flush). The panel **auto-fits its content**: each screen publishes its intrinsic
-/// height (`ScrollContentHeightKey` + the measured footer), and the host window is driven to that on
+/// height (scroll content plus the measured footer), and the host window is driven to that on
 /// SwiftUI's animation clock (`drivesPanelHeight` / `PanelHeightModifier`) — so a screen switch morphs
 /// the window height in lockstep with the slide (one spring), and the scroll views only take over once
 /// content exceeds the screen-height cap.
 struct DashboardView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
-    @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverTransparencyStore.self) private var transparency
     @Environment(\.reduceAnimations) private var reduceAnimations
     /// Token Speed's selected segment, shared with that screen so ← / → can step it from the key monitor.
@@ -35,14 +29,16 @@ struct DashboardView: View {
     /// morph target (`heightCoordinator.measuredIdeal` / `.target(for:)`). Written from the geometry
     /// actions below. The animation itself — `animatedHeight`, the slide, the `withAnimation` spring —
     /// stays in this view; the coordinator holds only the deterministic measurement.
-    @State private var heightCoordinator = PanelHeightCoordinator(topBarHeight: Self.topBarHeight)
+    @State private var heightCoordinator = PanelHeightCoordinator(topBarHeight: DashboardPage.topBarHeight)
     /// Horizontal screen-switch slide: 0 shows the outgoing screen, 1 the incoming one. Drives the
     /// page offset so the screens slide between modes on one spring.
     @State private var slideProgress: CGFloat = 1
     /// The `layout.screenSlideID` whose slide has begun animating. Until it catches up to the store's
     /// id, a freshly-started transition pins to the outgoing screen so the first frame never flashes
     /// the destination.
-    @State private var animatedSlideID = 0
+    /// A fresh root has never seen a switch. The store may still hold the last
+    /// session's ID and outgoing page, which must not participate in first layout.
+    @State private var animatedSlideID: Int?
     /// Settings is expensive to mount because each menu picker creates an `NSPopUpButton`. Keep its
     /// view tree alive after the first visit so later screen switches don't rebuild those controls.
     @State private var hasVisitedSettings = false
@@ -50,21 +46,14 @@ struct DashboardView: View {
     /// attaches to this panel as a sheet (see `StatusItemController`'s attached-sheet guard), so a
     /// click on its buttons can't be misread as an outside click that dismisses the popover.
     @State private var isPresentingResetAllConfirm = false
-    /// Shared horizontal inset for dashboard content and fixed chrome.
-    private static let outerPadding: CGFloat = 14
-    /// Breathing room between the bottom of the scrolling content and the pinned footer. Kept small
-    /// because the native scroll edge effect — not whitespace — provides the visual separation.
-    private static let contentBottomGap: CGFloat = 12
-    /// Footer content starts at the same standard padding as the provider containers.
-    private static let footerHorizontalPadding: CGFloat = outerPadding
-    private static let reorderSpace = "popoverReorderSpace"
     /// One width across both densities — switching density shouldn't move the popover's left edge.
     private static let popoverWidth: CGFloat = 320
-    /// Fixed height of the Customize / Settings back nav bar — the bar pins itself to exactly this height.
-    private static let topBarHeight: CGFloat = 44
-
     var body: some View {
         modeBody
+            .modifier(DashboardChrome(
+                heightCoordinator: heightCoordinator,
+                isPresentingResetAllConfirm: $isPresentingResetAllConfirm
+            ))
             .disabled(layout.showsQuickActions)
             .accessibilityHidden(layout.showsQuickActions)
             .frame(width: Self.popoverWidth)
@@ -91,7 +80,7 @@ struct DashboardView: View {
                     ReorderLiftPreview(lift: reorderLift)
                 }
             }
-            .coordinateSpace(name: Self.reorderSpace)
+            .coordinateSpace(name: DashboardPage.reorderSpace)
             .background(
                 PopoverKeyReader(
                     onEscape: {
@@ -152,31 +141,15 @@ struct DashboardView: View {
             // of asking AppKit window notifications to rediscover the same state a second time.
             .onChange(of: transparency.popoverShown) { _, shown in
                 if shown {
-                    // Reopen / rising-edge: re-seed height for the current screen. Un-animated, and ≈
-                    // the controller's opening guess, so there's no visible jump. If not yet measured,
-                    // the measurement onChange seeds it. (The host may be a fresh DashboardView after
-                    // EmptyView teardown — see `StatusItemController.hidePanel`.)
-                    adoptStoreSlideStateAfterRemount()
-                    seedHeightIfNeeded()
-                    GenerationSpeedDashboardView.readAhead(
-                    codexHomes: container.codexAccounts.registeredHomes,
-                    enabledProviderIDs: Set(layout.orderedProviderIDs().filter { layout.isProviderEnabled($0) })
-                )
+                    prepareForDisplay()
                 } else {
                     GenerationSpeedStore.shared.cancelPrefetch()
                     resetTransientState()
                 }
             }
-            // Belt-and-suspenders for EmptyView teardown: the controller mounts us then flips
-            // `popoverShown` in the same turn. If onChange misses that rising edge, still seed once.
+            // A fresh host may first appear with the panel already shown.
             .onAppear {
-                guard transparency.popoverShown else { return }
-                adoptStoreSlideStateAfterRemount()
-                seedHeightIfNeeded()
-                GenerationSpeedDashboardView.readAhead(
-                    codexHomes: container.codexAccounts.registeredHomes,
-                    enabledProviderIDs: Set(layout.orderedProviderIDs().filter { layout.isProviderEnabled($0) })
-                )
+                if transparency.popoverShown { prepareForDisplay() }
             }
             // A screen switch can tear the list down mid-drag, in which case the gesture's
             // `onEnded` never fires — clear the lift here or its overlay survives onto the new
@@ -216,6 +189,7 @@ struct DashboardView: View {
                 animatedSlideID = id
                 let destination = layout.screen
                 Task { @MainActor in
+                    guard layout.screenSlideID == id, layout.screen == destination else { return }
                     // Co-animate the slide and the height on ONE spring → the coordinated morph: the
                     // panel grows/shrinks to the destination's size as that screen slides in. The
                     // destination is usually mounted+measured by now (it mounted on the slideProgress=0
@@ -231,6 +205,7 @@ struct DashboardView: View {
                         slideProgress = 1
                         if let coTarget { animatedHeight = coTarget }
                     } completion: {
+                        guard layout.screenSlideID == id, layout.screen == destination else { return }
                         guard let target = heightCoordinator.target(for: layout.screen) else { return }
                         if !didEstablishHeight {
                             didEstablishHeight = true
@@ -275,27 +250,21 @@ struct DashboardView: View {
             .environment(\.popoverIsVisible, transparency.popoverShown)
     }
 
-    /// Establish `animatedHeight` from the current measurement when we have one. Used on the
-    /// popoverShown rising edge and onAppear so EmptyView teardown/reopen still seeds without a jump.
-    private func seedHeightIfNeeded() {
+    /// Seed the opening height without animation, even after a fresh host replaces EmptyView.
+    private func prepareForDisplay() {
+        // Only switches made after this root appears should animate.
+        animatedSlideID = layout.screenSlideID
+        slideProgress = 1
+        GenerationSpeedDashboardView.readAhead(
+            codexHomes: container.codexAccounts.registeredHomes,
+            enabledProviderIDs: Set(layout.orderedProviderIDs().filter { layout.isProviderEnabled($0) })
+        )
         // Recompose before reading: the clamp hook depends on the monitor the panel opens on, which
         // can change across opens without any new content measurement landing in between.
         heightCoordinator.refreshTarget(for: layout.screen)
         guard let target = heightCoordinator.target(for: layout.screen) else { return }
         didEstablishHeight = true
         animatedHeight = target
-    }
-
-    /// EmptyView remount starts `animatedSlideID` at 0 while `layout.screenSlideID` is sticky across
-    /// opens. Without adopting the store's id, `screenTransitionIsActive` stays true forever after any
-    /// prior navigation — phantom pager pages, Settings overlay hit-testing off, height morph fights.
-    private func adoptStoreSlideStateAfterRemount() {
-        let adopted = Self.adoptedSlideState(
-            storeSlideID: layout.screenSlideID,
-            animatedSlideID: animatedSlideID
-        )
-        animatedSlideID = adopted.animatedSlideID
-        slideProgress = adopted.slideProgress
     }
 
     private func resetTransientState() {
@@ -320,23 +289,13 @@ struct DashboardView: View {
         // Drop the driven height so the next open re-establishes it (un-animated) from the reopened
         // screen's measurement instead of springing from this session's last value. Until then the
         // 0 sentinel keeps `PanelHeightModifier` from pushing, so the controller's opening guess stands.
-        setDashboardScrolling(false)
+        heightCoordinator.updateScrollActivity(false)
         animatedHeight = 0
         didEstablishHeight = false
     }
 
-    private func setDashboardScrolling(_ scrolling: Bool) {
-        heightCoordinator.setDashboardScrolling(scrolling)
-        HoverTooltips.setScrolling(scrolling)
-        HoverPopoverState.setScrolling(scrolling)
-    }
-
-    /// The popover's screens as a horizontal pager. At rest only the current screen is mounted (one
-    /// page at offset 0), so drag-reorder's coordinate math and the footer's scroll-edge underlap are
-    /// exactly what they'd be with the screen rendered alone. During a switch the outgoing and incoming
-    /// screens are both mounted, ordered left-to-right by `slideRank`, and slid by a pure offset — while
-    /// the chrome (top bar + footer), keyed off `layout.screen` in `screenView`, is identical on both
-    /// pages, so it stays visually fixed while only the content slides beneath it.
+    /// The outgoing and incoming pages slide under the shared top bar and footer.
+    /// Only the active page participates in the pager at rest.
     ///
     /// Why an offset and not a SwiftUI `.transition`: the cards' fill is translucent `.quaternary`
     /// glass. Any transition carrying `.opacity` composites a screen into a transparency layer where
@@ -365,7 +324,7 @@ struct DashboardView: View {
             .offset(x: pagerOffset)
 
             if keepSettings {
-                screenView(.settings, includeChrome: Self.settingsChromeIsVisible(pages: pages))
+                screenView(.settings)
                     .frame(width: Self.popoverWidth)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .offset(x: Self.settingsOverlayOffset(
@@ -411,12 +370,6 @@ struct DashboardView: View {
         return pageWidth * 2
     }
 
-    /// Parked Settings must not keep a second footer, keyboard shortcuts, or alert presenter alive.
-    /// Restore its chrome whenever Settings is the current page or participates in a transition.
-    static func settingsChromeIsVisible(pages: [PopoverScreen]) -> Bool {
-        pages.contains(.settings)
-    }
-
     /// True from the moment `layout.screen` changes until the slide reaches the incoming screen.
     private var isSliding: Bool {
         Self.screenTransitionIsActive(
@@ -432,25 +385,13 @@ struct DashboardView: View {
     static func screenTransitionIsActive(
         reduceAnimations: Bool,
         screenSlideID: Int,
-        animatedSlideID: Int,
+        animatedSlideID: Int?,
         slideProgress: CGFloat
     ) -> Bool {
-        !reduceAnimations
+        guard let animatedSlideID else { return false }
+        return !reduceAnimations
             && screenSlideID != 0
             && (screenSlideID != animatedSlideID || slideProgress < 1)
-    }
-
-    /// Slide bookkeeping to apply when a fresh DashboardView mounts onto a store that already has a
-    /// non-zero `screenSlideID` (EmptyView teardown remount). Adopts the store id at rest — never
-    /// leaves `animatedSlideID` lagging so a phantom transition sticks.
-    static func adoptedSlideState(
-        storeSlideID: Int,
-        animatedSlideID: Int
-    ) -> (animatedSlideID: Int, slideProgress: CGFloat) {
-        if storeSlideID == animatedSlideID {
-            return (animatedSlideID, 1)
-        }
-        return (storeSlideID, 1)
     }
 
     /// One page at rest (the current screen); the two involved screens in left-to-right rank order
@@ -459,6 +400,7 @@ struct DashboardView: View {
         guard isSliding else { return [layout.screen] }
         let from = layout.screenSlideFrom
         let to = layout.screen
+        guard from != to else { return [to] }
         return from.slideRank < to.slideRank ? [from, to] : [to, from]
     }
 
@@ -473,135 +415,11 @@ struct DashboardView: View {
         return fromOffset + progress * (toOffset - fromOffset)
     }
 
-    /// Builds one screen: its scroll body wrapped in the fixed chrome. The chrome (top bar + footer)
-    /// is keyed off `layout.screen` — the *destination* — not the per-page `screen`, so during a switch
-    /// both mounted pages render identical chrome pinned to the
-    /// same edges. The chrome therefore stays put while only the content offsets beneath it (the
-    /// "one fixed footer / top bar doesn't slide" behaviour). The soft scroll-edge styles and the
-    /// pinned bars attach to each page's scroll view (`PopoverScrollView`), the documented place for
-    /// them. Identity stays stable across the slide via the `ForEach` key in `modeBody`.
-    @ViewBuilder
-    private func screenView(_ screen: PopoverScreen, includeChrome: Bool = true) -> some View {
-        scrollBody(for: screen)
-            // Auto-fit: the scroll content publishes its ideal height, which we sum with the chrome
-            // into this screen's window target. Eager screens report one intrinsic height; a lazy
-            // dashboard stack's estimates refine as rows mount while scrolling — those refinements are
-            // recorded but never drive the window mid-momentum (see `PanelHeightCoordinator`). Keyed
-            // by the per-page `screen`, so during a slide each mounted page measures its own content.
-            .onPreferenceChange(ScrollContentHeightKey.self) { height in
-                heightCoordinator.setScrollContent(height, for: screen)
-            }
-            .softTopScrollEdge()
-            .softBottomScrollEdge()
-            .pinnedTopBar(spacing: 0) {
-                if includeChrome {
-                    PopoverTopBar(
-                        layout: layout,
-                        height: Self.topBarHeight,
-                        horizontalPadding: Self.footerHorizontalPadding,
-                        onResetAll: {
-                            container.reseedEnabledProviders()
-                            layout.resetToDefault()
-                        },
-                        isPresentingResetAllConfirm: $isPresentingResetAllConfirm
-                    )
-                }
-            }
-            .pinnedFooter(spacing: 0) {
-                if includeChrome {
-                    PopoverFooter(
-                        screen: layout.screen,
-                        layout: layout,
-                        dataStore: dataStore,
-                        horizontalPadding: Self.footerHorizontalPadding
-                    ) { screen, height in
-                        heightCoordinator.setFooter(height, for: screen)
-                    }
-                }
-            }
-    }
-
-    /// The scrolling content for a screen, without chrome — this is the part that slides during a
-    /// switch (its `screen` is the per-page one, so each mounted page shows its own content).
-    @ViewBuilder
-    private func scrollBody(for screen: PopoverScreen) -> some View {
-        switch screen {
-        case .dashboard:
-            DashboardContentView(
-                container: container,
-                layout: layout,
-                reorderSpaceName: Self.reorderSpace,
-                horizontalPadding: Self.outerPadding,
-                bottomGap: Self.contentBottomGap,
-                reorderLift: $reorderLift,
-                onScrollingChanged: setDashboardScrolling
-            )
-        case .customize:
-            CustomizeView(
-                reorderSpaceName: Self.reorderSpace,
-                reorderLift: $reorderLift
-            )
-        case .history:
-            HistoryDashboardView()
-        case .generationSpeed:
-            GenerationSpeedDashboardView()
-        case .settings:
-            SettingsScreen()
-        }
-    }
-
-}
-
-/// The popover's opaque backdrop tray, painted behind all content so the popover reads as one solid
-/// panel — the data region never shows the desktop through it. Matches the AppKit panel backdrop
-/// (`PopoverBackdropView`'s `NSBox`): SwiftUI uses `Theme.traySurface` here while AppKit uses the
-/// matching `Theme.trayNSColor`. The footer draws its own frosted glass bar on top of this (in-window),
-/// so glass stays chrome over solid content. Never hit-tests, so it can't steal clicks from the content
-/// above it.
-private struct PopoverSurface: View {
-    @Environment(\.popoverSurfaceTreatment) private var treatment
-    /// Observed so the tray repaints when the panel style (which picks the tray color) changes.
-    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
-
-    var body: some View {
-        Group {
-            switch treatment {
-            case .opaque:
-                panelStyle.trayColor
-                    .overlay(alignment: .top) { DotGridBackdrop() }
-            case .translucent:
-                // Clear so what's behind the page shows through: the behind-window vibrancy backdrop —
-                // the blurred desktop for increased/drunk, and the same desktop tinted by the party
-                // gradient for party mode.
-                Color.clear
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// A faint dot grid across the top of the tray that fades out within the first couple of cards — a
-/// texture cue behind the chrome, never behind the data people read. Static, drawn once per size.
-struct DotGridBackdrop: View {
-    private static let spacing: CGFloat = 12
-    private static let fadeHeight: CGFloat = 180
-
-    var body: some View {
-        Canvas { context, size in
-            let dot = Path(ellipseIn: CGRect(x: 0, y: 0, width: 1.2, height: 1.2))
-            var y: CGFloat = Self.spacing / 2
-            while y < size.height {
-                var x: CGFloat = Self.spacing / 2
-                while x < size.width {
-                    context.fill(dot.offsetBy(dx: x, dy: y), with: .color(Theme.hairline))
-                    x += Self.spacing
-                }
-                y += Self.spacing
-            }
-        }
-        .frame(height: Self.fadeHeight)
-        .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    private func screenView(_ screen: PopoverScreen) -> some View {
+        DashboardPage(
+            screen: screen,
+            heightCoordinator: heightCoordinator,
+            reorderLift: $reorderLift
+        )
     }
 }

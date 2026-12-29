@@ -4,8 +4,10 @@ pub mod auth;
 pub mod client;
 pub mod csv;
 pub mod grok_bot;
+pub mod local;
 pub mod mapper;
 mod optional;
+mod safe_storage;
 pub mod summary;
 
 #[cfg(test)]
@@ -97,6 +99,8 @@ pub struct CursorProvider {
     /// Persisted spend-cache file. Only `live` providers (and tests that opt in) set one;
     /// `new` providers reuse within their own process only.
     spend_cache_file: Option<PathBuf>,
+    /// Home folder searched for usage saved on this computer when the export is unavailable.
+    local_home: Option<PathBuf>,
 }
 
 impl CursorProvider {
@@ -112,6 +116,7 @@ impl CursorProvider {
             unresolved_identity_key: new_unresolved_identity_key(),
             spend_cache: Mutex::new(SpendCache::default()),
             spend_cache_file: Some(crate::paths::cache_dir("cursor").join(SPEND_CACHE_FILE)),
+            local_home: Some(crate::paths::home()),
         }
     }
 
@@ -127,7 +132,85 @@ impl CursorProvider {
             unresolved_identity_key: new_unresolved_identity_key(),
             spend_cache: Mutex::new(SpendCache::default()),
             spend_cache_file: None,
+            local_home: None,
         }
+    }
+
+    pub fn with_local_home(mut self, home: PathBuf) -> Self {
+        self.local_home = Some(home);
+        self
+    }
+
+    /// Adds usage saved on this computer when this pass could not read the account's export.
+    fn with_local_fallback(
+        &self,
+        mut snapshot: ProviderSnapshot,
+        ctx: &RefreshContext,
+    ) -> ProviderSnapshot {
+        let Some(home) = self.local_home.as_deref() else {
+            return snapshot;
+        };
+        let missing = snapshot.is_error() || snapshot.history_warning.is_some();
+        if !missing
+            || snapshot.usage_history.is_some()
+            || snapshot.error_category == Some(ErrorCategory::Cancelled)
+            || ctx.scope.skips_local_accounting()
+            || ctx.is_cancelled()
+        {
+            return snapshot;
+        }
+        let Some(start) = usage_export_start(ctx.now, &Local) else {
+            return snapshot;
+        };
+        let owned_pricing;
+        let pricing = match self.pricing_override.as_deref() {
+            Some(p) => p,
+            None => {
+                owned_pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
+                &owned_pricing
+            }
+        };
+        match local::usage_rows(home, start, ctx.now, pricing, &ctx.cancel) {
+            Ok(rows) if !rows.is_empty() => {
+                snapshot.local_fallback_history =
+                    Some(append_spend_lines(&rows, ctx.now, pricing, &mut Vec::new()));
+                snapshot
+            }
+            Ok(_) => snapshot,
+            Err(_) => cancelled_snapshot(&self.info, ctx),
+        }
+    }
+
+    /// The desktop app's encrypted login is read-only. Pick up a token it renewed, or else try
+    /// the other logins on this computer.
+    fn reload_desktop_login(
+        &self,
+        auth_state: &mut CursorAuthState,
+        ctx: &RefreshContext,
+    ) -> Result<(), ProviderSnapshot> {
+        let reloaded = match self.auth.load_auth_state(Some(ctx), ctx.now, false) {
+            Ok(Some(state)) if state.access_token != auth_state.access_token => Ok(Some(state)),
+            Ok(_) => self.auth.load_fallback_auth_state(Some(ctx), ctx.now),
+            Err(err) => Err(err),
+        };
+        let error = match reloaded {
+            Ok(Some(state)) if !is_token_expired(&state.access_token, ctx.now) => {
+                *auth_state = state;
+                if let Some(id) = cache_identity_key(auth_state) {
+                    ctx.set_observed_identity_key(id);
+                }
+                return Ok(());
+            }
+            Ok(_) => CursorAuthError::SessionExpired,
+            Err(CursorAuthError::Cancelled) => return Err(cancelled_snapshot(&self.info, ctx)),
+            Err(err) => err,
+        };
+        Err(ProviderSnapshot::error(
+            &self.info,
+            error.message(),
+            map_auth_err(&error),
+            ctx.now,
+        ))
     }
 
     pub fn with_pricing_override(mut self, pricing: Arc<ModelPricing>) -> Self {
@@ -583,6 +666,9 @@ impl CursorProvider {
         if auth_state.source == CursorAuthSource::GrokBot {
             return self.reload_grok_bot_login(auth_state, ctx);
         }
+        if auth_state.source == CursorAuthSource::EncryptedSqlite {
+            return self.reload_desktop_login(auth_state, ctx);
+        }
         if auth_state.source == CursorAuthSource::Keychain
             && (force_keychain_refresh || auth_state.refresh_token.is_none())
         {
@@ -724,6 +810,13 @@ impl ProviderRuntime for CursorProvider {
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+        let snapshot = self.refresh_account(ctx);
+        self.with_local_fallback(snapshot, ctx)
+    }
+}
+
+impl CursorProvider {
+    fn refresh_account(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         if ctx.is_cancelled() {
             return cancelled_snapshot(&self.info, ctx);
         }
@@ -818,6 +911,7 @@ fn retry_source_id(state: &CursorAuthState) -> String {
         CursorAuthSource::Sqlite => "sqlite",
         CursorAuthSource::Keychain => "keychain",
         CursorAuthSource::GrokBot => "grok-bot",
+        CursorAuthSource::EncryptedSqlite => "encrypted-sqlite",
     };
     let sub = token_subject(&state.access_token).unwrap_or_default();
     format!("{src}\n{sub}")

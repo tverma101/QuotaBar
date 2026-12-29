@@ -810,6 +810,8 @@ final class AppContainer {
                             historyRefreshedAt[id] = refreshedAt
                         }
                     }
+                    let cursorFallback = dataStore.grokBuildFallback
+                    await localHistoryProbe.observeCursorFallback(isNeeded: cursorFallback.isNeeded, readAt: cursorFallback.readAt)
                     let changedIDs = await localHistoryProbe.requestChangedProviderIDs(
                         .init(
                             enabledProviderIDs: enabledHistoryIDs,
@@ -821,6 +823,9 @@ final class AppContainer {
                         )
                     )
                     if !Task.isCancelled, !changedIDs.isEmpty {
+                        if changedIDs.contains(GrokBuildAccountHistory.providerID) {
+                            dataStore.allowGrokBuildFallbackRefresh()
+                        }
                         var group = pendingNarrowResumes[.panelAccounting]
                             ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.formUnion(changedIDs)

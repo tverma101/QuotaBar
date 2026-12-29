@@ -495,6 +495,19 @@ final class GenerationSpeedTests: XCTestCase {
               '{"time":{"created":\(start - 1_000),"firstToken":\(start),"streamed":\(finish)},"model":{"id":"\(model)"},"tokens":{"output":150,"reasoning":30}}');
             """)
 
+        let cursorStore = home.appendingPathComponent(".cursor/projects/p/sdk-agent-store/s")
+        try FileManager.default.createDirectory(at: cursorStore, withIntermediateDirectories: true)
+        let precise = ISO8601DateFormatter()
+        precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let cursorStart = precise.string(from: Date(timeIntervalSince1970: Double(start) / 1000))
+        let cursorFinish = precise.string(from: Date(timeIntervalSince1970: Double(finish) / 1000))
+        try sqlite(cursorStore.appendingPathComponent("index.db").path, """
+            CREATE TABLE runs(run_id TEXT, agent_id TEXT, model TEXT, usage_json TEXT, started_at TEXT,
+                              finished_at TEXT, cancelled_at TEXT, expired_at TEXT, updated_at TEXT);
+            INSERT INTO runs VALUES ('run', 'agent', '\(model)', '{"inputTokens":10,"outputTokens":100}',
+                                     '\(cursorStart)', '\(cursorFinish)', NULL, NULL, '\(cursorFinish)');
+            """)
+
         let zcode = home.appendingPathComponent("zcode.sqlite").path
         try sqlite(zcode, """
             CREATE TABLE model_usage(status TEXT, completed_at, first_token_at, model_id, output_tokens);
@@ -516,7 +529,7 @@ final class GenerationSpeedTests: XCTestCase {
         let warm = try await scanner.scan(now: now, calendar: calendar)
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
         let expected: [GenerationSpeedSource: Double] = [
-            .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .muse: 110,
+            .claude: 30, .codex: 40, .cursor: 50, .antigravity: 50, .freebuff: 80, .muse: 110,
             .opencode: 90, .pi: 70, .zcode: 60, .capy: 120,
         ]
         for source in GenerationSpeedSource.allCases {

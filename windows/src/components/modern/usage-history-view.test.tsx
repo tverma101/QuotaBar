@@ -11,7 +11,6 @@ vi.mock("@/hooks/app/use-daily-history", () => ({
 vi.mock("@/lib/settings", async (original) => ({
   ...(await original<typeof import("@/lib/settings")>()),
   loadLocalModelNames: async () => [],
-  saveHiddenHistorySources: vi.fn(async () => {}),
 }))
 
 import { UsageHistoryView } from "./usage-history-view"
@@ -69,13 +68,6 @@ describe("UsageHistoryView accounts", () => {
     const accounts = within(card.parentElement!)
     expect(accounts.getByText("Codex Account 2", { selector: "li span" }).closest("li")).toHaveTextContent("Codex Account 2$3.00400 tokens")
     expect(accounts.getByText("Codex", { selector: "li span" }).closest("li")).toHaveTextContent("Codex$2.00400 tokens")
-    await user.selectOptions(screen.getByRole("combobox", { name: "Usage Source" }), "source:codex:work")
-    expect(screen.queryByRole("button", { name: /2 accounts/ })).toBeNull()
-    expect(screen.getByText("Codex Account 2", { selector: "span" })).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "Hide from Usage Reports" }))
-    expect(await screen.findByText("No Usage in This Selection")).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "Restore Saved Usage" }))
-    expect(await screen.findByText("Codex Account 2", { selector: "span" })).toBeInTheDocument()
   })
 })
 

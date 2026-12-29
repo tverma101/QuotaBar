@@ -236,8 +236,8 @@ separate rates for each subscription. The receiver stores timing, model, and out
 `~/.quotabar/provider-usage.sqlite3`. The agent or proxy continues to call its own endpoint.
 Receipts carry neither prompts nor API credentials.
 
-On macOS, use a provider ID of `freebuff` or one starting with `freebuff-` for Freebuff timing receipts.
-Token Speed uses the saved Freebuff catalog to display known model names, including legacy IDs.
+For Freebuff timing receipts, use the provider ID `freebuff` or an ID beginning with `freebuff-` or `freebuff_`.
+Token Speed uses the saved Freebuff catalog, or a built-in list until one is saved, to display known model names, including legacy IDs.
 Unknown IDs use their model slug. The original receipts stay intact.
 
 ## Provider Cards on macOS

@@ -770,7 +770,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_http(ctx, &host, instance_id, deadline, opencode_go_batch)?;
     inject_credentials(ctx, &host, account)?;
     inject_keychain(ctx, &host, instance_id)?;
-    inject_sqlite(ctx, &host)?;
+    inject_sqlite(ctx, &host, instance_id)?;
     inject_chromium_cookies(ctx, &host, instance_id)?;
     inject_ls(ctx, &host, base_plugin_id)?;
     inject_usage_daily(ctx, &host, instance_id, app_data_dir, deferred_usage)?;
@@ -2592,6 +2592,17 @@ fn inject_cursor_logs<'js>(
                 } else {
                     since
                 };
+                let saved = serde_json::from_str::<serde_json::Value>(&opts_json)
+                    .ok()
+                    .is_some_and(|v| v.get("saved") == Some(&serde_json::Value::Bool(true)));
+                if saved {
+                    let daily = crate::cursor_usage_logs::saved_daily_since(&since);
+                    let status = if daily.is_empty() { "no_data" } else { "ok" };
+                    return Ok(
+                        serde_json::json!({ "status": status, "data": { "daily": daily } })
+                            .to_string(),
+                    );
+                }
                 let (status, daily) = crate::cursor_usage_logs::query_daily_since(&since);
                 let status_str = match status {
                     crate::cursor_usage_logs::CursorLogsStatus::Ok => "ok",
@@ -3641,7 +3652,7 @@ fn sqlite_exec_impl(expanded: &str, sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()> {
+fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>, plugin_id: &str) -> rquickjs::Result<()> {
     let sqlite_obj = Object::new(ctx.clone())?;
 
     sqlite_obj.set(
@@ -3678,6 +3689,26 @@ fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()
                 sqlite_exec_impl(&expanded, &sql).map_err(|e| Exception::throw_message(&ctx_inner, &e))
             },
         )?,
+    )?;
+
+    sqlite_obj.set(
+        "stamp",
+        Function::new(ctx.clone(), |ctx_inner: Ctx<'_>, db_path: String| -> rquickjs::Result<String> {
+            reject_path_traversal(&ctx_inner, &db_path)?;
+            Ok(super::history_memo::sqlite_stamp(Path::new(&expand_path(&db_path))))
+        })?,
+    )?;
+    let pid = plugin_id.to_string();
+    sqlite_obj.set(
+        "memoGet",
+        Function::new(ctx.clone(), move |key: String, stamp: String| super::history_memo::get(&pid, &key, &stamp))?,
+    )?;
+    let pid = plugin_id.to_string();
+    sqlite_obj.set(
+        "memoSet",
+        Function::new(ctx.clone(), move |key: String, stamp: String, value: String| {
+            super::history_memo::set(&pid, &key, &stamp, value)
+        })?,
     )?;
 
     host.set("sqlite", sqlite_obj)?;

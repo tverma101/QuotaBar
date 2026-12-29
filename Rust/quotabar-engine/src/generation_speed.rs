@@ -5,6 +5,8 @@ mod transcripts;
 
 #[path = "generation_speed_burst.rs"]
 mod burst;
+#[path = "generation_speed_cursor.rs"]
+mod cursor;
 #[path = "generation_speed_custom.rs"]
 mod custom;
 
@@ -82,7 +84,7 @@ impl Drop for ActiveTimingScan<'_> {
 
 fn drop_cache_rows() -> bool {
     transcripts::clear_cache();
-    let released = muse::clear_cache();
+    let released = muse::clear_cache() & cursor::clear_cache();
     crate::providers::antigravity::timing::clear_cache();
     released
 }
@@ -366,6 +368,7 @@ impl Reading {
 pub struct GenerationSpeedReport {
     claude: Reading,
     codex: Reading,
+    cursor: Reading,
     antigravity: Reading,
     freebuff: Reading,
     muse: Reading,
@@ -439,6 +442,7 @@ pub fn scan_report(
 
     let want_claude = request.should_scan("claude");
     let want_codex = request.should_scan("codex");
+    let want_cursor = request.should_scan("cursor");
     let want_antigravity = request.should_scan("antigravity");
     let want_freebuff = request.should_scan("freebuff");
     let want_muse = request.should_scan("muse");
@@ -448,7 +452,7 @@ pub fn scan_report(
 
     // Sources are independent stores, so enabled ones are read side by side: the screen waits for
     // the slowest active one rather than the sum of all of them, and disabled ones spawn no thread.
-    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, custom) =
+    let (claude, codex, cursor, antigravity, freebuff, muse, opencode, pi, zcode, custom) =
         std::thread::scope(|scope| {
             let claude = want_claude.then(|| {
                 scope.spawn(|| {
@@ -471,6 +475,9 @@ pub fn scan_report(
                         saved,
                     )
                 })
+            });
+            let cursor = want_cursor.then(|| {
+                scope.spawn(|| cursor::scan(&home, window, cancel, request.home.is_none()))
             });
             let antigravity = want_antigravity
                 .then(|| scope.spawn(|| scan_antigravity(&home, window, cancel, saved)));
@@ -508,6 +515,7 @@ pub fn scan_report(
             (
                 join(claude),
                 join(codex),
+                join(cursor),
                 join(antigravity),
                 join(freebuff),
                 join(muse),
@@ -517,9 +525,10 @@ pub fn scan_report(
                 custom,
             )
         });
-    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode) = (
+    let (claude, codex, cursor, antigravity, freebuff, muse, opencode, pi, zcode) = (
         claude?,
         codex?,
+        cursor?,
         antigravity?,
         freebuff?,
         muse?,
@@ -545,6 +554,7 @@ pub fn scan_report(
     let mut report = GenerationSpeedReport {
         claude,
         codex,
+        cursor,
         antigravity,
         freebuff,
         muse,
@@ -644,6 +654,7 @@ impl GenerationSpeedReport {
         for reading in [
             &mut self.claude,
             &mut self.codex,
+            &mut self.cursor,
             &mut self.antigravity,
             &mut self.freebuff,
             &mut self.muse,

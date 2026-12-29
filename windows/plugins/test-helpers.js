@@ -436,3 +436,15 @@ export const makePluginTestContext = (overrides = {}) => {
   const ctx = makeCtx()
   return mergeInto(ctx, overrides)
 }
+
+/** The host's in-memory history memo, with a stamp the test controls. */
+export function withHistoryMemo(ctx) {
+  const entries = new Map()
+  const memo = { stamp: "one" }
+  Object.assign(ctx.host.sqlite, {
+    stamp: () => memo.stamp,
+    memoGet: (key, stamp) => entries.get(key)?.stamp === stamp ? entries.get(key).value : "",
+    memoSet: (key, stamp, value) => entries.set(key, { stamp, value }),
+  })
+  return memo
+}

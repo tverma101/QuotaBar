@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Gauge, Loader2, RotateCw } from "lucide-react"
 import { useShallow } from "zustand/react/shallow"
 import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
@@ -40,10 +40,19 @@ export function TokenSpeedView({
   const requestedDays = Math.max(30, speedPeriodDays(period))
   const coversPeriod = scannedDays >= speedPeriodDays(period)
 
-  useEffect(() => void restoreView(), [restoreView])
+  // Scan once the saved period is known, so a longer saved period doesn't start a second scan.
+  // A slow settings read doesn't hold the report back for long.
+  const [restored, setRestored] = useState(false)
   useEffect(() => {
-    void load(sourceKey.split(",") as SpeedSource[], false, requestedDays)
-  }, [load, sourceKey, requestedDays])
+    let active = true
+    const done = () => { if (active) setRestored(true) }
+    const timer = setTimeout(done, 150)
+    void restoreView().then(done)
+    return () => { active = false; clearTimeout(timer) }
+  }, [restoreView])
+  useEffect(() => {
+    if (restored) void load(sourceKey.split(",") as SpeedSource[], false, requestedDays)
+  }, [load, sourceKey, requestedDays, restored])
 
   // Only tools with timing or a read problem are listed, so a provider that never recorded any adds nothing.
   const entries = useMemo(() => {

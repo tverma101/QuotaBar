@@ -147,6 +147,18 @@ it("marks lower-bound figures, legend values, and column labels with ≥", () =>
   expect(companionText(container)).toBe("≥$1.00")
 })
 
+it("keeps the token lower bound when a cost-focused day omits an unpriced provider", async () => {
+  useAppPreferencesStore.setState({ totalSpendMetric: "cost" })
+  const user = userEvent.setup()
+  const { container } = render(<HistoryTokenTimeline rows={[
+    row("cursor", "2026-12-11", 5, { costUsd: 0.25 }),
+    row("codex", "2026-12-11", 25, { tokenCountSaturated: true }),
+  ]} day={day} />)
+  expect(companionText(container)).toBe("≥30")
+  await user.click(screen.getByRole("button", { name: /Dec 11:.*0.25/ }))
+  expect(companionText(container)).toBe("≥30")
+})
+
 it("shows the empty message and no columns when the range has no token data", () => {
   render(<HistoryTokenTimeline rows={[]} day={day} />)
   expect(screen.getByText("No usage data for this period")).toBeInTheDocument()

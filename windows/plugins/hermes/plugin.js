@@ -97,12 +97,21 @@
     const maximum = now.getTime() / 1000 + 300
     let daily, models
     try {
-      const detailed = query(ctx, path, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_model_usage'").length > 0
-      daily = query(ctx, path, aggregateSQL(cutoff.getTime() / 1000, maximum, false, false))
-      models = query(ctx, path, aggregateSQL(oldestPeriod.getTime() / 1000, maximum, detailed, true))
-      if ([...daily, ...models].some(row => row.invalid || !row.day ||
-          !Number.isSafeInteger(row.tokens) || row.tokens > 1e15 || !Number.isFinite(row.cost) || row.cost > 1e12)) {
-        throw new Error("invalid accounting row")
+      const sqlite = ctx.host.sqlite
+      const stamp = typeof sqlite.stamp === "function" ? sqlite.stamp(path) : ""
+      const key = "history:" + path + ":" + cutoff.getTime() + ":" + oldestPeriod.getTime() + ":" + now.getTimezoneOffset()
+      const saved = stamp ? sqlite.memoGet(key, stamp) : ""
+      if (saved) {
+        ({ daily, models } = JSON.parse(saved))
+      } else {
+        const detailed = query(ctx, path, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_model_usage'").length > 0
+        daily = query(ctx, path, aggregateSQL(cutoff.getTime() / 1000, maximum, false, false))
+        models = query(ctx, path, aggregateSQL(oldestPeriod.getTime() / 1000, maximum, detailed, true))
+        if ([...daily, ...models].some(row => row.invalid || !row.day ||
+            !Number.isSafeInteger(row.tokens) || row.tokens > 1e15 || !Number.isFinite(row.cost) || row.cost > 1e12)) {
+          throw new Error("invalid accounting row")
+        }
+        if (stamp && sqlite.stamp(path) === stamp) sqlite.memoSet(key, stamp, JSON.stringify({ daily, models }))
       }
     } catch (error) {
       ctx.host.log.warn("Hermes history read failed: " + String(error))
