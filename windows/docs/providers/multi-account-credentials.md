@@ -63,7 +63,7 @@ If multiple accounts refresh in the app at the same time, their rotated credenti
 
 1. Sign in to [Amp](https://ampcode.com/) and copy your API key (or read `~/.local/share/amp/secrets.json` → `apiKey@https://ampcode.com/`).
 2. **Add account** → paste key in **Access token**.
-3. Env fallback: none (file or pasted key only). See [amp.md](./amp.md).
+3. The base account can use `AMP_API_KEY`, then the CLI secrets file. Additional accounts require their own saved key. See [amp.md](./amp.md).
 
 ### Antigravity, Antigravity CLI and Antigravity IDE
 
@@ -239,7 +239,7 @@ No credentials — dev/testing only.
 
 | Provider | Paste in **Access token** | **Refresh token** | Env / file fallback |
 | -------- | ------------------------- | ----------------- | ------------------- |
-| Amp | API key | — | `~/.local/share/amp/secrets.json` |
+| Amp | API key | — | Base only: `AMP_API_KEY`, then CLI secrets file |
 | Antigravity | — (unsupported) | — | Local conversation history only |
 | Antigravity CLI | — (unsupported) | — | Local conversation history only |
 | Antigravity IDE | — (not bundled) | — | Use local Antigravity history |

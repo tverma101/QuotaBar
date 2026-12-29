@@ -781,6 +781,40 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_grok_logs(ctx, &host, deadline)?;
     if base_plugin_id == "opencode-go" && instance_id == base_plugin_id {
         let gateway = Object::new(ctx.clone())?;
+        #[cfg(windows)]
+        gateway.set("historyRoots", Function::new(ctx.clone(), move |explicit: String, xdg: String| {
+            if deadline.has_elapsed() {
+                return "null".to_string();
+            }
+            // The plugin's generic env helper can find shell-only values that the native
+            // history scanner cannot. Refuse a different primary profile instead of mixing data.
+            let process_explicit = std::env::var("OPENCODE_DATA_DIR").ok();
+            let process_xdg = std::env::var("XDG_DATA_HOME").ok();
+            if !crate::cli_usage_scanners::windows_opencode_history_inputs_match(
+                &explicit, &xdg, process_explicit.as_deref(), process_xdg.as_deref(),
+            ) {
+                log::warn!("[opencode] primary history profile differs from the plugin environment");
+                return "null".to_string();
+            }
+            match crate::cli_usage_scanners::windows_opencode_history_dirs_from_inputs(
+                process_explicit.as_deref(), process_xdg.as_deref(),
+            ) {
+                Ok(roots) => serde_json::to_string(&roots).unwrap_or_else(|_| "null".to_string()),
+                Err(error) => {
+                    log::warn!("[opencode] {error}");
+                    "null".to_string()
+                }
+            }
+        })?)?;
+        #[cfg(windows)]
+        gateway.set("historyListDir", Function::new(ctx.clone(), move |ctx_inner: Ctx<'_>, path: String| -> rquickjs::Result<Vec<String>> {
+            if deadline.has_elapsed() {
+                return Err(probe_timeout_error(&ctx_inner));
+            }
+            reject_path_traversal(&ctx_inner, &path)?;
+            crate::cli_usage_scanners::windows_opencode_history_list_dir(std::path::Path::new(&path))
+                .map_err(|_| Exception::throw_message(&ctx_inner, "OpenCode history directory could not be read"))
+        })?)?;
         let settings_path = app_data_dir.join("settings.json");
         gateway.set("scan", Function::new(ctx.clone(), move || {
             if deadline.has_elapsed() {
@@ -917,14 +951,40 @@ fn home_dir() -> Option<std::path::PathBuf> {
         })
 }
 
-/// Tilde paths for VS Code–style app data under Linux XDG, macOS Library, and Windows Roaming.
-fn app_support_path_candidates(relative: &str) -> Vec<String> {
+/// Prefer Windows' actual Roaming AppData known folder, not a copied foreign profile.
+/// Keep the existing compatibility paths after the native Windows locations.
+fn app_support_path_candidates_for(
+    relative: &str,
+    windows: bool,
+    roaming: Option<&Path>,
+) -> Vec<String> {
     let rel = relative.trim_start_matches(['/', '\\']);
-    vec![
-        format!("~/.config/{rel}"),
-        format!("~/Library/Application Support/{rel}"),
-        format!("~/AppData/Roaming/{rel}"),
-    ]
+    let linux = format!("~/.config/{rel}");
+    let mac = format!("~/Library/Application Support/{rel}");
+    let legacy_windows = format!("~/AppData/Roaming/{rel}");
+    if !windows {
+        return vec![linux, mac, legacy_windows];
+    }
+    // These callers supply relative paths. A drive prefix or a parent component
+    // must not escape the newly selected known folder when joined below.
+    if rel.is_empty() || rel.contains(':') || path_has_parent_segment(rel) {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    if let Some(root) = roaming.filter(|root| root.is_absolute()) {
+        paths.push(root.join(rel).to_string_lossy().into_owned());
+    }
+    paths.extend([legacy_windows, linux, mac]);
+    paths
+}
+
+fn app_support_path_candidates(relative: &str) -> Vec<String> {
+    let roaming = if cfg!(target_os = "windows") {
+        dirs::data_dir()
+    } else {
+        None
+    };
+    app_support_path_candidates_for(relative, cfg!(target_os = "windows"), roaming.as_deref())
 }
 
 fn first_existing_path(paths: &[String]) -> Option<String> {
@@ -1388,6 +1448,7 @@ fn env_allowed_for_plugin(plugin_id: &str, name: &str) -> bool {
                 | ("copilot", "GH_CONFIG_DIR" | "LOCALAPPDATA" | "APPDATA")
                 | ("devin", "LOCALAPPDATA")
                 | ("kimi", "KIMI_CODE_HOME")
+                | ("amp", "AMP_API_KEY")
                 | (
                     "freebuff",
                     "APPDATA" | "CODEBUFF_API_KEY" | "FREEBUFF_CONFIG_DIR" | "NEXT_PUBLIC_CB_ENVIRONMENT"
@@ -2946,30 +3007,42 @@ fn fireworks_auth_ini_contents(api_key: &str) -> String {
     format!("[fireworks]\napi_key = {}\n", api_key)
 }
 
-fn write_fireworks_auth_ini(auth_root: &Path, api_key: &str) -> std::io::Result<PathBuf> {
-    let fireworks_dir = auth_root.join(".fireworks");
-    std::fs::create_dir_all(&fireworks_dir)?;
-
+/// A private, atomically created workspace owned only by this export. TempDir
+/// removes it on every return path, including failure and unwinding.
+fn create_fireworks_export_dir(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("quotabar-fireworks-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fireworks_dir, std::fs::Permissions::from_mode(0o700))?;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-
-    let auth_ini_path = fireworks_dir.join("auth.ini");
-    std::fs::write(&auth_ini_path, fireworks_auth_ini_contents(api_key))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&auth_ini_path, std::fs::Permissions::from_mode(0o600))?;
-    }
-
-    Ok(auth_ini_path)
+    builder.tempdir_in(parent)
 }
 
-fn cleanup_fireworks_export_dir(path: &Path) {
-    let _ = std::fs::remove_dir_all(path);
+fn write_fireworks_auth_ini(auth_root: &Path, api_key: &str) -> std::io::Result<PathBuf> {
+    let fireworks_dir = auth_root.join(".fireworks");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&fireworks_dir)?;
+
+    let auth_ini_path = fireworks_dir.join("auth.ini");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    options
+        .open(&auth_ini_path)?
+        .write_all(fireworks_auth_ini_contents(api_key).as_bytes())?;
+    Ok(auth_ini_path)
 }
 
 fn run_fireworks_billing_export_timeout(
@@ -3070,23 +3143,19 @@ fn run_fireworks_billing_export(
         return serde_json::json!({ "status": "no_runner" });
     };
 
-    let workspace_name = format!(
-        "openusage-fireworks-{}-{}",
-        std::process::id(),
-        iso_now().replace([':', '.'], "-")
-    );
-    let temp_dir = std::env::temp_dir().join(&workspace_name);
-    if let Err(err) = std::fs::create_dir_all(&temp_dir) {
-        log::warn!(
-            "[plugin:{}] failed to create Fireworks export temp dir: {}",
-            plugin_id,
-            err
-        );
-        return serde_json::json!({ "status": "runner_failed" });
-    }
-
-    if let Err(err) = write_fireworks_auth_ini(&temp_dir, opts.api_key.trim()) {
-        cleanup_fireworks_export_dir(&temp_dir);
+    let workspace = match create_fireworks_export_dir(&std::env::temp_dir()) {
+        Ok(workspace) => workspace,
+        Err(err) => {
+            log::warn!(
+                "[plugin:{}] failed to create Fireworks export temp dir: {}",
+                plugin_id,
+                err
+            );
+            return serde_json::json!({ "status": "runner_failed" });
+        }
+    };
+    let temp_dir = workspace.path();
+    if let Err(err) = write_fireworks_auth_ini(temp_dir, opts.api_key.trim()) {
         log::warn!(
             "[plugin:{}] failed to prepare Fireworks auth config: {}",
             plugin_id,
@@ -3095,12 +3164,13 @@ fn run_fireworks_billing_export(
         return serde_json::json!({ "status": "runner_failed" });
     }
 
-    let file_name = format!("{}.csv", workspace_name);
-    let output_path = temp_dir.join(&file_name);
+    // Each command has its own current directory, auth file and CSV output.
+    let file_name = "billing.csv";
+    let output_path = temp_dir.join(file_name);
     let mut command = Command::new(&program);
     command
-        .current_dir(&temp_dir)
-        .env("HOME", &temp_dir)
+        .current_dir(temp_dir)
+        .env("HOME", temp_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .args([
@@ -3113,7 +3183,7 @@ fn run_fireworks_billing_export(
             "--end-time",
             opts.end_time.trim(),
             "--filename",
-            file_name.as_str(),
+            file_name,
         ]);
     let result = run_fireworks_billing_export_timeout(
         &mut command,
@@ -3122,12 +3192,10 @@ fn run_fireworks_billing_export(
     );
 
     let read_csv = || std::fs::read_to_string(&output_path).ok();
-    let cleanup = || cleanup_fireworks_export_dir(&temp_dir);
 
     match result {
         Ok(output) if output.status.success() => {
             let csv = read_csv();
-            cleanup();
             match csv {
                 Some(text) if !text.trim().is_empty() => {
                     serde_json::json!({ "status": "ok", "csv": text })
@@ -3142,7 +3210,6 @@ fn run_fireworks_billing_export(
             }
         }
         Ok(output) => {
-            cleanup();
             let stderr = String::from_utf8_lossy(&output.stderr);
             log::warn!(
                 "[plugin:{}] firectl billing export failed: {}",
@@ -3151,10 +3218,7 @@ fn run_fireworks_billing_export(
             );
             serde_json::json!({ "status": "runner_failed" })
         }
-        Err(status) => {
-            cleanup();
-            serde_json::json!({ "status": status })
-        }
+        Err(status) => serde_json::json!({ "status": status }),
     }
 }
 
@@ -3851,11 +3915,66 @@ abc
 
     #[test]
     fn app_support_path_candidates_cover_linux_macos_windows() {
-        let paths = app_support_path_candidates("Kiro/User/globalStorage/state.vscdb");
+        let paths = app_support_path_candidates_for("Kiro/User/globalStorage/state.vscdb", false, None);
         assert_eq!(paths.len(), 3);
         assert!(paths[0].starts_with("~/.config/Kiro/"));
         assert!(paths[1].contains("Library/Application Support/Kiro/"));
         assert!(paths[2].contains("AppData/Roaming/Kiro/"));
+    }
+
+    #[test]
+    fn windows_app_support_prefers_redirected_roaming_for_all_shared_callers() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let roaming = temp.path().join("redirected roaming");
+        let stale = temp.path().join("stale profile");
+        for relative in [
+            "Cursor/auth.json",
+            "Cursor Nightly/User/globalStorage/state.vscdb",
+            "Kiro/User/globalStorage/state.vscdb",
+            "Kiro/logs",
+            "Kiro/User/globalStorage/kiro.kiroagent/profile.json",
+            "Devin/User/globalStorage/state.vscdb",
+            "Devin - Next/User/globalStorage/state.vscdb",
+            "Windsurf/User/globalStorage/state.vscdb",
+        ] {
+            let native_path = roaming.join(relative);
+            let stale_path = stale.join(relative);
+            for path in [&native_path, &stale_path] {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                if relative.ends_with("/logs") {
+                    std::fs::create_dir_all(path).unwrap();
+                } else {
+                    std::fs::write(path, "synthetic fixture").unwrap();
+                }
+            }
+            let paths = app_support_path_candidates_for(relative, true, Some(&roaming));
+            assert_eq!(paths[0], native_path.to_string_lossy());
+            assert_eq!(paths[1], format!("~/AppData/Roaming/{relative}"));
+            assert_eq!(paths[2], format!("~/.config/{relative}"));
+            assert_eq!(paths[3], format!("~/Library/Application Support/{relative}"));
+            // Exercise the real existing-path selector with entirely synthetic roots.
+            let candidates = vec![paths[0].clone(), stale_path.to_string_lossy().into_owned()];
+            assert_eq!(first_existing_path(&candidates), Some(paths[0].clone()));
+        }
+    }
+
+    #[test]
+    fn windows_app_support_without_known_folder_prefers_legacy_native_path() {
+        let relative = "Windsurf/User/globalStorage/state.vscdb";
+        let expected = vec![
+            format!("~/AppData/Roaming/{relative}"),
+            format!("~/.config/{relative}"),
+            format!("~/Library/Application Support/{relative}"),
+        ];
+        assert_eq!(app_support_path_candidates_for(relative, true, None), expected);
+        assert_eq!(app_support_path_candidates_for(relative, true, Some(Path::new("relative"))), expected);
+    }
+
+    #[test]
+    fn windows_app_support_rejects_paths_that_could_escape_known_folder() {
+        for relative in ["", "C:/other/profile", r"D:\other\profile", "Kiro/../Cursor", r"Kiro\..\Cursor"] {
+            assert!(app_support_path_candidates_for(relative, true, None).is_empty());
+        }
     }
 
     #[test]
@@ -4286,6 +4405,79 @@ abc
     }
 
     #[test]
+    fn fireworks_concurrent_export_workspaces_are_isolated_and_cleaned_independently() {
+        let parent = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let stage = |token: &str, csv: &str| {
+                barrier.wait();
+                let workspace = create_fireworks_export_dir(parent.path()).unwrap();
+                let auth = write_fireworks_auth_ini(workspace.path(), token).unwrap();
+                let output = workspace.path().join("billing.csv");
+                std::fs::write(&output, csv).unwrap();
+                (workspace, auth, output)
+            };
+            let first = scope.spawn(move || stage("synthetic-fixture-a", "account-a row"));
+            let second = scope.spawn(move || stage("synthetic-fixture-b", "account-b row"));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let (first_workspace, first_auth, first_csv) = first;
+        let (second_workspace, second_auth, second_csv) = second;
+        assert_ne!(first_workspace.path(), second_workspace.path());
+        assert_eq!(
+            std::fs::read_to_string(&first_auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-fixture-a")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&second_auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-fixture-b")
+        );
+        assert_eq!(std::fs::read_to_string(&first_csv).unwrap(), "account-a row");
+        assert_eq!(std::fs::read_to_string(&second_csv).unwrap(), "account-b row");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [
+                first_workspace.path(),
+                first_auth.parent().unwrap(),
+                second_workspace.path(),
+                second_auth.parent().unwrap(),
+            ] {
+                assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+            }
+            for path in [&first_auth, &second_auth] {
+                assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+        let first_dir = first_workspace.path().to_path_buf();
+        let second_dir = second_workspace.path().to_path_buf();
+        drop(first_workspace);
+        assert!(!first_dir.exists());
+        assert_eq!(
+            std::fs::read_to_string(&second_auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-fixture-b")
+        );
+        assert_eq!(std::fs::read_to_string(&second_csv).unwrap(), "account-b row");
+        drop(second_workspace);
+        assert!(!second_dir.exists());
+    }
+
+    #[test]
+    fn fireworks_auth_failure_does_not_overwrite_an_existing_file_and_workspace_is_removed() {
+        let parent = tempfile::tempdir().unwrap();
+        let workspace = create_fireworks_export_dir(parent.path()).unwrap();
+        let path = workspace.path().to_path_buf();
+        let auth = write_fireworks_auth_ini(workspace.path(), "synthetic-original").unwrap();
+        assert!(write_fireworks_auth_ini(workspace.path(), "synthetic-replacement").is_err());
+        assert_eq!(
+            std::fs::read_to_string(auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-original")
+        );
+        drop(workspace);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn fireworks_api_exposes_billing_export_helper() {
         let rt = Runtime::new().expect("runtime");
         let ctx = Context::full(&rt).expect("context");
@@ -4353,6 +4545,7 @@ abc
             ("copilot", "GH_CONFIG_DIR"),
             ("devin", "LOCALAPPDATA"),
             ("kimi", "KIMI_CODE_HOME"),
+            ("amp", "AMP_API_KEY"),
             ("freebuff", "APPDATA"),
             ("freebuff", "CODEBUFF_API_KEY"),
             ("freebuff", "FREEBUFF_CONFIG_DIR"),
@@ -4360,6 +4553,10 @@ abc
         ] {
             assert!(env_allowed_for_plugin(plugin, name));
             assert!(!env_allowed_for_plugin("unrelated", name));
+        }
+        assert!(!WHITELISTED_ENV_VARS.contains(&"AMP_API_KEY"));
+        for other in ["openrouter", "copilot", "devin", "kimi", "freebuff", "claude", "amp:work"] {
+            assert!(!env_allowed_for_plugin(other, "AMP_API_KEY"));
         }
     }
 
