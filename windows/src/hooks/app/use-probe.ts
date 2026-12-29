@@ -3,6 +3,7 @@ import { useProbeEvents } from "@/hooks/use-probe-events"
 import type { PluginOutput } from "@/lib/plugin-types"
 import {
   getProbeTargets,
+  getEnabledPluginIds,
   type AutoUpdateIntervalMinutes,
   type PluginSettings,
 } from "@/lib/settings"
@@ -32,6 +33,7 @@ export function useProbe({
     setLoadingForPlugins,
     setErrorForPlugins,
     finalizeStaleProbeLoading,
+    clearSkippedAutomaticLoading,
     handleProbeResult,
   } = useProbeState({ onProbeResult })
 
@@ -48,17 +50,25 @@ export function useProbe({
     },
     [finalizeStaleProbeLoading, pluginStatesRef]
   )
-  const resolveProbeTargets = useCallback((pluginIds?: string[]) => {
+  const resolveProbeTargets = useCallback((pluginIds?: string[], enabledOnly?: true) => {
     const settings =
       useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
-    return getProbeTargets(pluginIds, settings)
-  }, [])
+    if (!enabledOnly) return getProbeTargets(pluginIds, settings)
+    const enabled = new Set(settings ? getEnabledPluginIds(settings) : [])
+    const selected = pluginIds ?? [...enabled]
+    const admitted = selected.filter((id) => enabled.has(id))
+    clearSkippedAutomaticLoading(selected.filter((id) => !enabled.has(id)))
+    return getProbeTargets(admitted, settings) ?? []
+  }, [clearSkippedAutomaticLoading])
 
   const { startBatch } = useProbeEvents({
     onResult: handleProbeResult,
     onBatchComplete: handleBatchComplete,
     getProbeTargets: resolveProbeTargets,
   })
+
+  const startAutomaticBatch = useCallback((ids?: string[], refreshHistory?: true) =>
+    startBatch(ids, refreshHistory, true), [startBatch])
 
   const isPluginLoading = useCallback(
     (id: string) => Boolean(pluginStatesRef.current[id]?.loading),
@@ -75,7 +85,7 @@ export function useProbe({
     setLoadingForPlugins,
     setErrorForPlugins,
     isPluginLoading,
-    startBatch,
+    startBatch: startAutomaticBatch,
   })
 
   const { handleRetryPlugin, handleRefreshAll } = useProbeRefreshActions({
@@ -93,6 +103,7 @@ export function useProbe({
     setLoadingForPlugins,
     setErrorForPlugins,
     startBatch,
+    startAutomaticBatch,
     autoUpdateNextAt,
     setAutoUpdateNextAt,
     handleRetryPlugin,

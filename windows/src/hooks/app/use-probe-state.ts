@@ -101,6 +101,18 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
     })
   }, [updatePluginStates])
 
+  const clearSkippedAutomaticLoading = useCallback((ids: string[]) => {
+    if (!ids.length) return
+    updatePluginStates((prev) => {
+      const next = { ...prev }
+      for (const id of ids) {
+        const s = prev[id]
+        if (s?.loading && !manualRefreshIdsRef.current.has(id)) next[id] = { ...s, loading: false }
+      }
+      return next
+    })
+  }, [updatePluginStates])
+
   const handleProbeResult = useCallback(
     (output: PluginOutput) => {
       const errorMessage = getErrorMessage(output)
@@ -138,6 +150,7 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
     setLoadingForPlugins,
     setErrorForPlugins,
     finalizeStaleProbeLoading,
+    clearSkippedAutomaticLoading,
     handleProbeResult,
   }
 }

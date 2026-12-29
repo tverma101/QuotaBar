@@ -80,11 +80,6 @@ export function useSettingsPluginActions({
 
     if (wasDisabled) {
       disabled.delete(id)
-      setLoadingForPlugins([id])
-      startBatch([id]).catch((error) => {
-        console.error("Failed to start probe for enabled plugin:", error)
-        setErrorForPlugins([id], "Failed to start probe")
-      })
     } else {
       disabled.add(id)
     }
@@ -94,6 +89,13 @@ export function useSettingsPluginActions({
       disabled: Array.from(disabled),
     }
     setPluginSettings(nextSettings)
+    if (wasDisabled) {
+      setLoadingForPlugins([id])
+      startBatch([id]).catch((error) => {
+        console.error("Failed to start probe for enabled plugin:", error)
+        setErrorForPlugins([id], "Failed to start probe")
+      })
+    }
     scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
     await savePluginSettings(nextSettings).catch((error) => {
       console.error("Failed to save plugin toggle:", error)

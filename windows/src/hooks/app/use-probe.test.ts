@@ -29,6 +29,75 @@ describe("useProbe", () => {
     }))
   })
 
+  it("rechecks enabled providers when a scheduled batch waits for event listeners", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 11, 29, 12))
+      let releaseListener!: (unlisten: () => void) => void
+      listenMock.mockImplementationOnce(() => new Promise((resolve) => { releaseListener = resolve }))
+      const enabled: PluginSettings = { order: ["claude", "codex"], disabled: [] }
+      useAppPluginStore.getState().setPluginSettings(enabled)
+      const { result, unmount } = renderHook(() => useProbe({
+        pluginSettings: enabled,
+        autoUpdateInterval: 15,
+      }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(15 * 60_000) })
+      expect(invokeMock).not.toHaveBeenCalled()
+      useAppPluginStore.getState().setPluginSettings({ ...enabled, disabled: ["codex"] })
+      await act(async () => {
+        releaseListener(vi.fn())
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(invokeMock).toHaveBeenCalledOnce()
+      expect(invokeMock).toHaveBeenCalledWith("start_probe_batch", expect.objectContaining({
+        pluginIds: ["claude"],
+        probeTargets: [{ instanceId: "claude", baseProviderId: "claude", label: undefined }],
+      }))
+      expect(result.current.pluginStates.codex.loading).toBe(false)
+      expect(result.current.pluginStates.codex.error).toBeNull()
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("never falls back to all-provider IPC when every automatic target is disabled", async () => {
+    let releaseListener!: (unlisten: () => void) => void
+    listenMock.mockImplementationOnce(() => new Promise((resolve) => { releaseListener = resolve }))
+    const initial: PluginSettings = { order: ["codex"], disabled: [] }
+    useAppPluginStore.getState().setPluginSettings(initial)
+    const { result } = renderHook(() => useProbe({
+      pluginSettings: initial,
+      autoUpdateInterval: 15,
+    }))
+    let pending!: Promise<string[] | undefined>
+    act(() => {
+      result.current.setLoadingForPlugins(["codex"])
+      pending = result.current.startAutomaticBatch(["codex"], true)
+    })
+    useAppPluginStore.getState().setPluginSettings({ ...initial, disabled: ["codex"] })
+    await act(async () => {
+      releaseListener(vi.fn())
+      expect(await pending).toEqual([])
+    })
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(result.current.pluginStates.codex).toMatchObject({ loading: false, error: null })
+  })
+
+  it("preserves an explicit manual probe of a disabled provider", async () => {
+    const disabled: PluginSettings = { order: ["codex"], disabled: ["codex"] }
+    useAppPluginStore.getState().setPluginSettings(disabled)
+    const { result } = renderHook(() => useProbe({
+      pluginSettings: disabled,
+      autoUpdateInterval: 15,
+    }))
+    await act(async () => { await result.current.startBatch(["codex"]) })
+    expect(invokeMock).toHaveBeenCalledWith("start_probe_batch", expect.objectContaining({
+      pluginIds: ["codex"],
+      probeTargets: [{ instanceId: "codex", baseProviderId: "codex", label: undefined }],
+    }))
+  })
+
   it("keeps startBatch stable while resolving latest provider account settings", async () => {
     const initialSettings: PluginSettings = {
       order: ["cursor"],

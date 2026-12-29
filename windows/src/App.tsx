@@ -174,6 +174,7 @@ function App() {
     setLoadingForPlugins,
     setErrorForPlugins,
     startBatch,
+    startAutomaticBatch,
     autoUpdateNextAt,
     setAutoUpdateNextAt,
     handleRetryPlugin,
@@ -239,7 +240,7 @@ function App() {
     setOnboardingComplete,
     setLoadingForPlugins,
     setErrorForPlugins,
-    startBatch,
+    startBatch: startAutomaticBatch,
   })
 
   useSettingsTheme(themeMode)
@@ -321,7 +322,7 @@ function App() {
     setPluginSettings,
     setLoadingForPlugins,
     setErrorForPlugins,
-    startBatch,
+    startBatch: startAutomaticBatch,
     scheduleTrayIconUpdate,
   })
 
@@ -550,7 +551,7 @@ function App() {
       }
       setPluginSettings(nextSettings)
       setLoadingForPlugins([instanceId])
-      void startBatch([instanceId]).catch((error) => {
+      void startAutomaticBatch([instanceId]).catch((error) => {
         console.error("Failed to refresh added provider account:", error)
         setErrorForPlugins([instanceId], "Account saved, but refresh failed")
       })
@@ -563,7 +564,7 @@ function App() {
       setErrorForPlugins,
       setLoadingForPlugins,
       setPluginSettings,
-      startBatch,
+      startAutomaticBatch,
     ]
   )
 

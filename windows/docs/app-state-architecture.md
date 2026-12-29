@@ -13,6 +13,8 @@
 
 Automatic probes check both the existing quota interval and local midnight. A midnight probe does not move the quota deadline. Settings edits that keep the same enabled providers and interval (for example tray-line changes) also do not move the quota deadline; changing the interval, the enabled set, or a manual refresh re-bases it. On Windows power resume, focus, or visibility changes, an overdue schedule runs at most one pass rather than replaying missed intervals. Windows sends the wake signal through a native broadcast; it is not polled. Disabled providers and providers already in flight are skipped.
 
+Automatic probe dispatch (startup, timer, or enabling providers) rechecks the latest enabled set after the event listeners are ready. A provider turned off while a batch waits is skipped without changing its saved usage. Explicit single-account actions remain available. Once a batch has been accepted by the native probe coordinator, its queued work can still begin after disablement and an already-running probe is not cancelled.
+
 The app runs at most four probes concurrently, even when several batches overlap. Requests for the same provider instance share one queued probe that uses the newest request and completes every waiting batch. Local account store changes are serialized across processes, including migration of legacy files.
 
 If a newer request supersedes a running probe, the older probe still completes its batch but does not publish results or write snapshots or daily usage. Plugin daily rows are held until the result is accepted. Native daily scans check again after scanning, before writing.

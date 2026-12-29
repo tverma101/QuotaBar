@@ -23,7 +23,7 @@ type UseProbeEventsOptions = {
   // (e.g. the startup refresh, or a batch started before listeners attached);
   // the caller should finalize every still-loading plugin.
   onBatchComplete: (pluginIds: string[] | null) => void
-  getProbeTargets?: (pluginIds?: string[]) => ProbeTarget[] | undefined
+  getProbeTargets?: (pluginIds?: string[], enabledOnly?: true) => ProbeTarget[] | undefined
 }
 
 export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: UseProbeEventsOptions) {
@@ -106,7 +106,7 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
     }
   }, [])
 
-  const startBatch = useCallback(async (pluginIds?: string[], refreshHistory?: true) => {
+  const startBatch = useCallback(async (pluginIds?: string[], refreshHistory?: true, enabledOnly?: true) => {
     // Wait for listeners to be ready before starting the batch
     if (listenersReadyRef.current) {
       await listenersReadyRef.current
@@ -117,8 +117,12 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
         ? crypto.randomUUID()
         : `batch-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
+    const probeTargets = getProbeTargets?.(pluginIds, enabledOnly)
+    // Automatic requests are permitted only for the enabled targets resolved
+    // after the listener wait. An empty/missing selection must not fall back
+    // to the backend's all-provider default.
+    if (enabledOnly && !probeTargets?.length) return []
     activeBatchIds.current.add(batchId)
-    const probeTargets = getProbeTargets?.(pluginIds)
     // Record the requested providers before invoking: the backend can emit
     // batch-complete before the start call returns (e.g. when every
     // requested plugin was filtered out), and completion must still
@@ -128,7 +132,7 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
       : pluginIds ?? []
     batchPluginIdsRef.current.set(batchId, intendedPluginIds)
     const args = probeTargets
-      ? { batchId, pluginIds, probeTargets }
+      ? { batchId, pluginIds: enabledOnly ? intendedPluginIds : pluginIds, probeTargets }
       : pluginIds
         ? { batchId, pluginIds }
         : { batchId }
