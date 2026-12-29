@@ -197,6 +197,7 @@ export function ProviderCard({
     enabled: cooldownRemainingMs > 0 || hasResetCountdown,
     intervalMs: tickerIntervalMs,
     stopAfterMs: cooldownRemainingMs > 0 && !hasResetCountdown ? cooldownRemainingMs : null,
+    resetKey: lastManualRefreshAt,
   })
 
   const inCooldown = lastManualRefreshAt

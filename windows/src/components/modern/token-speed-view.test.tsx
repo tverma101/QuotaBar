@@ -184,3 +184,10 @@ it("serializes two explicit field edits without restoring a stale preference pai
   await waitFor(() => expect(writeView).toHaveBeenLastCalledWith({ focus: "responseTime", period: "30 Days" }))
   expect(useGenerationSpeedStore.getState()).toMatchObject({ focus: "responseTime", period: "30 Days" })
 })
+
+it("ignores unsupported provider IDs named after inherited object members", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={[{ baseProviderId: "constructor" }, { baseProviderId: "toString" }, { baseProviderId: "__proto__" }, { baseProviderId: "claude" }]} />)
+  await screen.findByRole("region", { name: "Claude" })
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("scan_generation_speed", expect.objectContaining({ sources: ["claude"] }))
+})

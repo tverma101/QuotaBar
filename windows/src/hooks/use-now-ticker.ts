@@ -66,7 +66,11 @@ export function useNowTicker({
       return undefined
     }
 
-    const timeout = window.setTimeout(() => window.clearInterval(interval), stopAfterMs)
+    const timeout = window.setTimeout(() => {
+      window.clearInterval(interval)
+      // Publish the finite deadline even when it falls between interval ticks.
+      setNow(Date.now())
+    }, stopAfterMs)
     return () => {
       window.clearInterval(interval)
       window.clearTimeout(timeout)
