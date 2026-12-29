@@ -3006,30 +3006,42 @@ fn fireworks_auth_ini_contents(api_key: &str) -> String {
     format!("[fireworks]\napi_key = {}\n", api_key)
 }
 
-fn write_fireworks_auth_ini(auth_root: &Path, api_key: &str) -> std::io::Result<PathBuf> {
-    let fireworks_dir = auth_root.join(".fireworks");
-    std::fs::create_dir_all(&fireworks_dir)?;
-
+/// A private, atomically created workspace owned only by this export. TempDir
+/// removes it on every return path, including failure and unwinding.
+fn create_fireworks_export_dir(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("quotabar-fireworks-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fireworks_dir, std::fs::Permissions::from_mode(0o700))?;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-
-    let auth_ini_path = fireworks_dir.join("auth.ini");
-    std::fs::write(&auth_ini_path, fireworks_auth_ini_contents(api_key))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&auth_ini_path, std::fs::Permissions::from_mode(0o600))?;
-    }
-
-    Ok(auth_ini_path)
+    builder.tempdir_in(parent)
 }
 
-fn cleanup_fireworks_export_dir(path: &Path) {
-    let _ = std::fs::remove_dir_all(path);
+fn write_fireworks_auth_ini(auth_root: &Path, api_key: &str) -> std::io::Result<PathBuf> {
+    let fireworks_dir = auth_root.join(".fireworks");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&fireworks_dir)?;
+
+    let auth_ini_path = fireworks_dir.join("auth.ini");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    options
+        .open(&auth_ini_path)?
+        .write_all(fireworks_auth_ini_contents(api_key).as_bytes())?;
+    Ok(auth_ini_path)
 }
 
 fn run_fireworks_billing_export_timeout(
@@ -3130,23 +3142,19 @@ fn run_fireworks_billing_export(
         return serde_json::json!({ "status": "no_runner" });
     };
 
-    let workspace_name = format!(
-        "openusage-fireworks-{}-{}",
-        std::process::id(),
-        iso_now().replace([':', '.'], "-")
-    );
-    let temp_dir = std::env::temp_dir().join(&workspace_name);
-    if let Err(err) = std::fs::create_dir_all(&temp_dir) {
-        log::warn!(
-            "[plugin:{}] failed to create Fireworks export temp dir: {}",
-            plugin_id,
-            err
-        );
-        return serde_json::json!({ "status": "runner_failed" });
-    }
-
-    if let Err(err) = write_fireworks_auth_ini(&temp_dir, opts.api_key.trim()) {
-        cleanup_fireworks_export_dir(&temp_dir);
+    let workspace = match create_fireworks_export_dir(&std::env::temp_dir()) {
+        Ok(workspace) => workspace,
+        Err(err) => {
+            log::warn!(
+                "[plugin:{}] failed to create Fireworks export temp dir: {}",
+                plugin_id,
+                err
+            );
+            return serde_json::json!({ "status": "runner_failed" });
+        }
+    };
+    let temp_dir = workspace.path();
+    if let Err(err) = write_fireworks_auth_ini(temp_dir, opts.api_key.trim()) {
         log::warn!(
             "[plugin:{}] failed to prepare Fireworks auth config: {}",
             plugin_id,
@@ -3155,12 +3163,13 @@ fn run_fireworks_billing_export(
         return serde_json::json!({ "status": "runner_failed" });
     }
 
-    let file_name = format!("{}.csv", workspace_name);
-    let output_path = temp_dir.join(&file_name);
+    // Each command has its own current directory, auth file and CSV output.
+    let file_name = "billing.csv";
+    let output_path = temp_dir.join(file_name);
     let mut command = Command::new(&program);
     command
-        .current_dir(&temp_dir)
-        .env("HOME", &temp_dir)
+        .current_dir(temp_dir)
+        .env("HOME", temp_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .args([
@@ -3173,7 +3182,7 @@ fn run_fireworks_billing_export(
             "--end-time",
             opts.end_time.trim(),
             "--filename",
-            file_name.as_str(),
+            file_name,
         ]);
     let result = run_fireworks_billing_export_timeout(
         &mut command,
@@ -3182,12 +3191,10 @@ fn run_fireworks_billing_export(
     );
 
     let read_csv = || std::fs::read_to_string(&output_path).ok();
-    let cleanup = || cleanup_fireworks_export_dir(&temp_dir);
 
     match result {
         Ok(output) if output.status.success() => {
             let csv = read_csv();
-            cleanup();
             match csv {
                 Some(text) if !text.trim().is_empty() => {
                     serde_json::json!({ "status": "ok", "csv": text })
@@ -3202,7 +3209,6 @@ fn run_fireworks_billing_export(
             }
         }
         Ok(output) => {
-            cleanup();
             let stderr = String::from_utf8_lossy(&output.stderr);
             log::warn!(
                 "[plugin:{}] firectl billing export failed: {}",
@@ -3211,10 +3217,7 @@ fn run_fireworks_billing_export(
             );
             serde_json::json!({ "status": "runner_failed" })
         }
-        Err(status) => {
-            cleanup();
-            serde_json::json!({ "status": status })
-        }
+        Err(status) => serde_json::json!({ "status": status }),
     }
 }
 
@@ -4398,6 +4401,79 @@ abc
             let _raw: Function = cookies.get("_readRaw").expect("_readRaw");
             let _read: Function = cookies.get("read").expect("read");
         });
+    }
+
+    #[test]
+    fn fireworks_concurrent_export_workspaces_are_isolated_and_cleaned_independently() {
+        let parent = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let stage = |token: &str, csv: &str| {
+                barrier.wait();
+                let workspace = create_fireworks_export_dir(parent.path()).unwrap();
+                let auth = write_fireworks_auth_ini(workspace.path(), token).unwrap();
+                let output = workspace.path().join("billing.csv");
+                std::fs::write(&output, csv).unwrap();
+                (workspace, auth, output)
+            };
+            let first = scope.spawn(move || stage("synthetic-fixture-a", "account-a row"));
+            let second = scope.spawn(move || stage("synthetic-fixture-b", "account-b row"));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let (first_workspace, first_auth, first_csv) = first;
+        let (second_workspace, second_auth, second_csv) = second;
+        assert_ne!(first_workspace.path(), second_workspace.path());
+        assert_eq!(
+            std::fs::read_to_string(&first_auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-fixture-a")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&second_auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-fixture-b")
+        );
+        assert_eq!(std::fs::read_to_string(&first_csv).unwrap(), "account-a row");
+        assert_eq!(std::fs::read_to_string(&second_csv).unwrap(), "account-b row");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [
+                first_workspace.path(),
+                first_auth.parent().unwrap(),
+                second_workspace.path(),
+                second_auth.parent().unwrap(),
+            ] {
+                assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+            }
+            for path in [&first_auth, &second_auth] {
+                assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+        let first_dir = first_workspace.path().to_path_buf();
+        let second_dir = second_workspace.path().to_path_buf();
+        drop(first_workspace);
+        assert!(!first_dir.exists());
+        assert_eq!(
+            std::fs::read_to_string(&second_auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-fixture-b")
+        );
+        assert_eq!(std::fs::read_to_string(&second_csv).unwrap(), "account-b row");
+        drop(second_workspace);
+        assert!(!second_dir.exists());
+    }
+
+    #[test]
+    fn fireworks_auth_failure_does_not_overwrite_an_existing_file_and_workspace_is_removed() {
+        let parent = tempfile::tempdir().unwrap();
+        let workspace = create_fireworks_export_dir(parent.path()).unwrap();
+        let path = workspace.path().to_path_buf();
+        let auth = write_fireworks_auth_ini(workspace.path(), "synthetic-original").unwrap();
+        assert!(write_fireworks_auth_ini(workspace.path(), "synthetic-replacement").is_err());
+        assert_eq!(
+            std::fs::read_to_string(auth).unwrap(),
+            fireworks_auth_ini_contents("synthetic-original")
+        );
+        drop(workspace);
+        assert!(!path.exists());
     }
 
     #[test]
