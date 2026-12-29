@@ -3,6 +3,7 @@ import { isTauri } from "@tauri-apps/api/core"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { useTranslation } from "react-i18next"
 import { useScreenShareSetting } from "@/components/settings/screen-share-section"
+import { PortableProfileSettings } from "@/components/settings/modern/portable-profile-settings"
 import {
   SettingsButton, SettingsCaption, SettingsGroup, SettingsMenu, SettingsNotice, SettingsSelectRow, SettingsSwitchRow,
 } from "@/components/settings/modern/settings-ui"
@@ -80,6 +81,7 @@ export function ToolsPage() {
   const { busy, reset } = useResetAllSettings()
   return (
     <>
+      <PortableProfileSettings />
       <SettingsGroup title="Local API">
         <div className="settings-row px-3">
           <SettingsMenu label="Copy API Command" className="modern-control modern-button w-full"

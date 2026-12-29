@@ -20,6 +20,7 @@ mod generation_speed;
 mod local_http_api;
 mod log_path;
 mod os_diagnostics;
+mod portable_profile;
 mod provider_customization;
 mod support_bundle;
 mod usage_alert_sound;
@@ -1566,6 +1567,7 @@ pub fn run() {
             list_plugins,
             provider_customization::take_provider_customization,
             provider_customization::reply_provider_customization,
+            portable_profile::read_portable_profile,
             get_log_path,
             get_log_level,
             set_log_level,

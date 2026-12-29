@@ -70,9 +70,9 @@ struct CustomizationDocument: Codable, Equatable {
 
     // MARK: - Import
 
-    /// Checks the whole file, then applies it. Returns notes about accounts this Mac doesn't have.
+    /// Checks the whole file before any changes. Validation alone reports the same skipped entries.
     @MainActor
-    func apply(to stores: CustomizationStores) throws -> [String] {
+    func apply(to stores: CustomizationStores, checkingOnly: Bool = false) throws -> [String] {
         let changes: [() throws -> Void]
         let (known, missing): ([ProviderLayout], [String])
         do {
@@ -88,6 +88,8 @@ struct CustomizationDocument: Codable, Equatable {
             throw Failure("Nothing was changed. \(error.localizedDescription)")
         }
 
+        let notes: [String] = missing.isEmpty ? [] : ["Skipped accounts that aren't on this Mac: \(missing.joined(separator: ", "))."]
+        guard !checkingOnly else { return notes }
         for change in changes { try change() }
         let layout = stores.layout
         if let menuBarUsageShown { layout.showsMenuBarUsage = menuBarUsageShown }
@@ -102,7 +104,7 @@ struct CustomizationDocument: Codable, Equatable {
         for provider in known where stores.enablement.isEnabled(provider.id) != provider.enabled {
             stores.enablement.setEnabled(provider.enabled, for: provider.id)
         }
-        return missing.isEmpty ? [] : ["Skipped accounts that aren't on this Mac: \(missing.joined(separator: ", "))."]
+        return notes
     }
 
     @MainActor

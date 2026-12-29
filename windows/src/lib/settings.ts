@@ -357,6 +357,49 @@ export function savePluginSettings(settings: PluginSettings): Promise<void> {
   return saveSettingWithRollback(PLUGIN_SETTINGS_KEY, settings);
 }
 
+export type ProfilePreferences = {
+  themeMode: ThemeMode;
+  modernDensity: ModernDensity;
+  modernAppearance: ModernAppearance;
+  displayMode: DisplayMode;
+  resetTimerDisplayMode: ResetTimerDisplayMode;
+  timeFormatMode: TimeFormatMode;
+  reduceAnimations: boolean;
+  showTotalSpend: boolean;
+  totalSpendMetric: string;
+};
+
+export type ProfileUsagePreferences = {
+  alwaysShowPacing: boolean;
+  showTurnedOffUsage: boolean;
+  spendPeriods: SpendPeriods | null;
+};
+
+export function saveProfileSettings(
+  preferences: Partial<ProfilePreferences>,
+  usage: Partial<ProfileUsagePreferences>,
+  plugins?: PluginSettings,
+  layout?: ModernLayoutState,
+): Promise<void> {
+  const entries: SettingChange[] = [
+    [THEME_MODE_KEY, preferences.themeMode],
+    [MODERN_DENSITY_KEY, preferences.modernDensity],
+    [MODERN_APPEARANCE_KEY, preferences.modernAppearance],
+    [DISPLAY_MODE_KEY, preferences.displayMode],
+    [RESET_TIMER_DISPLAY_MODE_KEY, preferences.resetTimerDisplayMode],
+    [TIME_FORMAT_MODE_KEY, preferences.timeFormatMode],
+    [REDUCE_ANIMATIONS_KEY, preferences.reduceAnimations],
+    [SHOW_TOTAL_SPEND_KEY, preferences.showTotalSpend],
+    [TOTAL_SPEND_METRIC_KEY, preferences.totalSpendMetric],
+    [ALWAYS_SHOW_PACING_KEY, usage.alwaysShowPacing],
+    [SHOW_TURNED_OFF_USAGE_KEY, usage.showTurnedOffUsage],
+    [TOTAL_SPEND_PERIODS_KEY, usage.spendPeriods],
+    [PLUGIN_SETTINGS_KEY, plugins],
+    [MODERN_LAYOUT_KEY, layout],
+  ];
+  return saveSettings(entries.filter(([, value]) => value !== undefined));
+}
+
 // TODO(remove after 2026-09-01): One-time Windsurf -> Devin settings migration.
 export function migrateWindsurfToDevin(settings: PluginSettings): PluginSettings {
   const hasDevin = settings.order.includes("devin");

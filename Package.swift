@@ -73,6 +73,7 @@ let package = Package(
             exclude: hasLocalProviders && !includeLocalProviders ? [localProvidersDirectory] : [],
             resources: [
                 .copy("Resources/ProviderIcons"),
+                .copy("Resources/portable_layout.json"),
                 .copy("Resources/pricing_supplement.json"),
                 .copy("Resources/pricing_litellm_snapshot.json"),
                 .copy("Resources/pricing_models_dev_snapshot.json")

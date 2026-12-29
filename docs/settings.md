@@ -89,6 +89,24 @@ time; it also reports unavailable iCloud, loading, write, and malformed-file sta
 
 ## Tools & Support
 
+### Customization Profile
+
+Use **Export Profile…** to save your appearance, dashboard display choices, spend periods, and
+compatible provider layout in a JSON file. On another Mac or in the Windows Modern layout, open
+**Settings → Tools & Support → Import Profile…**. Review the compatible and skipped entries, then choose
+**Apply Profile**. Export the receiving device's profile first if you want to restore its portable choices later.
+
+Profiles carry provider order, enabled state, menu bar or tray visibility, and supported metric visibility,
+order, On Demand placement, and pins for Claude, Codex, Cursor, and Devin. QuotaBar uses a base provider
+when one is present, or a single matching Claude or Codex account. It skips ambiguous matches and metrics
+the receiving device cannot display. Windows supports spend periods up to 90 days.
+
+Account identity, sign-ins, saved usage, privacy preferences, and alerts stay on their original device.
+You can open an older QuotaBar CLI layout through the same import preview. Local entries from that file
+are skipped.
+
+### Other Tools
+
 The **Command Line** section manages the terminal helper. **Advanced** contains the logging and reset controls.
 
 | Setting | Options | What it does |
