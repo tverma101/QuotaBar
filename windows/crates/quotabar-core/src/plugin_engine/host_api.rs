@@ -781,6 +781,31 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_grok_logs(ctx, &host, deadline)?;
     if base_plugin_id == "opencode-go" && instance_id == base_plugin_id {
         let gateway = Object::new(ctx.clone())?;
+        #[cfg(windows)]
+        gateway.set("historyRoots", Function::new(ctx.clone(), move |explicit: String, xdg: String| {
+            if deadline.has_elapsed() {
+                return "null".to_string();
+            }
+            // The plugin's generic env helper can find shell-only values that the native
+            // history scanner cannot. Refuse a different primary profile instead of mixing data.
+            let process_explicit = std::env::var("OPENCODE_DATA_DIR").ok();
+            let process_xdg = std::env::var("XDG_DATA_HOME").ok();
+            if !crate::cli_usage_scanners::windows_opencode_history_inputs_match(
+                &explicit, &xdg, process_explicit.as_deref(), process_xdg.as_deref(),
+            ) {
+                log::warn!("[opencode] primary history profile differs from the plugin environment");
+                return "null".to_string();
+            }
+            match crate::cli_usage_scanners::windows_opencode_history_dirs_from_inputs(
+                process_explicit.as_deref(), process_xdg.as_deref(),
+            ) {
+                Ok(roots) => serde_json::to_string(&roots).unwrap_or_else(|_| "null".to_string()),
+                Err(error) => {
+                    log::warn!("[opencode] {error}");
+                    "null".to_string()
+                }
+            }
+        })?)?;
         let settings_path = app_data_dir.join("settings.json");
         gateway.set("scan", Function::new(ctx.clone(), move || {
             if deadline.has_elapsed() {

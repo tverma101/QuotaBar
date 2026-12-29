@@ -10,6 +10,10 @@
 - **Duplicate keys:** If local sign-in and one or more configured accounts use the same key, they share one meter request per refresh. Account labels stay intact, and local history is still counted only on the base card.
 - **Local fallback:** Assistant usage from every `opencode*.db` in `OPENCODE_DATA_DIR`, `XDG_DATA_HOME/opencode` or `~/.local/share/opencode` (in that order).
 
+On Windows, QuotaBar uses the same history directories for the OpenCode card and native history scan. An explicit `OPENCODE_DATA_DIR` is one directory, even when its name contains a comma. If it is not an existing directory, an older comma-separated list is recognized for history only when every entry is an existing absolute directory. Otherwise `XDG_DATA_HOME/opencode` is the primary path, or (with neither override) `~/.local/share/opencode` plus the existing native `%LOCALAPPDATA%/opencode` history fallback.
+
+Set `QUOTABAR_OPENCODE_HISTORY_DIRS` to comma- or newline-separated absolute data directories for additional local history and Token Speed. Additional and fallback histories are never used to discover Go account keys. The primary OpenCode directory and explicitly configured QuotaBar keys still determine credentials. If a shell-only override differs from the QuotaBar process environment, history reports unavailable rather than mixing different profiles. Restart QuotaBar with the intended environment.
+
 ## Detection
 
 The plugin enables when either:

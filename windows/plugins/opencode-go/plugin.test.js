@@ -346,6 +346,103 @@ describe("opencode-go plugin", () => {
     db.close();
   });
 
+  it("reads Windows additional history profiles without reading their credentials or double-counting messages", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 2, 6, 12);
+    vi.setSystemTime(now);
+    const ctx = makeCtx();
+    ctx.app.platform = "windows";
+    const primary = "C:\\Primary, Profile";
+    const extra = "D:\\Other Profile";
+    ctx.host.env.get.mockImplementation(name => name === "OPENCODE_DATA_DIR" ? primary : null);
+    const historyRoots = vi.fn(() => JSON.stringify([primary, extra]));
+    ctx.host.opencodeGateway = { historyRoots, scan: () => "[]" };
+    const databases = new Map();
+    const ts = now.getTime() - 60_000;
+    for (const [root, rows] of [[primary, [["shared", 10]]], [extra, [["shared", 100], ["extra", 20]]]]) {
+      const path = root + "/opencode.db";
+      const db = new DatabaseSync(":memory:");
+      databases.set(path, db);
+      ctx.host.fs.writeText(path, "");
+      db.exec("CREATE TABLE migration(id); CREATE TABLE credential(value, integration_id, active, time_updated, id); CREATE TABLE message(id, time_created, data);");
+      const insert = db.prepare("INSERT INTO message VALUES (?, ?, ?)");
+      for (const [id, tokens] of rows) insert.run(id, ts,
+        JSON.stringify({ role: "assistant", providerID: "opencode-go", tokens: { total: tokens }, cost: 1 }));
+    }
+    databases.get(extra + "/opencode.db").exec("INSERT INTO credential VALUES ('{\"key\":\"fixture-extra-key\"}', 'opencode-go', 1, 1, 1)");
+    ctx.host.fs.writeText(extra + "/auth.json", '{"opencode-go":{"key":"fixture-extra-key"}}');
+    ctx.host.sqlite.query.mockImplementation((actualPath, sql) => {
+      expect(databases.has(actualPath)).toBe(true);
+      if (actualPath.startsWith(extra)) expect(sql).not.toMatch(/FROM (credential|migration)/);
+      return JSON.stringify(databases.get(actualPath).prepare(sql).all());
+    });
+    const { lines } = (await loadPlugin()).probe(ctx);
+    expect(historyRoots).toHaveBeenCalledExactlyOnceWith(primary, "");
+    expect(lines.find(line => line.label === "Today").value).toBe("$2.00 · 30 tokens");
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
+    for (const db of databases.values()) db.close();
+  });
+
+  it("uses the existing native Windows local-data fallback for history only", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 2, 6, 12);
+    vi.setSystemTime(now);
+    const ctx = makeCtx();
+    ctx.app.platform = "windows";
+    const root = "C:\\Fixture Local/opencode";
+    ctx.host.opencodeGateway = { historyRoots: () => JSON.stringify([root]), scan: () => "[]" };
+    const db = mockDatabase(ctx, root + "/opencode.db");
+    db.exec("CREATE TABLE message(id, time_created, data)");
+    db.prepare("INSERT INTO message VALUES (?, ?, ?)").run("fixture", now.getTime() - 60000,
+      JSON.stringify({ role: "assistant", providerID: "opencode-go", tokens: { total: 7 }, cost: 1 }));
+    db.exec("INSERT INTO credential VALUES ('{\"key\":\"fixture-local-key\"}', 'opencode-go', 1, 1, 1)");
+    ctx.host.fs.writeText(root + "/auth.json", '{"opencode-go":{"key":"fixture-local-key"}}');
+    const { lines } = (await loadPlugin()).probe(ctx);
+    expect(lines.find(line => line.label === "Today").value).toBe("$1.00 · 7 tokens");
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
+    expect(ctx.host.sqlite.query.mock.calls.every(([, sql]) => !/FROM (credential|migration)/.test(sql))).toBe(true);
+    db.close();
+  });
+
+  it("does not publish partial history if Windows history-root resolution fails", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 2, 6, 12);
+    vi.setSystemTime(now);
+    const ctx = makeCtx();
+    ctx.app.platform = "windows";
+    const shellOnly = "D:\\ShellOnly";
+    ctx.host.env.get.mockImplementation(name => name === "OPENCODE_DATA_DIR" ? shellOnly : null);
+    const db = mockDatabase(ctx, shellOnly + "/opencode.db");
+    db.exec("CREATE TABLE message(id, time_created, data)");
+    db.prepare("INSERT INTO message VALUES (?, ?, ?)").run("fixture", now.getTime() - 60000,
+      JSON.stringify({ role: "assistant", providerID: "opencode-go", tokens: { total: 7 }, cost: 1 }));
+    const historyRoots = vi.fn(() => "null");
+    const scan = vi.fn(() => "[]");
+    ctx.host.opencodeGateway = { historyRoots, scan };
+    const { lines } = (await loadPlugin()).probe(ctx);
+    expect(lines.find(line => line.label === "History")?.text).toBe("Couldn't Read Local OpenCode Usage");
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled();
+    expect(historyRoots).toHaveBeenCalledExactlyOnceWith(shellOnly, "");
+    expect(scan).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it("never resolves shared Windows profile roots from an additional account card", async () => {
+    const ctx = makeCtx();
+    ctx.app.platform = "windows";
+    ctx.account = { instanceId: "opencode-go:account" };
+    ctx.util.providerApiKey = () => "go-key";
+    const historyRoots = vi.fn(() => "[]");
+    const scan = vi.fn(() => "[]");
+    ctx.host.opencodeGateway = { historyRoots, scan };
+    setUsageApi(ctx, { body: API_USAGE });
+    const { lines } = (await loadPlugin()).probe(ctx);
+    expect(lines.find(line => line.label === "Session")?.used).toBe(12.5);
+    expect(historyRoots).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled();
+  });
+
   it("includes projected tokens without saving shared history again for an account instance", async () => {
     vi.useFakeTimers();
     const now = new Date(2026, 2, 6, 12);

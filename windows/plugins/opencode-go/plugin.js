@@ -129,13 +129,35 @@
   function dataRoot(ctx) {
     const explicit = (ctx.host.env.get("OPENCODE_DATA_DIR") || "").trim();
     const xdg = (ctx.host.env.get("XDG_DATA_HOME") || "").trim();
-    return (explicit || (xdg ? xdg.replace(/[\\/]+$/, "") + "/opencode" : DEFAULT_ROOT)).replace(/[\\/]+$/, "");
+    const root = (explicit || (xdg ? xdg.replace(/[\\/]+$/, "") + "/opencode" : DEFAULT_ROOT)).replace(/[\\/]+$/, "");
+    return { root, explicit, xdg };
   }
 
   function databasePaths(ctx, root) {
     if (!ctx.host.fs.exists(root)) return [];
+    const prefix = /[\\/]$/.test(root) ? root : root + "/";
     return ctx.host.fs.listDir(root).filter(name => /^opencode[^\\/]*\.db$/.test(name))
-      .sort().map(name => root + "/" + name);
+      .sort().map(name => prefix + name);
+  }
+
+  function loadLocalHistory(ctx, primaryPaths, profile) {
+    if (ctx.app?.platform !== "windows" || typeof ctx.host.opencodeGateway?.historyRoots !== "function") {
+      return loadHistory(ctx, primaryPaths);
+    }
+    // The native scanner resolves Windows history profile directories. It never influences
+    // primary auth lookup, and only the base provider owns these shared usage rows.
+    let paths;
+    try {
+      const roots = ctx.util.tryParseJson(ctx.host.opencodeGateway.historyRoots(profile.explicit, profile.xdg));
+      if (!Array.isArray(roots) || !roots.every(root => typeof root === "string" && root)) {
+        return { ok: false, rows: [] };
+      }
+      paths = [...new Set(roots.flatMap(root => databasePaths(ctx, root)))];
+    } catch (error) {
+      ctx.host.log.warn("Could not resolve local OpenCode history directories");
+      return { ok: false, rows: [] };
+    }
+    return loadHistory(ctx, paths);
   }
 
   function queryRows(ctx, sql, dbPath) {
@@ -461,7 +483,8 @@
   }
 
   function probe(ctx) {
-    const root = dataRoot(ctx);
+    const profile = dataRoot(ctx);
+    const root = profile.root;
     const ownsLocalHistory = !ctx.account?.instanceId || ctx.account.instanceId === PROVIDER_ID;
     const paths = ownsLocalHistory ? databasePaths(ctx, root) : [];
     const authKey = ownsLocalHistory ? loadAuthKey(ctx, root, paths) : ctx.util.providerApiKey?.();
@@ -474,7 +497,7 @@
         accountError = error;
       }
     }
-    const history = ownsLocalHistory ? loadHistory(ctx, paths) : { ok: true, rows: [] };
+    const history = ownsLocalHistory ? loadLocalHistory(ctx, paths, profile) : { ok: true, rows: [] };
     if (history.ok && ownsLocalHistory && ctx.host.opencodeGateway) {
       const projected = ctx.util.tryParseJson(ctx.host.opencodeGateway.scan());
       if (!Array.isArray(projected)) {
