@@ -554,6 +554,48 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(combinedModels["today"]?.compactMap { $0["model"] as? String }, ["m1", "m2"])
     }
 
+    func testFreebuffReceiptsUseTheCatalogNameWithoutRenamingOtherBundles() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = home.appendingPathComponent(".quotabar")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let legacy = "deepseek/deepseek-v4-flash"
+        let catalog = home.appendingPathComponent("models.json")
+        let data = try JSONSerialization.data(withJSONObject: [
+            "fetchedAt": 0,
+            "entries": [[
+                "key": "example-model",
+                "displayName": "DeepSeek V4.1 Flash Fast",
+                "legacyDigests": [FreebuffModelIdentity.legacyDigest(legacy)],
+            ]],
+        ])
+        try data.write(to: catalog)
+        let end = Int64(now.timeIntervalSince1970 * 1000)
+        try sqlite(folder.appendingPathComponent("provider-usage.sqlite3").path, """
+            CREATE TABLE providers(id TEXT, name TEXT);
+            CREATE TABLE subscriptions(provider_id TEXT, id TEXT);
+            CREATE TABLE receipts(provider_id TEXT, subscription_id TEXT, response_id TEXT,
+                                  model TEXT, first_output_ms INTEGER, finished_ms INTEGER, output_tokens INTEGER);
+            INSERT INTO providers VALUES ('freebuff-work', 'Hosted'), ('other', 'Other');
+            INSERT INTO subscriptions VALUES ('freebuff-work', 'team'), ('other', 'team');
+            INSERT INTO receipts VALUES
+                ('freebuff-work', 'team', 'r1', '\(legacy)', \(end - 2_000), \(end), 160),
+                ('other', 'team', 'r2', '\(legacy)', \(end - 2_000), \(end), 160);
+            """)
+        let report = try await GenerationSpeedScanner(
+            zcodePath: home.appendingPathComponent("absent.sqlite").path,
+            home: home, enabledSources: [], freebuffCatalogURL: catalog
+        ).scan(now: now, calendar: calendar)
+        let hosted = try XCTUnwrap(report.customProviders.first { $0.provider.id == "freebuff-work" })
+        let model = try XCTUnwrap(hosted.reading.models(for: .today).first)
+        XCTAssertEqual(model.name, "DeepSeek V4.1 Flash")
+        XCTAssertEqual(model.id, legacy)
+        XCTAssertEqual(model.totals.rate, 80)
+        XCTAssertEqual(hosted.subscriptionReadings["team"]?.models(for: .today).first?.name, model.name)
+        XCTAssertEqual(report.customProviders.first { $0.provider.id == "other" }?
+            .reading.models(for: .today).first?.name, "deepseek-v4-flash")
+    }
+
     private func writeEvents(_ events: [[String: Any]], to file: URL) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         var jsonl = Data()

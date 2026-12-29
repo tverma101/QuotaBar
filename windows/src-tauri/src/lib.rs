@@ -1252,12 +1252,17 @@ fn get_usage_insights(
 }
 
 #[tauri::command]
-fn clear_usage_history(state: tauri::State<'_, Mutex<AppState>>) -> Result<(), String> {
+fn clear_usage_history(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Mutex<AppState>>,
+) -> Result<(), String> {
     let dir = {
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())
+    quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())?;
+    let _ = app.emit("usage-daily:updated", ());
+    Ok(())
 }
 
 #[tauri::command]

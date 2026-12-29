@@ -84,10 +84,28 @@ struct GenerationSpeedScanner: Sendable {
         try Task.checkCancellation()
         report.scannedAt = now
         if capyIsIncomplete { report.capy.issue = .unavailable }
-        if enabledSources == nil || enabledSources?.contains("freebuff") == true {
-            // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.
-            let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
-            report.freebuff = report.freebuff.withModelDisplayNames { names[$0]?.displayName }
+        let includesFreebuff = enabledSources == nil || enabledSources?.contains("freebuff") == true
+        let freebuffBundles = report.customProviders.indices.filter { index in
+            let id = report.customProviders[index].provider.id
+            return id == "freebuff" || id.hasPrefix("freebuff-")
+        }
+        if includesFreebuff || !freebuffBundles.isEmpty {
+            // Both native and custom Freebuff timing can contain legacy IDs. Only the saved
+            // catalog can resolve them, and display names leave the original sample IDs intact.
+            let entries = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
+            var identities = FreebuffModelIdentity(entries: entries, pricing: .empty)
+            func label(_ model: String) -> String? {
+                identities.resolve(model, pricing: .empty).displayName
+            }
+            if includesFreebuff { report.freebuff = report.freebuff.withModelDisplayNames(label) }
+            for index in freebuffBundles {
+                var bundle = report.customProviders[index]
+                bundle.reading = bundle.reading.withModelDisplayNames(label)
+                bundle.subscriptionReadings = bundle.subscriptionReadings.mapValues {
+                    $0.withModelDisplayNames(label)
+                }
+                report.customProviders[index] = bundle
+            }
         }
         try Task.checkCancellation()
         return report

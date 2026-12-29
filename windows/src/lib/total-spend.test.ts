@@ -54,6 +54,8 @@ describe("aggregateTotalSpend", () => {
       dailyRows: [
         row("claude", "2026-12-28", 1), row("codex", "2026-12-28", null),
         row("codex", "2026-12-27", 4), row("codex", "2026-12-20", 77),
+        row("codex", "2026-12-15", 5), row("codex", "2026-12-14", 100),
+        row("codex", "2026-12-29", 200),
       ],
       now: new Date(2026, 11, 28),
     }
@@ -61,6 +63,10 @@ describe("aggregateTotalSpend", () => {
     expect(today.slices.map(({ provider, amountUSD }) => [provider.id, amountUSD])).toEqual([["claude", 2], ["codex", 0]])
     const codexWeek = totalSpendRows(aggregateTotalSpend({ ...args, period: "7 Days" }), "cost").find((entry) => entry.id === "codex")
     expect(codexWeek).toMatchObject({ tokens: { value: 1000 }, cost: { value: 4, lowerBound: true } })
+    const fortnight = aggregateTotalSpend({ ...args, period: "14 Days" })
+    expect(fortnight.slices.map(({ provider, amountUSD }) => [provider.id, amountUSD])).toEqual([
+      ["claude", 1], ["codex", 86],
+    ])
   })
 
   it("sums dollars and tokens across providers from modelBreakdown", () => {

@@ -2,9 +2,10 @@ import { foldFamilies, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
 import type { MetricLine, ModelSpendBreakdown, PluginOutput } from "@/lib/plugin-types"
 import type { UsageDailyRow } from "@/lib/usage-daily"
+import { retainedSpendDays, type SpendPeriod } from "@/lib/spend-periods"
 
 export const TOTAL_SPEND_PERIODS = ["Today", "Yesterday", "Last 30 Days"] as const
-export type TotalSpendPeriod = (typeof TOTAL_SPEND_PERIODS)[number] | "7 Days"
+export type TotalSpendPeriod = SpendPeriod | "Last 30 Days"
 export const RETAINED_SPEND_PERIODS: readonly TotalSpendPeriod[] = ["Today", "Yesterday", "7 Days", "Last 30 Days"]
 
 /** The two amounts a spend card shows together; the one in focus ranks the providers. */
@@ -13,11 +14,8 @@ export type TotalSpendMetric = "cost" | "tokens"
 /** Persist key for Cost — matches upstream AppStorage raw value `apiSpend`. */
 export type TotalSpendMetricStored = "apiSpend" | "tokens"
 
-export const TOTAL_SPEND_PERIOD_SHORT: Record<TotalSpendPeriod, string> = {
-  Today: "Today",
-  Yesterday: "Yesterday",
-  "7 Days": "7 Days",
-  "Last 30 Days": "30 Days",
+export function totalSpendPeriodLabel(period: TotalSpendPeriod): string {
+  return period === "Last 30 Days" ? "30 Days" : period
 }
 
 export const TOTAL_SPEND_METRIC_TITLE: Record<TotalSpendMetric, string> = {
@@ -122,9 +120,10 @@ function findSpendLine(
   lines: MetricLine[] | undefined,
   period: TotalSpendPeriod,
 ): Extract<MetricLine, { type: "text" }> | null {
-  if (!lines) return null
+  const label = period === "30 Days" ? "Last 30 Days" : period
+  if (!lines || !SPEND_LABELS.has(label)) return null
   for (const line of lines) {
-    if (line.type === "text" && line.label === period) return line
+    if (line.type === "text" && line.label === label) return line
   }
   return null
 }
@@ -137,7 +136,7 @@ function localDayKey(now: Date, daysBack: number): string {
 function retainedSpendSlices(
   period: TotalSpendPeriod, rows: UsageDailyRow[], now: Date,
 ): Map<string, TotalSpendSlice> {
-  const first = localDayKey(now, period === "Yesterday" ? 1 : period === "7 Days" ? 6 : period === "Last 30 Days" ? 29 : 0)
+  const first = localDayKey(now, retainedSpendDays(period) - 1)
   const last = localDayKey(now, period === "Yesterday" ? 1 : 0)
   const slices = new Map<string, TotalSpendSlice>()
   for (const row of rows) {

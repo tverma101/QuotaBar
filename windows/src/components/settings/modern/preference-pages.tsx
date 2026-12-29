@@ -15,6 +15,7 @@ import { PANEL_STYLES, SHADOW_COLORS } from "@/lib/modern-appearance"
 import { USAGE_ALERT_SOUND_OPTIONS } from "@/lib/settings"
 import type { SettingsPageProps } from "@/pages/settings"
 import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
+import { SpendPeriodSettings } from "./spend-period-settings"
 
 const titled = <Value extends string>(values: readonly Value[]) =>
   values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
@@ -117,6 +118,7 @@ export function UsagePage({
       <SettingsSelectRow label={t("settings.rows.currency")} value={displayCurrency} options={currencyOptions} onChange={onDisplayCurrencyChange} />
       {displayCurrency === "auto" ? <SettingsCaption>{t("settings.languageRegion.currencyAutoHint")}</SettingsCaption> : null}
       <SettingsSwitchRow label="Show Total Spend" checked={showTotalSpend} onChange={(value) => void onTotalSpendChange(value)} />
+      {showTotalSpend && <SpendPeriodSettings />}
       <SettingsSwitchRow label="Show Turned-Off Providers" checked={showTurnedOffUsage} onChange={(value) => {
         setFailed(null)
         void setShowTurnedOffUsage(value).catch((error) => {

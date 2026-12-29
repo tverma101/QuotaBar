@@ -1,18 +1,29 @@
 import { useEffect, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
-import { loadPersistUsageHistory } from "@/lib/settings"
+import { loadPersistUsageHistory, watchPersistUsageHistory } from "@/lib/settings"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 
-export function useRetainedSpend(active: boolean, liveRevision: unknown) {
-  const [rows, setRows] = useState<UsageDailyRow[] | null>(null)
+export function useRetainedSpend(active: boolean, days: number) {
+  const [loaded, setLoaded] = useState<{ days: number; rows: UsageDailyRow[] } | null>(null)
   const [failed, setFailed] = useState(false)
   const [savedRevision, setSavedRevision] = useState(0)
   useEffect(() => {
     if (!active || !isTauri()) return
-    const listener = listen("usage-daily:updated", () => setSavedRevision((revision) => revision + 1))
-    void listener.catch((error) => console.error("Watch retained spend:", error))
-    return () => { void listener.then((unlisten) => unlisten(), () => {}) }
+    const refresh = () => setSavedRevision((revision) => revision + 1)
+    const listeners = [
+      listen("usage-daily:updated", refresh),
+      watchPersistUsageHistory(() => {
+        setLoaded(null)
+        refresh()
+      }),
+    ]
+    for (const listener of listeners) {
+      void listener.catch((error) => console.error("Watch retained spend:", error))
+    }
+    return () => {
+      for (const listener of listeners) void listener.then((unlisten) => unlisten(), () => {})
+    }
   }, [active])
   useEffect(() => {
     if (!active || !isTauri()) return
@@ -22,9 +33,9 @@ export function useRetainedSpend(active: boolean, liveRevision: unknown) {
         try {
           const enabled = await loadPersistUsageHistory()
           if (cancelled) return
-          const data = enabled ? await invoke<UsageDailyRow[]>("list_usage_daily", { days: 30 }) : null
+          const data = enabled ? await invoke<UsageDailyRow[]>("list_usage_daily", { days }) : null
           if (!cancelled) {
-            setRows(data)
+            setLoaded(data ? { days, rows: data } : null)
             setFailed(false)
           }
         } catch (error) {
@@ -37,6 +48,6 @@ export function useRetainedSpend(active: boolean, liveRevision: unknown) {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [active, liveRevision, savedRevision])
-  return { rows, failed }
+  }, [active, days, savedRevision])
+  return { rows: loaded && loaded.days >= days ? loaded.rows : null, failed }
 }

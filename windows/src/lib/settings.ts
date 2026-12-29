@@ -7,6 +7,7 @@ import { DEFAULT_MODERN_APPEARANCE, normalizeModernAppearance, type ModernAppear
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
 import { DEFAULT_TRAY_SNOOZE, normalizeTraySnooze, type TraySnoozePreferences } from "@/lib/tray-snooze-preferences";
+import { normalizeSpendPeriods, type SpendPeriods } from "@/lib/spend-periods";
 import {
   DEFAULT_APP_LOCALE,
   DEFAULT_DISPLAY_CURRENCY,
@@ -116,6 +117,7 @@ const SHOW_TRAY_ICON_KEY = "showTrayIcon";
 const SHOW_TRAY_INSIGHT_KEY = "showTrayInsight";
 const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
 const ALWAYS_SHOW_PACING_KEY = "alwaysShowPacing";
+const TOTAL_SPEND_PERIODS_KEY = "totalSpendPeriods";
 const SHOW_TURNED_OFF_USAGE_KEY = "showTurnedOffUsage";
 const TRAY_SNOOZE_KEY = "traySnooze";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
@@ -1120,6 +1122,14 @@ export async function saveShowTurnedOffUsage(value: boolean): Promise<void> {
   await saveSettingWithRollback(SHOW_TURNED_OFF_USAGE_KEY, value);
 }
 
+export async function loadTotalSpendPeriods(): Promise<SpendPeriods | null> {
+  return normalizeSpendPeriods(await store.get<unknown>(TOTAL_SPEND_PERIODS_KEY));
+}
+
+export function saveTotalSpendPeriods(value: SpendPeriods | null): Promise<void> {
+  return saveSettingWithRollback(TOTAL_SPEND_PERIODS_KEY, value);
+}
+
 export async function loadTraySnooze(): Promise<TraySnoozePreferences> {
   return normalizeTraySnooze(await store.get<Partial<TraySnoozePreferences>>(TRAY_SNOOZE_KEY));
 }
@@ -1170,6 +1180,10 @@ export async function loadPersistUsageHistory(): Promise<boolean> {
 
 export async function savePersistUsageHistory(value: boolean): Promise<void> {
   await saveSettingWithRollback(PERSIST_USAGE_HISTORY_KEY, value);
+}
+
+export function watchPersistUsageHistory(onChange: () => void): Promise<() => void> {
+  return store.onKeyChange(PERSIST_USAGE_HISTORY_KEY, onChange);
 }
 
 export async function loadUsageHistoryRetentionDays(): Promise<number> {
@@ -1288,6 +1302,7 @@ export async function resetAllUserPreferences(): Promise<void> {
     [SHOW_TRAY_ICON_KEY, DEFAULT_SHOW_TRAY_ICON],
     [SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT],
     [SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND],
+    [TOTAL_SPEND_PERIODS_KEY, null],
     [ALWAYS_SHOW_PACING_KEY, false],
     [SHOW_TURNED_OFF_USAGE_KEY, true],
     [TRAY_SNOOZE_KEY, DEFAULT_TRAY_SNOOZE],

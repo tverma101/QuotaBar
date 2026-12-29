@@ -13,15 +13,16 @@ import { useRetainedSpend } from "@/hooks/app/use-retained-spend"
 import { formatMoney } from "@/lib/locale-format"
 import type { PluginOutput } from "@/lib/plugin-types"
 import { saveShowTotalSpend } from "@/lib/settings"
+import { retainedSpendDays, SPEND_PERIOD_SLOTS, type SpendPeriodSlot } from "@/lib/spend-periods"
 import {
   TOTAL_SPEND_METRIC_TITLE,
-  TOTAL_SPEND_PERIOD_SHORT,
   TOTAL_SPEND_PERIODS,
   RETAINED_SPEND_PERIODS,
   aggregateTotalSpend,
   spendCapableProviders,
   sumAmounts,
   totalSpendRows,
+  totalSpendPeriodLabel,
   type TotalSpendPeriod,
   type TotalSpendProvider,
 } from "@/lib/total-spend"
@@ -43,12 +44,15 @@ type TotalSpendCardProps = {
 export function TotalSpendCard({ providers, outputs, compact, className, providerName, nowMs }: TotalSpendCardProps) {
   const showTotalSpend = useAppPreferencesStore((s) => s.showTotalSpend)
   const showTurnedOffUsage = useUsagePresentationStore((s) => s.showTurnedOffUsage)
+  const spendPeriods = useUsagePresentationStore((s) => s.spendPeriods)
   const showAccountIdentity = useAppPreferencesStore((s) => s.showAccountIdentity)
   const { focus, swapFocus } = useSpendFocus()
-  const { rows: savedRows, failed: savedFailed } = useRetainedSpend(showTotalSpend, outputs)
+  const days = spendPeriods ? Math.max(...SPEND_PERIOD_SLOTS.map(slot => retainedSpendDays(spendPeriods[slot]))) : 30
+  const { rows: savedRows, failed: savedFailed } = useRetainedSpend(showTotalSpend, days)
 
   const [selectedPeriod, setPeriod] = useState<TotalSpendPeriod>("Today")
-  const period = selectedPeriod === "7 Days" && savedRows === null ? "Today" : selectedPeriod
+  const [selectedSlot, setSlot] = useState<SpendPeriodSlot>("first")
+  const period = spendPeriods?.[selectedSlot] ?? (selectedPeriod === "7 Days" && savedRows === null ? "Today" : selectedPeriod)
   const day = nowMs === undefined ? undefined : new Date(nowMs).setHours(0, 0, 0, 0)
   const capable = useMemo(
     () => spendCapableProviders(providers, outputs),
@@ -83,9 +87,17 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
   const names = [...new Set([...capable.map((p) => p.displayName), ...rows.map((row) => row.name)])]
   const info = names.length ? `Only includes ${names.join(", ")}.` : "Includes providers that report local spend or tokens."
 
-  const periodPicker = (
+  const periodPicker = spendPeriods ? (
+    <PeriodSegments options={SPEND_PERIOD_SLOTS} selected={selectedSlot}
+      labels={spendPeriods} compact={compact} onSelect={setSlot}
+      ariaLabels={{
+        first: `First Period: ${spendPeriods.first}`,
+        middle: `Middle Period: ${spendPeriods.middle}`,
+        last: `Last Period: ${spendPeriods.last}`,
+      }} />
+  ) : (
     <PeriodSegments options={savedRows ? RETAINED_SPEND_PERIODS : TOTAL_SPEND_PERIODS} selected={period}
-      labels={TOTAL_SPEND_PERIOD_SHORT} compact={compact} onSelect={setPeriod} />
+      labels={{ "Last 30 Days": "30 Days" }} compact={compact} onSelect={setPeriod} />
   )
 
   return (
@@ -112,7 +124,7 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
         </Tooltip>
         {rows.length ? (
           <CopyUsageCard label="Copy Total Spend Screenshot" card={() => spendShareCard({
-            title: "Total Spend", period: TOTAL_SPEND_PERIOD_SHORT[period], totals, rows, focus,
+            title: "Total Spend", period: totalSpendPeriodLabel(period), totals, rows, focus,
             estimated: total.slices.some((slice) => slice.estimated),
             nameFor: (row) => useAppPreferencesStore.getState().showAccountIdentity
               ? row.name : providerName?.(row.id) ?? providerFamily(row.id),
