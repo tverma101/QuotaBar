@@ -20,7 +20,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
   const QUOTABAR_DEV_MOCK_REFRESH = "quotabar-dev-mock-refresh-token"
   const QUOTABAR_DEV_MOCK_SESSION_PREFIX = "quotabar-dev-mock-session:"
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
-  const LOGIN_HINT = "Sign in to Grok Build Nightly."
+  const LOGIN_HINT = "Sign in to the Grok Build desktop app or run `agent login` in the legacy Cursor CLI."
   /** Connect RPC (api2.cursor.sh) — short product UA. */
   const CONNECT_CLIENT_USER_AGENT = "Cursor/1.0.0"
   /** cursor.com web dashboard style (some endpoints reject non-browser UAs). */
@@ -105,8 +105,6 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
 
   const CURSOR_STATE_DB_REL = "Cursor/User/globalStorage/state.vscdb"
   const CURSOR_NIGHTLY_STATE_DB_REL = "Cursor Nightly/User/globalStorage/state.vscdb"
-  const CURSOR_STATE_DB_FALLBACK =
-    "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
 
   function cursorBaseProviderId(ctx) {
     if (ctx.account && ctx.account.baseProviderId) {
@@ -116,6 +114,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
   }
 
   function getCursorDbPath(ctx) {
+    const rel = isNightly(ctx) ? CURSOR_NIGHTLY_STATE_DB_REL : CURSOR_STATE_DB_REL
     try {
       if (
         ctx.host.cursorPaths &&
@@ -131,14 +130,10 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
       ctx.host.fs &&
       typeof ctx.host.fs.firstExistingAppSupport === "function"
     ) {
-      var rel =
-        cursorBaseProviderId(ctx) === "cursor-nightly"
-          ? CURSOR_NIGHTLY_STATE_DB_REL
-          : CURSOR_STATE_DB_REL
       var found = ctx.host.fs.firstExistingAppSupport(rel)
       if (found) return found
     }
-    return CURSOR_STATE_DB_FALLBACK
+    return "~/Library/Application Support/" + rel
   }
 
   function readStateValue(ctx, key) {
@@ -271,8 +266,9 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
       ? sqliteMembershipTypeRaw.trim().toLowerCase()
       : null
 
-    const keychainAccessToken = readKeychainValue(ctx, KEYCHAIN_ACCESS_TOKEN_SERVICE)
-    const keychainRefreshToken = readKeychainValue(ctx, KEYCHAIN_REFRESH_TOKEN_SERVICE)
+    // The CLI keychain belongs to Stable, just like its plaintext CLI auth file.
+    const keychainAccessToken = isNightly(ctx) ? null : readKeychainValue(ctx, KEYCHAIN_ACCESS_TOKEN_SERVICE)
+    const keychainRefreshToken = isNightly(ctx) ? null : readKeychainValue(ctx, KEYCHAIN_REFRESH_TOKEN_SERVICE)
 
     const sqliteSubject = getTokenSubject(ctx, sqliteAccessToken)
     const keychainSubject = getTokenSubject(ctx, keychainAccessToken)
@@ -1716,6 +1712,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
     if (!accessToken && !refreshTokenValue) {
       ctx.host.log.error("probe failed: no access or refresh token in sqlite/keychain/cli file")
       if (authState.encryptedAtRest) throw encryptedAuthMessage(ctx)
+      if (isNightly(ctx)) throw "Not logged in. Sign in to the Grok Build Nightly desktop app."
       throw "Not logged in. " + LOGIN_HINT
     }
 
