@@ -778,7 +778,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_claude_logs(ctx, &host, deadline)?;
     inject_codex_logs(ctx, &host, deadline)?;
     inject_antigravity_logs(ctx, &host, deadline, plugin_data_dir.join("antigravity-history-v1.db"))?;
-    inject_grok_logs(ctx, &host, deadline)?;
+    inject_grok_logs(ctx, &host, deadline, grok_logs_allowed(base_plugin_id, instance_id))?;
     if base_plugin_id == "opencode-go" && instance_id == base_plugin_id {
         let gateway = Object::new(ctx.clone())?;
         #[cfg(windows)]
@@ -2687,12 +2687,18 @@ fn inject_antigravity_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: Pr
     Ok(())
 }
 
-fn inject_grok_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDeadline) -> rquickjs::Result<()> {
+// Grok Desktop/CLI history is machine-wide, not keyed by the saved remote account.
+// Preserve the existing host surface for other plugins, but never scan for Grok extras.
+fn grok_logs_allowed(base_plugin_id: &str, instance_id: &str) -> bool {
+    base_plugin_id != "grok" || instance_id == base_plugin_id
+}
+
+fn inject_grok_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDeadline, allow_local_history: bool) -> rquickjs::Result<()> {
     let obj = Object::new(ctx.clone())?;
     obj.set(
         "_queryRaw",
         Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            if deadline.has_elapsed() {
+            if !allow_local_history || deadline.has_elapsed() {
                 return Ok(
                     serde_json::json!({ "status": "no_data", "data": { "daily": [] } }).to_string(),
                 );
@@ -4357,6 +4363,29 @@ abc
             let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
             assert!(status == "ok" || status == "no_data", "got {status}");
             assert!(v.get("data").and_then(|d| d.get("daily")).and_then(|d| d.as_array()).is_some());
+        });
+    }
+
+    #[test]
+    fn grok_logs_scope_preserves_base_and_unrelated_plugins() {
+        assert!(grok_logs_allowed("grok", "grok"));
+        assert!(!grok_logs_allowed("grok", "grok:work"));
+        assert!(grok_logs_allowed("test", "test"));
+        assert!(grok_logs_allowed("amp", "amp:work"));
+    }
+
+    #[test]
+    fn grok_logs_extra_query_returns_no_data() {
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            let host = Object::new(ctx.clone()).expect("host");
+            inject_grok_logs(&ctx, &host, ProbeDeadline::none(), grok_logs_allowed("grok", "grok:work")).expect("inject no-data host");
+            let logs: Object = host.get("grokLogs").expect("logs");
+            let query: Function = logs.get("_queryRaw").expect("query");
+            let raw: String = query.call(("{}",)).expect("query extra account");
+            let actual: serde_json::Value = serde_json::from_str(&raw).expect("JSON");
+            assert_eq!(actual, serde_json::json!({"status":"no_data", "data":{"daily":[]}}));
         });
     }
 
