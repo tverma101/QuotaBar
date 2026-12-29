@@ -34,11 +34,17 @@
     { key: "remaining_agentic_research", label: "Agentic Research" },
   ]
 
+  function readFiniteNumber(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null
+    const n = Number(value)
+    return Number.isFinite(n) ? n : null
+  }
+
   function readNumberField(obj, keys) {
     if (!obj || typeof obj !== "object") return null
     for (let i = 0; i < keys.length; i += 1) {
-      const n = Number(obj[keys[i]])
-      if (Number.isFinite(n)) return n
+      const n = readFiniteNumber(obj[keys[i]])
+      if (n !== null) return n
     }
     return null
   }
@@ -483,8 +489,8 @@
     if (!mode || typeof mode !== "object") return null
     const detail = mode.remaining_detail || mode.remainingDetail
     if (detail && detail.kind === "exact") {
-      const n = Number(detail.remaining)
-      if (Number.isFinite(n)) return String(Math.max(0, Math.floor(n))) + " remaining"
+      const n = readFiniteNumber(detail.remaining)
+      if (n !== null) return String(Math.max(0, Math.floor(n))) + " remaining"
     }
     if (mode.available === true) return "available"
     if (mode.available === false) return "not available"
