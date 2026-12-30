@@ -55,8 +55,32 @@ describe("minimax plugin", () => {
     )
   })
 
+  it.each([null, "  "])("does not borrow base regional API keys for an extra MiniMax account with %j", async key => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "minimax:work", baseProviderId: "minimax" }
+    ctx.util.providerApiKey = vi.fn(() => key)
+    setEnv(ctx, { MINIMAX_API_KEY: "fixture-machine-key", MINIMAX_CN_API_KEY: "fixture-machine-cn" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload()) })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved MiniMax API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("uses only the saved MiniMax key while preserving regional priority", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "minimax:work", baseProviderId: "minimax" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    setEnv(ctx, { MINIMAX_API_KEY: "fixture-machine-key", MINIMAX_CN_API_KEY: "fixture-machine-cn" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload()) })
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].url).toBe(CN_PRIMARY_USAGE_URL)
+    expect(ctx.host.http.request.mock.calls.every(([opts]) => opts.headers.Authorization === "Bearer fixture-saved-key")).toBe(true)
+  })
+
   it("uses MINIMAX_API_KEY for auth header", async () => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "minimax", baseProviderId: "minimax" }
     setEnv(ctx, { MINIMAX_API_KEY: "mini-key" })
     ctx.host.http.request.mockReturnValue({
       status: 200,
@@ -1017,6 +1041,69 @@ describe("minimax plugin", () => {
     expect(line.used).toBe(6)
     expect(line.limit).toBe(100)
     expect(line.format.kind).toBe("percent")
+  })
+
+  it.each([
+    ["GLOBAL", PRIMARY_USAGE_URL, 300, 180, 120, 300],
+    ["CN", CN_PRIMARY_USAGE_URL, 4500, 2700, 120, 300],
+  ])("selects the first complete count row in %s", async (region, url, total, remaining, used, limit) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "minimax:work", baseProviderId: "minimax" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    setEnv(ctx, {})
+    ctx.host.http.request.mockImplementation((opts) => opts.url === url
+      ? { status: 200, bodyText: JSON.stringify(successPayload({
+        model_remains: [
+          { current_interval_total_count: total, end_time: 1700010000000 },
+          { current_interval_total_count: total, current_interval_usage_count: remaining, end_time: 1700018000000 },
+        ],
+      })) }
+      : { status: 403, bodyText: "" })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.plan).toBe("Plus (" + region + ")")
+    expect(result.lines[0]).toMatchObject({
+      used, limit, format: { kind: "count", suffix: "prompts" },
+      resetsAt: new Date(1700018000000).toISOString(),
+    })
+    expect(ctx.host.http.request.mock.calls.every(([opts]) => opts.headers.Authorization === "Bearer fixture-saved-key")).toBe(true)
+  })
+
+  it("falls back to the general percentage when positive count rows are incomplete", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { MINIMAX_API_KEY: "fixture-key" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload({
+      model_remains: [
+        { current_interval_total_count: 300, end_time: 1700010000000 },
+        { current_interval_total_count: 0, current_interval_remaining_percent: 10 },
+        { model_name: "general", current_interval_total_count: 0, current_interval_remaining_percent: 100, end_time: 1700018000000 },
+      ],
+    })) })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines[0]).toMatchObject({
+      used: 0, limit: 100, format: { kind: "percent" },
+      resetsAt: new Date(1700018000000).toISOString(),
+    })
+  })
+
+  it.each([
+    [{ current_interval_used_count: 0 }, 0],
+    [{ currentIntervalUsedCount: 0, current_interval_usage_count: 0 }, 0],
+    [{ current_interval_remaining_count: 0 }, 300],
+    [{ current_interval_usage_count: 0 }, 300],
+  ])("retains a complete first row with a genuine zero (%j)", async (counts, used) => {
+    const ctx = makeCtx()
+    setEnv(ctx, { MINIMAX_API_KEY: "fixture-key" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload({
+      model_remains: [
+        { current_interval_total_count: 300, ...counts, end_time: 1700010000000 },
+        { current_interval_total_count: 100, current_interval_usage_count: 20, end_time: 1700018000000 },
+      ],
+    })) })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines[0]).toMatchObject({
+      used, limit: 300, format: { kind: "count", suffix: "prompts" },
+      resetsAt: new Date(1700010000000).toISOString(),
+    })
   })
 
   it("handles weekly percentage from Token Plan API", async () => {

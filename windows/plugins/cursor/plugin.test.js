@@ -2469,6 +2469,49 @@ describe("cursor plugin", () => {
     expect(chart.points[0].value).toBe(4000)
   })
 
+  it.each([
+    ["cursor", false], ["cursor-nightly", false],
+    ["cursor", true], ["cursor-nightly", true],
+  ])("keeps machine transcript activity on base %s only (extra=%s)", async (provider, extra) => {
+    try {
+      const ctx = makeCtx()
+      ctx.account = { instanceId: extra ? provider + ":work" : provider, baseProviderId: provider, label: extra ? "Work" : "" }
+      const token = makeJwt({ exp: 9999999999, sub: "fixture-account" })
+      ctx.host.credentials = { get: vi.fn(() => JSON.stringify({ accessToken: token })) }
+      ctx.host.http.request.mockReturnValue({
+        status: 200, bodyText: JSON.stringify({ enabled: true, planUsage: { totalPercentUsed: 42 } }),
+      })
+      const transcript = { date: "2026-05-20", totalTokens: 4000, estimated: true }
+      ctx.host.cursorLogs.queryDaily = vi.fn(() => ({ status: "ok", data: { daily: [transcript] } }))
+      const today = new Date()
+      const date = `${today.getFullYear()}${String(today.getMonth()+1).padStart(2,"0")}${String(today.getDate()).padStart(2,"0")}`
+      const billing = { date, totalTokens: 100, inputTokens: 70, outputTokens: 30, costUsd: 1.5 }
+      ctx.host.cursorUsageExport.queryDaily = vi.fn(() => ({ status: "ok", data: { daily: [billing], source: "csv" } }))
+      ctx.host.cursorUsageExport.queryMtd = vi.fn(() => ({ status: "ok", data: { totalTokens: 100, costUsd: 1.5, source: "csv" } }))
+      let plugin
+      if (provider === "cursor-nightly") {
+        await import("../cursor-nightly/plugin.js")
+        plugin = globalThis.__openusage_plugin
+      } else plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      const payloads = ctx.host.usageDaily.ingest.mock.calls.map(([payload]) => payload)
+      expect(result.lines.find(line => line.label === "Total usage")).toBeTruthy()
+      expect(ctx.host.cursorUsageExport.queryDaily).toHaveBeenCalledTimes(1)
+      expect(ctx.host.cursorUsageExport.queryMtd).toHaveBeenCalledTimes(1)
+      expect(result.lines.find(line => line.label === "MTD usage")).toBeTruthy()
+      expect(payloads.filter(row => row.source === "cursor_billing")).toEqual([expect.objectContaining({ daily: [billing] })])
+      if (extra) {
+        expect(ctx.host.cursorLogs.queryDaily).not.toHaveBeenCalled()
+        expect(payloads.some(row => row.source === "cursor_transcripts")).toBe(false)
+        expect(result.lines.find(line => line.label === "Activity trend")).toBeUndefined()
+      } else {
+        expect(ctx.host.cursorLogs.queryDaily).toHaveBeenCalledTimes(1)
+        expect(payloads.filter(row => row.source === "cursor_transcripts")).toEqual([expect.objectContaining({ daily: [transcript] })])
+        expect(result.lines.find(line => line.label === "Activity trend")).toBeTruthy()
+      }
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
   it("attaches MTD usage line from cursorUsageExport", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ exp: 9999999999 })

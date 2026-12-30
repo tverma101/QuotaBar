@@ -774,7 +774,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_chromium_cookies(ctx, &host, instance_id)?;
     inject_ls(ctx, &host, base_plugin_id)?;
     inject_usage_daily(ctx, &host, instance_id, app_data_dir, deferred_usage)?;
-    inject_cursor_logs(ctx, &host, base_plugin_id, deadline)?;
+    inject_cursor_logs(ctx, &host, base_plugin_id, deadline, cursor_transcript_logs_allowed(base_plugin_id, instance_id))?;
     inject_claude_logs(ctx, &host, deadline)?;
     inject_codex_logs(ctx, &host, deadline)?;
     inject_antigravity_logs(ctx, &host, deadline, plugin_data_dir.join("antigravity-history-v1.db"))?;
@@ -2617,11 +2617,18 @@ fn inject_usage_daily<'js>(
     Ok(())
 }
 
+// Agent transcripts are machine-wide, not scoped to a configured Cursor account.
+// Base-card behavior is unchanged; retain the existing host surface for other plugins.
+fn cursor_transcript_logs_allowed(base_plugin_id: &str, instance_id: &str) -> bool {
+    !matches!(base_plugin_id, "cursor" | "cursor-nightly") || instance_id == base_plugin_id
+}
+
 fn inject_cursor_logs<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
     plugin_id: &str,
     deadline: ProbeDeadline,
+    allow_local_history: bool,
 ) -> rquickjs::Result<()> {
     let cursor_logs_obj = Object::new(ctx.clone())?;
     let pid = plugin_id.to_string();
@@ -2631,6 +2638,9 @@ fn inject_cursor_logs<'js>(
         Function::new(
             ctx.clone(),
             move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
+                if !allow_local_history {
+                    return Ok(serde_json::json!({ "status": "no_data", "data": { "daily": [] } }).to_string());
+                }
                 if deadline.has_elapsed() {
                     log_probe_deadline_skip(&pid, "cursorLogs");
                     return Ok(
@@ -3151,6 +3161,20 @@ fn run_fireworks_billing_export_timeout(
     }
 }
 
+// Child diagnostics can include credentials or account data. Report only the
+// exit code and leave the existing generic provider failure status intact.
+fn report_fireworks_export_failure(
+    output: &std::process::Output,
+    warn: impl FnOnce(&str),
+) -> &'static str {
+    let message = match output.status.code() {
+        Some(code) => format!("firectl billing export failed (exit code {code})"),
+        None => "firectl billing export failed (no exit code)".to_string(),
+    };
+    warn(&message);
+    "runner_failed"
+}
+
 fn run_fireworks_billing_export(
     opts: &FireworksBillingExportOpts,
     plugin_id: &str,
@@ -3235,13 +3259,10 @@ fn run_fireworks_billing_export(
             }
         }
         Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            log::warn!(
-                "[plugin:{}] firectl billing export failed: {}",
-                plugin_id,
-                stderr.lines().next().unwrap_or("unknown error").trim()
-            );
-            serde_json::json!({ "status": "runner_failed" })
+            let status = report_fireworks_export_failure(&output, |message| {
+                log::warn!("[plugin:{}] {}", plugin_id, message);
+            });
+            serde_json::json!({ "status": status })
         }
         Err(status) => serde_json::json!({ "status": status }),
     }
@@ -4523,6 +4544,41 @@ abc
     }
 
     #[test]
+    #[cfg(any(unix, windows))]
+    fn fireworks_export_failure_logs_exit_code_without_child_payload() {
+        #[cfg(unix)]
+        let output = Command::new("sh")
+            .args([
+                "-c",
+                "echo fixture-stdout-secret; echo fixture-stderr-secret >&2; exit 23",
+            ])
+            .output()
+            .unwrap();
+        #[cfg(windows)]
+        let output = Command::new("cmd.exe")
+            .args([
+                "/D",
+                "/C",
+                "echo fixture-stdout-secret && echo fixture-stderr-secret 1>&2 && exit /b 23",
+            ])
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(23));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("fixture-stdout-secret"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("fixture-stderr-secret"));
+
+        let mut diagnostic = String::new();
+        let status = report_fireworks_export_failure(&output, |message| {
+            diagnostic.push_str(message);
+        });
+        assert_eq!(status, "runner_failed");
+        assert_eq!(diagnostic, "firectl billing export failed (exit code 23)");
+        assert!(!diagnostic.contains("fixture-stdout-secret"));
+        assert!(!diagnostic.contains("fixture-stderr-secret"));
+    }
+
+    #[test]
     fn fireworks_api_exposes_billing_export_helper() {
         let rt = Runtime::new().expect("runtime");
         let ctx = Context::full(&rt).expect("context");
@@ -4560,6 +4616,34 @@ abc
             let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
             assert!(status == "ok" || status == "no_data", "got {status}");
             assert!(v.get("data").and_then(|d| d.get("daily")).and_then(|d| d.as_array()).is_some());
+        });
+    }
+
+    #[test]
+    fn cursor_transcript_scope_rejects_only_additional_cursor_accounts() {
+        assert!(cursor_transcript_logs_allowed("cursor", "cursor"));
+        assert!(cursor_transcript_logs_allowed("cursor-nightly", "cursor-nightly"));
+        assert!(!cursor_transcript_logs_allowed("cursor", "cursor:work"));
+        assert!(!cursor_transcript_logs_allowed("cursor-nightly", "cursor-nightly:work"));
+        assert!(cursor_transcript_logs_allowed("test", "test"));
+        assert!(cursor_transcript_logs_allowed("amp", "amp:work"));
+    }
+
+    #[test]
+    fn cursor_transcript_extra_raw_query_returns_no_data() {
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            for provider in ["cursor", "cursor-nightly"] {
+                let host = Object::new(ctx.clone()).expect("host");
+                let instance_id = format!("{provider}:work");
+                inject_cursor_logs(&ctx, &host, provider, ProbeDeadline::none(), cursor_transcript_logs_allowed(provider, &instance_id)).expect("inject host");
+                let logs: Object = host.get("cursorLogs").expect("logs");
+                let query: Function = logs.get("_queryRaw").expect("query");
+                let raw: String = query.call(("{}",)).expect("query extra account");
+                let actual: serde_json::Value = serde_json::from_str(&raw).expect("JSON");
+                assert_eq!(actual, serde_json::json!({"status":"no_data", "data":{"daily":[]}}));
+            }
         });
     }
 

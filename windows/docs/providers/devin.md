@@ -23,7 +23,7 @@ QuotaBar checks `%APPDATA%\devin\cli` on Windows, as well as an explicit `XDG_DA
 
 ## Auth Sources
 
-An explicitly saved account is used on its own. Otherwise, the plugin checks auth in this order:
+An explicitly saved account is used on its own. Additional configured accounts require their own saved API key and never borrow the machine's CLI or app credentials. Only the base account without a saved key checks auth in this order:
 
 | Order | Source | Path / key |
 |---|---|---|
