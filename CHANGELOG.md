@@ -16,6 +16,7 @@ This update fixes missing and stale usage in the Windows app.
 - Mark estimated Cursor costs with ≈ so they are not mistaken for recorded billing. [#242](https://github.com/tverma101/QuotaBar/pull/242)
 - Scale the cost chart for days under a dollar, and keep recorded $0 days. [#243](https://github.com/tverma101/QuotaBar/pull/243)
 - Count a resumed Cursor chat's earlier text only once, say when settings cannot be saved, and explain a Codex sign-in kept in its encrypted store. [#328](https://github.com/tverma101/QuotaBar/pull/328)
+- Diagnose a problem with your own coding agent: **Copy Agent Prompt** in Settings, or `quotabar-cli triage`. [Guide](docs/triage.md)
 
 ## v0.7.10-beta.6
 

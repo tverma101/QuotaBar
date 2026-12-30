@@ -98,12 +98,13 @@ export function ToolsPage() {
         <SettingsSelectRow label="Log Level" value={support.logLevel} options={LOG_LEVEL_OPTIONS}
           onChange={(level) => void support.changeLogLevel(level)} />
         <SettingsButton onClick={() => void support.copyLogTail()}>Copy Recent Log</SettingsButton>
-        <SettingsCaption>Private details are removed where found. Check it before you share it.</SettingsCaption>
+        <SettingsButton onClick={() => void support.copyTriagePrompt()}>Copy Agent Prompt</SettingsButton>
+        <SettingsCaption>Paste the agent prompt into Claude Code, Codex, or another coding agent to diagnose a problem. Private details are removed where found. Check before you share.</SettingsCaption>
         <SettingsNotice>{support.bundleMessage}</SettingsNotice>
         <SettingsButton onClick={() => void support.copyLogPath()}>Copy Log Path</SettingsButton>
         <SettingsButton onClick={() => void support.revealLog()}>Open Log Folder</SettingsButton>
         <SettingsNotice>{support.logMessage}</SettingsNotice>
-        <SettingsButton onClick={() => { openUrl(`${FORK_REPO_URL}/issues`).catch(console.error) }}>Report an Issue</SettingsButton>
+        <SettingsButton onClick={() => { openUrl(`${FORK_REPO_URL}/issues/new/choose`).catch(console.error) }}>Report an Issue</SettingsButton>
         <SettingsButton destructive disabled={busy} onClick={() => void reset()}>{t("settings.rows.resetAll")}</SettingsButton>
         {support.osLine ? <SettingsCaption>{support.osLine}</SettingsCaption> : null}
       </SettingsGroup>

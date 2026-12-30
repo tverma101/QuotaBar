@@ -1,0 +1,78 @@
+name: Bug Report
+description: Report one QuotaBar problem.
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do you use a coding agent? It can investigate and write this for you. See [Diagnose a Problem](https://github.com/tverma101/QuotaBar/blob/main/docs/triage.md).
+
+        Remove tokens, email addresses, and personal paths from anything you paste. Report security problems through the [security policy](https://github.com/tverma101/QuotaBar/security/policy).
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: QuotaBar Version
+      description: Shown in About QuotaBar.
+      placeholder: 0.7.10
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What Is Wrong
+      options:
+        - A provider is missing or not found
+        - Tokens or cost are missing
+        - Tokens or cost are wrong
+        - Limits are missing or wrong
+        - Usage stopped updating
+        - Sign-in or accounts
+        - Install or update
+        - Crash or freeze
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider and How You Use It
+      description: Name the provider and say if you use its CLI, desktop app, an editor, T3 Code, or WSL.
+      placeholder: Codex CLI in WSL
+  - type: textarea
+    id: actual
+    attributes:
+      label: What Happens
+      description: Include any message on the card, and when it happened.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What You Expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: The shortest steps, or say that you could not reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Recent Log
+      description: On Windows, use Copy Recent Log in Settings. Check it for private details before you paste it.
+      render: text

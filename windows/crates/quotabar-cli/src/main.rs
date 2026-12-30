@@ -13,6 +13,7 @@ mod history;
 mod panic_hook;
 mod read;
 mod reset_display;
+mod triage;
 mod tui;
 
 use anyhow::{bail, Context, Result};
@@ -109,6 +110,12 @@ enum Commands {
     Customize { args: Vec<String> },
     /// Inspect or change settings in the desktop app.
     Settings { #[command(subcommand)] command: DesktopSettingsCommand },
+    /// Save the facts a coding agent needs to diagnose QuotaBar on this computer. Sends nothing.
+    Triage {
+        /// Print the file instead of saving it
+        #[arg(long)]
+        print: bool,
+    },
     /// List providers and probe current usage (table)
     List {
         /// Plugin ids (e.g. cursor). If empty, lists all.
@@ -309,6 +316,9 @@ fn exit_unknown_plugin(id: &str) -> ! {
             };
             return customize::run(&args);
         }
+        if let Some(Commands::Triage { print }) = &cli.command {
+            return triage::run(*print);
+        }
         if let Some(Commands::Customize { args }) = &cli.command {
             return customize::run(args);
         }
@@ -400,7 +410,7 @@ fn exit_unknown_plugin(id: &str) -> ! {
                     &resource_resolution,
                 )?;
             }
-            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Settings { .. } | Commands::Scan { .. } | Commands::Provider { .. }) => {
+            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Triage { .. } | Commands::Customize { .. } | Commands::Settings { .. } | Commands::Scan { .. } | Commands::Provider { .. }) => {
                 unreachable!("handled before plugin load")
             }
             Some(Commands::Dashboard { ref plugin_ids }) => {

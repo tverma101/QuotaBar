@@ -1,0 +1,65 @@
+name: Triage Report
+description: Written with a coding agent that followed the QuotaBar triage steps. For a report by hand, use Bug Report.
+labels:
+  - bug
+  - via-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One problem per issue. Remove account names, email addresses, tokens, prompts, and home folder paths.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What Happened
+      description: The problem in the user's own words, and what they expected.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnosis
+    attributes:
+      label: Diagnosis
+      description: What the investigation found. Say what is confirmed and what is a guess.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: The shortest steps, or say that it could not be reproduced.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: QuotaBar Version
+      description: The version the problem happened on, or unknown.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, provider, and how it is used.
+      placeholder: Windows 11 x64, Codex CLI in PowerShell
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Only the log lines that matter, with private details removed.
+      render: text
+  - type: input
+    id: related
+    attributes:
+      label: Related Issues
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Fix or Workaround Tried
+  - type: input
+    id: agent
+    attributes:
+      label: Written By
+      description: The agent and model.
