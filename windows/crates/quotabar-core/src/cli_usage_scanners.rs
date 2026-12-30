@@ -2244,6 +2244,8 @@ mod tests {
         )
         .expect("create table");
         let now_ms = Utc::now().timestamp_millis();
+        // One transaction: a disk sync per row made this setup take seconds on Windows.
+        conn.execute_batch("BEGIN").unwrap();
         for index in 0..250 {
             let legacy_seconds = 1_600_000_000 + index;
             conn.execute(
@@ -2277,6 +2279,7 @@ mod tests {
             rusqlite::params![now_seconds, seconds_msg.to_string()],
         )
         .unwrap();
+        conn.execute_batch("COMMIT").unwrap();
         drop(conn);
 
         let rows = scan_opencode(&[dir.clone()], since_local_midnight(1), default_pricing());
@@ -2909,6 +2912,8 @@ mod tests {
             [],
         )
         .unwrap();
+        // One transaction: a disk sync per row made this setup take seconds on Windows.
+        conn.execute_batch("BEGIN").unwrap();
         for index in 0..250 {
             let old_seconds = 1_600_000_000 + index;
             let msg = serde_json::json!({
@@ -2936,6 +2941,7 @@ mod tests {
             )
             .unwrap();
         }
+        conn.execute_batch("COMMIT").unwrap();
         drop(conn);
 
         let cache = Mutex::new(None);
