@@ -144,6 +144,16 @@ impl ModelPricing {
         Some(rates.cost_dollars(tokens, None, apply_long_context_rates))
     }
 
+    /// Resolve against the loaded catalogs without scheduling any pricing discovery.
+    pub(crate) fn evidence_rates(&self, model: &str) -> Option<(String, Arc<ModelRates>)> {
+        let canonical = self.exact_key(model).unwrap_or_else(|| model.to_string());
+        let rate_model = canonical.strip_suffix("-fast").unwrap_or(&canonical);
+        let MemoEntry::Rates { rates, .. } = self.memoized_entry(rate_model) else {
+            return None;
+        };
+        Some((canonical, rates))
+    }
+
     /// The catalog key a slug should be identified by: the shortest candidate with an exact entry
     /// (the bare model id), else the first candidate that prices at all. Gateway-tagged slugs
     /// (`anthropic/openai/gpt-5.6-luna`) price fuzzily, but must group under their bare id.

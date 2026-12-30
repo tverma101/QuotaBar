@@ -7,6 +7,8 @@ pub mod client;
 pub mod event;
 pub mod mapper;
 pub mod proxy;
+mod quota_rollout;
+mod quota_speed;
 pub mod raw_usage;
 pub mod reset_claim;
 pub mod rollout_parse;
@@ -431,6 +433,8 @@ impl CodexProvider {
         self.remember_identity(info, &state);
 
         let response = self.fetch_usage_with_retry(ctx, &mut state, &access_token, auth)?;
+        #[cfg(all(target_os = "macos", not(test)))]
+        let quota_measured_at = crate::context::now_timestamp();
         let current_token = state
             .auth
             .tokens
@@ -452,6 +456,18 @@ impl CodexProvider {
         let mut mapped = map_usage_response(&response, reset_credits.as_ref(), ctx.now)
             .map_err(ProbeFailure::Usage)?;
 
+        #[cfg(all(target_os = "macos", not(test)))]
+        if !ctx.is_cancelled() {
+            if let Some(account) = CodexAuthStore::account_identity(&state.auth) {
+                quota_speed::annotate(
+                    &account,
+                    &response,
+                    quota_measured_at,
+                    mapped.plan.as_deref(),
+                    &mut mapped.lines,
+                );
+            }
+        }
         let history = if ctx.scope.skips_local_accounting() {
             None
         } else {
@@ -593,14 +609,11 @@ impl CodexProvider {
         }
         let pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
         let days_back = UsageHistoryWindow::lifetime_days(ctx.now, DayZone::Local);
-        let native =
-            match self
-                .scanner(config)
-                .scan_result(days_back, ctx.now, &pricing, &ctx.cancel)
-            {
-                CodexScanResult::Complete(scan) => scan,
-                CodexScanResult::Incomplete => return None,
-            };
+        let scanner = self.scanner(config);
+        let native = match scanner.scan_result(days_back, ctx.now, &pricing, &ctx.cancel) {
+            CodexScanResult::Complete(scan) => scan,
+            CodexScanResult::Incomplete => return None,
+        };
         if ctx.is_cancelled() {
             return None;
         }
@@ -689,6 +702,26 @@ impl CodexProvider {
         } else {
             None
         };
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(account) = account_identity.filter(|_| !ctx.is_cancelled()) {
+            let native_events = scanner.recent_quota_events(ctx.now);
+            let routed_events =
+                self.router
+                    .recent_quota_events(account, include_unstamped, days_back, ctx.now);
+            let recent_external_usage = [proxy.as_ref(), pi.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|scan| quota_speed::recent_external(scan, ctx.now));
+            quota_speed::learn(
+                account,
+                &self.home,
+                ctx.now,
+                native_events.as_deref().map(Vec::as_slice),
+                routed_events.as_deref().map(Vec::as_slice),
+                &pricing,
+                recent_external_usage,
+            );
+        }
         let saw_pi = pi.is_some();
         let scan = DailyUsageAccumulator::merged(&[core_scan, pi], None)?;
         let source_names = [

@@ -66,7 +66,8 @@ enum CodexAccountPool {
                 reauthProviderID: actionable ? id : nil,
                 reauthRequiresBrowser: requiresBrowser,
                 providerID: id,
-                resetCredits: credits
+                resetCredits: credits,
+                quotaObservedAt: liveError == nil ? (snapshot?.quotaRefreshedAt ?? snapshot?.refreshedAt) : nil
             )
         }
     }

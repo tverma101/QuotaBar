@@ -11,6 +11,7 @@
 //! so last-good history is kept instead of silently under-counting.
 
 use super::event::Event;
+use super::quota_rollout::{Evidence, RolloutLimits};
 use super::raw_usage::RawUsage;
 use super::rollout_state::{ReplayGate, RolloutState};
 use crate::scan::{LineError, LineParser};
@@ -243,7 +244,7 @@ impl LineParser for CodexLineParser {
     type Item = Event;
     type State = RolloutState;
     /// Bump when parse semantics or the event encoding change.
-    const LAYOUT: u32 = 1;
+    const LAYOUT: u32 = 3;
 
     /// The state-independent superset of the lines `parse` acts on (it re-applies the
     /// `saw_session_meta` and replay-gate conditions).
@@ -297,6 +298,7 @@ impl LineParser for CodexLineParser {
                 state.current_model = None;
                 return Err(MALFORMED_CONTEXT);
             };
+            Arc::make_mut(&mut state.quota).turn(payload);
             match model_name_update(payload) {
                 ModelNameUpdate::Invalid => {
                     state.current_model = None;
@@ -309,6 +311,9 @@ impl LineParser for CodexLineParser {
         }
         if line_type == Some("session_meta") && !state.saw_session_meta {
             state.saw_session_meta = true;
+            if let Some(payload) = payload {
+                Arc::make_mut(&mut state.quota).session(payload);
+            }
             if payload.is_some_and(is_child_session_meta) {
                 // A creation time gates replay by second; without one the gate times itself off the
                 // first task_started line.
@@ -460,6 +465,12 @@ impl LineParser for CodexLineParser {
                 && state.current_service_tier_is_valid,
             is_fast: state.current_tier_is_fast,
             service_tier: state.current_service_tier.clone(),
+            quota: state.saw_session_meta.then(|| {
+                Box::new(Evidence {
+                    context: state.quota.clone(),
+                    limits: RolloutLimits::parse(payload, timestamp),
+                })
+            }),
         });
         Ok(())
     }

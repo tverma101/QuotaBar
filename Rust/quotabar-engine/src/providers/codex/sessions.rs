@@ -52,6 +52,7 @@ struct CachedNativeFold {
     /// fold while this still lies inside it.
     oldest_in_window: Option<f64>,
     result: Option<LogUsageScan>,
+    recent_quota_events: Option<Arc<Vec<Event>>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -59,6 +60,7 @@ struct PersistedNativeFold {
     observed_at: f64,
     oldest_in_window: Option<f64>,
     result: Option<LogUsageScan>,
+    recent_quota_events: Option<Arc<Vec<Event>>>,
 }
 
 fn native_fold_fingerprint(
@@ -110,8 +112,8 @@ impl CodexSessionScanner {
             scanner: shared.scanner,
             fold_cache: shared.fold_cache,
             fold_store: Some(ScanStore::shared()),
-            native_cache_key: format!("codex-native-v1:{partition}"),
-            gateway_cache_key: format!("codex-gateway-v1:{partition}"),
+            native_cache_key: format!("codex-native-v3:{partition}"),
+            gateway_cache_key: format!("codex-gateway-v3:{partition}"),
         }
     }
 
@@ -140,8 +142,8 @@ impl CodexSessionScanner {
             )),
             fold_cache: Arc::new(Mutex::new(None)),
             fold_store: None,
-            native_cache_key: format!("codex-native-v1:{partition}"),
-            gateway_cache_key: format!("codex-gateway-v1:{partition}"),
+            native_cache_key: format!("codex-native-v3:{partition}"),
+            gateway_cache_key: format!("codex-gateway-v3:{partition}"),
         }
     }
 
@@ -205,6 +207,7 @@ impl CodexSessionScanner {
                                 observed_at: persisted.observed_at,
                                 oldest_in_window: persisted.oldest_in_window,
                                 result: result.clone(),
+                                recent_quota_events: persisted.recent_quota_events,
                             });
                         return CodexScanResult::Complete(result);
                     }
@@ -222,6 +225,7 @@ impl CodexSessionScanner {
                         observed_at: now,
                         oldest_in_window: None,
                         result: None,
+                        recent_quota_events: Some(Arc::new(Vec::new())),
                     });
                     CodexScanResult::Complete(None)
                 }
@@ -256,8 +260,21 @@ impl CodexSessionScanner {
             observed_at: now,
             oldest_in_window,
             result: Some(result.clone()),
+            recent_quota_events: super::quota_speed::recent_events(events.iter(), now, |e| {
+                e.timestamp
+            }),
         });
         CodexScanResult::Complete(Some(result))
+    }
+
+    pub(super) fn recent_quota_events(&self, now: f64) -> Option<Arc<Vec<Event>>> {
+        let cache = self
+            .fold_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let fold = cache.as_ref()?;
+        (now >= fold.observed_at).then_some(())?;
+        fold.recent_quota_events.clone()
     }
 
     fn store_fold(&self, fold: CachedNativeFold) {
@@ -272,6 +289,7 @@ impl CodexSessionScanner {
                 observed_at: fold.observed_at,
                 oldest_in_window: fold.oldest_in_window,
                 result: fold.result.clone(),
+                recent_quota_events: fold.recent_quota_events.clone(),
             };
             if let Ok(bytes) = serde_json::to_vec(&persisted) {
                 store.store_result(&self.native_cache_key, &fp, &bytes);
@@ -931,6 +949,7 @@ mod tests {
             has_complete_cost_breakdown: true,
             is_fast: false,
             service_tier: None,
+            quota: None,
         }
     }
 

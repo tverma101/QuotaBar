@@ -151,9 +151,16 @@ final class HeadlessPanelTests: XCTestCase {
     }
 
     func testRejectsBadSteps() {
-        for arguments in [[], ["open", "nowhere"], ["click"], ["shot", "../x"], ["wait", "900"], ["dance"]] {
+        for arguments in [[], ["open", "nowhere"], ["click"], ["shot", "../x"], ["wait", "900"], ["dance"],
+                          ["--fixture", "unknown", "list"]] {
             XCTAssertThrowsError(try HeadlessPanelScript.parse(arguments), "\(arguments)")
         }
+    }
+
+    func testParsesQuotaComparisonFixture() throws {
+        let script = try HeadlessPanelScript.parse(["--fixture", "codex-limit-speed", "shot", "comparison"])
+        XCTAssertEqual(script.fixture, .codexLimitSpeed)
+        XCTAssertEqual(script.steps, [.shot("comparison")])
     }
 
     // MARK: - Isolation

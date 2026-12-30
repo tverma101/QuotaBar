@@ -16,6 +16,7 @@ pub mod engine;
 pub mod generation_speed;
 pub mod host;
 pub mod http;
+pub mod limit_speed;
 pub mod model;
 pub mod parse;
 pub mod paths;

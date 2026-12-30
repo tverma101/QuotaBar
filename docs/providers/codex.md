@@ -15,6 +15,30 @@ Tracks your ChatGPT/Codex subscription limits using the login from the Codex CLI
 
 When Codex reports your plan name, QuotaBar shows it beside the provider name.
 
+### Quota movement on macOS
+
+Session and Weekly can show when the meter has been moving faster or slower than usual for similar
+local work. Each account and window learns separately. QuotaBar first needs six comparable intervals
+and then three intervals that confirm the change. Each interval needs at least five percentage points
+of meter movement. With lighter, interrupted, or mixed usage, the line can stay hidden indefinitely.
+
+QuotaBar compares nearby meter readings with the local work between them. It keeps uncached input,
+output, cache reads and writes, and reasoning separate. Reasoning already included in Codex output
+only counts once. Model prices weight the comparison, and it separates work with different models,
+effort settings, or service tiers. These are workload estimates, so a change describes what this Mac
+observed. Activity on another device or on the web can also contribute to a faster meter.
+
+T3-launched Codex turns can already appear in the Codex logs. QuotaBar matches T3’s native thread and
+turn IDs and uses the provider’s token counts when both sources describe the same work. A separate T3
+or CodexRouter record can contribute when it identifies the serving account and has enough usage and
+workload detail. An ambiguous or unmeasured turn can make the comparison stay quiet. QuotaBar does
+not assign that turn to the tool that launched it or to the account that opened the conversation.
+
+The comparison runs during the normal refreshes without a new request to Codex. Quota samples and
+findings stay on this Mac in a bounded rolling cache. Encounters with a reset, a plan change, a stale
+reading, a gap across sleep, or evidence that arrived late can interrupt learning. Embedded rollout
+percentages can be retained for history, but the comparison on the dashboard uses live meter reads.
+
 ## Where credentials come from
 
 Sign in once with the Codex CLI (`codex`); QuotaBar reads the same auth files (`$CODEX_HOME` respected) with a keychain fallback. Tokens refresh automatically and return to the same source. If Codex rotates a refresh token while a usage refresh is being canceled, QuotaBar saves the new token before stopping the rest of that refresh. Keychain lookups are scoped to the exact Codex home selected for that card, so another profile's `Codex Auth` item cannot be selected accidentally. QuotaBar verifies the saved account identity before loading limits but does not store a copy of the credential or log credential material.

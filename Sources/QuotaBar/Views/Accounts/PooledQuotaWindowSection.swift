@@ -107,6 +107,12 @@ private struct PooledQuotaLegendRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(entry.weeklyBlockText == nil ? 1 : 2)
                 }
+                if let detail = entry.data.visibleBoundedDetail() {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .accessibilityElement(children: .combine)

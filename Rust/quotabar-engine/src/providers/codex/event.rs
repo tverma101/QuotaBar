@@ -1,10 +1,11 @@
 //! One priced turn parsed from a Codex rollout (Swift `CodexLogUsageScanner.Event`).
 
+use super::quota_rollout::Evidence;
 use crate::scan::{Reader, Record, Writer};
 use std::sync::Arc;
 
 /// A token-count delta for one turn. Counts are `i64` (Swift `Int`); `cached` never exceeds `input`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Event {
     /// Seconds since 1970.
     pub timestamp: f64,
@@ -21,6 +22,7 @@ pub struct Event {
     pub has_complete_cost_breakdown: bool,
     pub is_fast: bool,
     pub service_tier: Option<Arc<str>>,
+    pub(super) quota: Option<Box<Evidence>>,
 }
 
 impl Event {
@@ -47,6 +49,10 @@ impl Record for Event {
         w.bool(self.has_complete_cost_breakdown);
         w.bool(self.is_fast);
         w.opt_str(self.service_tier.as_deref());
+        w.bool(self.quota.is_some());
+        if let Some(quota) = &self.quota {
+            quota.encode(w);
+        }
     }
 
     fn decode(r: &mut Reader<'_>) -> Option<Self> {
@@ -62,6 +68,11 @@ impl Record for Event {
             has_complete_cost_breakdown: r.bool()?,
             is_fast: r.bool()?,
             service_tier: r.opt_str()?,
+            quota: if r.bool()? {
+                Some(Box::new(Evidence::decode(r)?))
+            } else {
+                None
+            },
         })
     }
 }
