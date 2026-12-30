@@ -52,50 +52,62 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
     })
 
     const setup = async () => {
-      const resultUnlisten = await listen<ProbeResult>("probe:result", (event) => {
-        // Backend-initiated batches (e.g. the startup refresh) are never in
-        // activeBatchIds; their results are still authoritative, so apply them
-        // instead of leaving the provider stuck on its loading skeleton.
-        // Results arriving after a batch already completed stay dropped.
-        if (completedBatchIds.current.has(event.payload.batchId)) return
-        onResultRef.current(event.payload.output)
-      })
+      let resultUnlisten: UnlistenFn | undefined
+      try {
+        resultUnlisten = await listen<ProbeResult>("probe:result", (event) => {
+          // Backend-initiated batches (e.g. the startup refresh) are never in
+          // activeBatchIds; their results are still authoritative, so apply them
+          // instead of leaving the provider stuck on its loading skeleton.
+          // Results arriving after a batch already completed stay dropped.
+          if (completedBatchIds.current.has(event.payload.batchId)) return
+          onResultRef.current(event.payload.output)
+        })
 
-      if (cancelled) {
-        resultUnlisten()
-        return
-      }
-
-      const completeUnlisten = await listen<ProbeBatchComplete>(
-        "probe:batch-complete",
-        (event) => {
-          if (activeBatchIds.current.delete(event.payload.batchId)) {
-            if (completedBatchIds.current.size > 200) completedBatchIds.current.clear()
-            completedBatchIds.current.add(event.payload.batchId)
-            const ids = batchPluginIdsRef.current.get(event.payload.batchId) ?? []
-            batchPluginIdsRef.current.delete(event.payload.batchId)
-            // A newer batch may still be refreshing the same provider.
-            const pending = new Set([...batchPluginIdsRef.current.values()].flat())
-            onBatchCompleteRef.current(ids.filter((id) => !pending.has(id)))
-          } else {
-            // Unknown batch (backend-initiated or started before listeners
-            // attached): any plugin still showing loading is stale.
-            // Ones covered by our own running batches are not.
-            onBatchCompleteRef.current(null, new Set([...batchPluginIdsRef.current.values()].flat()))
-          }
+        if (cancelled) {
+          resultUnlisten()
+          return
         }
-      )
 
-      if (cancelled) {
-        resultUnlisten()
-        completeUnlisten()
-        return
+        const completeUnlisten = await listen<ProbeBatchComplete>(
+          "probe:batch-complete",
+          (event) => {
+            if (activeBatchIds.current.delete(event.payload.batchId)) {
+              if (completedBatchIds.current.size > 200) completedBatchIds.current.clear()
+              completedBatchIds.current.add(event.payload.batchId)
+              const ids = batchPluginIdsRef.current.get(event.payload.batchId) ?? []
+              batchPluginIdsRef.current.delete(event.payload.batchId)
+              // A newer batch may still be refreshing the same provider.
+              const pending = new Set([...batchPluginIdsRef.current.values()].flat())
+              onBatchCompleteRef.current(ids.filter((id) => !pending.has(id)))
+            } else {
+              // Unknown batch (backend-initiated or started before listeners
+              // attached): any plugin still showing loading is stale.
+              // Ones covered by our own running batches are not.
+              onBatchCompleteRef.current(null, new Set([...batchPluginIdsRef.current.values()].flat()))
+            }
+          }
+        )
+
+        if (cancelled) {
+          resultUnlisten()
+          completeUnlisten()
+          return
+        }
+
+        unlisteners.current.push(resultUnlisten, completeUnlisten)
+        resultUnlisten = undefined
+      } catch (error) {
+        try {
+          resultUnlisten?.()
+        } catch (cleanupError) {
+          console.error("Failed to clean up probe listener:", cleanupError)
+        }
+        console.error("Failed to register probe listeners:", error)
+      } finally {
+        // Never leave startBatch waiting on a listener registration that
+        // failed or was torn down: probes can still run, only events may drop.
+        if (!cancelled) listenersReadyResolveRef.current?.()
       }
-
-      unlisteners.current.push(resultUnlisten, completeUnlisten)
-
-      // Signal that listeners are ready
-      listenersReadyResolveRef.current?.()
     }
 
     void setup()

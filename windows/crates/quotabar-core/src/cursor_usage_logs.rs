@@ -109,22 +109,30 @@ fn collect_transcript_jsonl(projects_dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(projects_dir) else {
         return;
     };
+    let mut seen = HashSet::new();
     for entry in entries.flatten() {
         let transcripts = entry.path().join("agent-transcripts");
         if transcripts.is_dir() {
-            walk_transcripts_dir(&transcripts, out);
+            walk_transcripts_dir(&transcripts, &mut seen, out);
         }
     }
 }
 
-fn walk_transcripts_dir(dir: &Path, out: &mut Vec<PathBuf>) {
+fn walk_transcripts_dir(dir: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    // Linked folders are followed once, so a link that points back up the tree
+    // cannot recurse forever.
+    if let Ok(real) = std::fs::canonicalize(dir) {
+        if !seen.insert(real) {
+            return;
+        }
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            walk_transcripts_dir(&path, out);
+            walk_transcripts_dir(&path, seen, out);
         } else if path.extension().is_some_and(|e| e == "jsonl") {
             out.push(path);
         }
@@ -340,6 +348,21 @@ mod tests {
     fn expand_tilde_handles_windows_separator() {
         let home = dirs::home_dir().expect("home dir");
         assert_eq!(expand_tilde(r"~\custom-cursor"), home.join("custom-cursor"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcript_walk_terminates_on_symlink_loop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcripts = dir.path().join("agent-transcripts");
+        std::fs::create_dir_all(transcripts.join("nested")).unwrap();
+        std::fs::write(transcripts.join("nested").join("session.jsonl"), "{}").unwrap();
+        std::os::unix::fs::symlink(&transcripts, transcripts.join("nested").join("loop")).unwrap();
+        let mut files = Vec::new();
+        let mut seen = HashSet::new();
+        walk_transcripts_dir(&transcripts, &mut seen, &mut files);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].ends_with("session.jsonl"));
     }
 
     #[test]

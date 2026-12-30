@@ -127,6 +127,11 @@ export function useTrayIcon({
 
   const systemDark = useSystemDarkMode()
   const showTrayInsight = useAppPreferencesStore((state) => state.showTrayInsight)
+  // Tray copy is built outside render, so re-schedule when the formatter or
+  // exchange-rate inputs behind formatMoney change its text.
+  const appLocale = useAppPreferencesStore((state) => state.appLocale)
+  const displayCurrency = useAppPreferencesStore((state) => state.displayCurrency)
+  const exchangeRatesRevision = useAppPreferencesStore((state) => state.exchangeRatesRevision)
   const showTrayInsightRef = useRef(showTrayInsight)
   const systemDarkRef = useRef(systemDark)
   useEffect(() => {
@@ -514,12 +519,20 @@ export function useTrayIcon({
     }
   }, [])
 
+  // Apply the initial icon once tray, settings and plugin metadata are all
+  // ready. Re-running on every pluginSettings object change would bypass the
+  // settings debounce and redraw the tray on each edit.
+  const trayInitReady = trayReady && pluginSettings !== null && pluginsMeta.length > 0
+  const trayInitAppliedRef = useRef(false)
   useEffect(() => {
-    if (!trayReady) return
-    if (!pluginSettings) return
-    if (pluginsMeta.length === 0) return
+    if (!trayInitReady) {
+      trayInitAppliedRef.current = false
+      return
+    }
+    if (trayInitAppliedRef.current) return
+    trayInitAppliedRef.current = true
     scheduleTrayIconUpdate("init", 0)
-  }, [pluginsMeta.length, pluginSettings, scheduleTrayIconUpdate, trayReady])
+  }, [trayInitReady, scheduleTrayIconUpdate])
 
   useEffect(() => {
     if (!trayReady) return
@@ -546,7 +559,19 @@ export function useTrayIcon({
   useEffect(() => {
     if (!trayReady) return
     scheduleTrayIconUpdate("settings", 0)
-  }, [activeView, displayMode, menubarIconStyle, uiLayout, scheduleTrayIconUpdate, showTrayInsight, trayReady])
+  }, [
+    activeView,
+    appLocale,
+    displayCurrency,
+    displayMode,
+    exchangeRatesRevision,
+    menubarIconStyle,
+    preferMenubarWeeklyLimit,
+    scheduleTrayIconUpdate,
+    showTrayInsight,
+    trayReady,
+    uiLayout,
+  ])
 
   useEffect(() => {
     if (!trayReady) return

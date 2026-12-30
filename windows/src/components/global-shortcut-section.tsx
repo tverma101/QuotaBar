@@ -346,13 +346,13 @@ export function GlobalShortcutSection({ globalShortcut, onGlobalShortcutChange }
     <section>
       <h3 className="text-lg font-semibold mb-0">Global Shortcut</h3>
       <p className="text-sm text-muted-foreground mb-2">
-        Show or hide the panel from anywhere. On Linux, use the <strong>Super</strong> (Windows) key
-        as the main modifier; on Wayland some desktops block global shortcuts unless portal access
-        is allowed.
+        Show or hide the panel from anywhere. On Windows and Linux, <strong>Ctrl</strong> is the
+        main modifier; the Windows or Super key also works. On Wayland, some desktops block global
+        shortcuts unless portal access is allowed.
       </p>
       <ShortcutRecorder globalShortcut={globalShortcut} onGlobalShortcutChange={onGlobalShortcutChange} onError={setShortcutError} />
       <p className="mt-2 text-xs text-muted-foreground">
-        Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Super+Shift+O on Linux.
+        Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Ctrl+Shift+O.
       </p>
       {shortcutError ? (
         <p role="alert" className="mt-1 text-xs text-destructive">{shortcutError}</p>

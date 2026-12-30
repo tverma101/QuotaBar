@@ -1,4 +1,4 @@
-use super::cache::{cache_state, enabled_snapshots_ordered, read_plugin_selection};
+use super::cache::{cache_state, read_plugin_selection};
 use quotabar_core::limits_export::{LimitsError, limits_from_snapshots};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -11,6 +11,9 @@ const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const HEAD_LIMIT: usize = 8192;
 const PORT: u16 = 6736;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+/// A busy rejection is a tiny loopback write; never let a stalled client hold
+/// the accept loop for the full connection timeout.
+const REJECT_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct ConnectionLimiter {
     active: Arc<AtomicUsize>,
@@ -89,14 +92,18 @@ pub fn start_server() {
                             "local HTTP API connection limit reached (max={})",
                             MAX_CONCURRENT_CONNECTIONS
                         );
-                        let _ = stream.set_write_timeout(Some(CONNECTION_TIMEOUT));
+                        let _ = stream.set_write_timeout(Some(REJECT_WRITE_TIMEOUT));
                         let _ = stream.write_all(response_service_unavailable().as_bytes());
                         let _ = stream.flush();
                         continue;
                     };
                     std::thread::spawn(move || handle_connection(stream, permit));
                 }
-                Err(e) => log::debug!("local HTTP API accept error: {}", e),
+                Err(e) => {
+                    log::debug!("local HTTP API accept error: {}", e);
+                    // Back off so a persistent accept failure cannot spin the CPU.
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
         }
     });
@@ -324,12 +331,22 @@ fn parse_limit_query(raw_path: &str, default: u32) -> u32 {
     default
 }
 
+fn cached_app_data_dir() -> std::path::PathBuf {
+    cache_state()
+        .lock()
+        .expect("cache state poisoned")
+        .app_data_dir
+        .clone()
+}
+
+fn cache_location() -> (std::path::PathBuf, Vec<String>) {
+    let state = cache_state().lock().expect("cache state poisoned");
+    (state.app_data_dir.clone(), state.known_plugin_ids.clone())
+}
+
 fn handle_get_history_quota(raw_path: &str) -> String {
     let limit = parse_limit_query(raw_path, 80);
-    let dir = {
-        let state = cache_state().lock().expect("cache state poisoned");
-        state.app_data_dir.clone()
-    };
+    let dir = cached_app_data_dir();
     if !quotabar_core::usage_history::persist_usage_history_enabled(&dir) {
         return response_json(200, "OK", "[]");
     }
@@ -347,10 +364,7 @@ fn handle_get_history_quota(raw_path: &str) -> String {
 
 fn handle_get_history_daily(raw_path: &str) -> String {
     let limit = parse_limit_query(raw_path, 120);
-    let dir = {
-        let state = cache_state().lock().expect("cache state poisoned");
-        state.app_data_dir.clone()
-    };
+    let dir = cached_app_data_dir();
     if !quotabar_core::usage_history::persist_usage_history_enabled(&dir) {
         return response_json(200, "OK", "[]");
     }
@@ -368,10 +382,7 @@ fn handle_get_history_daily(raw_path: &str) -> String {
 
 fn handle_get_insights(raw_path: &str) -> String {
     let limit = parse_limit_query(raw_path, 5);
-    let dir = {
-        let state = cache_state().lock().expect("cache state poisoned");
-        state.app_data_dir.clone()
-    };
+    let dir = cached_app_data_dir();
     match quotabar_core::usage_history::insights_summary(&dir, limit) {
         Ok(summary) => {
             let body = serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".to_string());
@@ -385,9 +396,15 @@ fn handle_get_insights(raw_path: &str) -> String {
 }
 
 fn handle_get_usage_collection() -> String {
-    let snapshots = {
+    // Read settings.json and serialize outside the cache lock so a local API
+    // request cannot stall probe result caching.
+    let (dir, known) = cache_location();
+    let ids = read_plugin_selection(&dir).matching_ids(&known, None);
+    let snapshots: Vec<_> = {
         let state = cache_state().lock().expect("cache state poisoned");
-        enabled_snapshots_ordered(&state)
+        ids.iter()
+            .filter_map(|id| state.snapshots.get(id).cloned())
+            .collect()
     };
     let body = serde_json::to_string_pretty(&snapshots).unwrap_or_else(|_| "[]".to_string());
     response_json(200, "OK", &body)
@@ -398,20 +415,29 @@ fn family_requested(raw_path: &str) -> bool {
 }
 
 fn handle_get_usage_single(provider_id: &str, family: bool) -> String {
-    let state = cache_state().lock().expect("cache state poisoned");
-    let ids = read_plugin_selection(&state).matching_ids(&state.known_plugin_ids, Some(provider_id));
+    let (dir, known) = cache_location();
+    let ids = read_plugin_selection(&dir).matching_ids(&known, Some(provider_id));
     if ids.is_empty() || (!family && !ids.iter().any(|id| id == provider_id)) {
         return response_not_found("provider_not_found");
     }
     if family {
-        let snapshots = ids.iter().filter_map(|id| state.snapshots.get(id)).collect::<Vec<_>>();
+        let snapshots: Vec<_> = {
+            let state = cache_state().lock().expect("cache state poisoned");
+            ids.iter()
+                .filter_map(|id| state.snapshots.get(id).cloned())
+                .collect()
+        };
         let body = serde_json::to_string_pretty(&snapshots).unwrap_or_else(|_| "[]".to_string());
         return response_json(200, "OK", &body);
     }
 
-    match state.snapshots.get(provider_id) {
+    let snapshot = {
+        let state = cache_state().lock().expect("cache state poisoned");
+        state.snapshots.get(provider_id).cloned()
+    };
+    match snapshot {
         Some(snapshot) => {
-            let body = serde_json::to_string_pretty(snapshot).unwrap_or_else(|_| "{}".to_string());
+            let body = serde_json::to_string_pretty(&snapshot).unwrap_or_else(|_| "{}".to_string());
             response_json(200, "OK", &body)
         }
         None => response_no_content(),
@@ -419,16 +445,28 @@ fn handle_get_usage_single(provider_id: &str, family: bool) -> String {
 }
 
 fn handle_get_limits(provider_id: Option<&str>) -> String {
-    let state = cache_state().lock().expect("cache state poisoned");
-    let ids = read_plugin_selection(&state).matching_ids(&state.known_plugin_ids, provider_id);
+    let (dir, known) = cache_location();
+    let ids = read_plugin_selection(&dir).matching_ids(&known, provider_id);
     if provider_id.is_some() && ids.is_empty() {
         return response_not_found("provider_not_found");
     }
-    let snapshots = ids.iter().filter_map(|id| state.snapshots.get(id));
-    let errors = ids.iter().filter(|id| state.failed_providers.contains(*id))
-        .map(|id| LimitsError { provider_id: id.clone(), message: "Last refresh failed.".into() })
-        .collect();
-    let doc = limits_from_snapshots(snapshots, errors, chrono::Utc::now());
+    let (snapshots, errors) = {
+        let state = cache_state().lock().expect("cache state poisoned");
+        let snapshots: Vec<_> = ids
+            .iter()
+            .filter_map(|id| state.snapshots.get(id).cloned())
+            .collect();
+        let errors: Vec<LimitsError> = ids
+            .iter()
+            .filter(|id| state.failed_providers.contains(*id))
+            .map(|id| LimitsError {
+                provider_id: id.clone(),
+                message: "Last refresh failed.".into(),
+            })
+            .collect();
+        (snapshots, errors)
+    };
+    let doc = limits_from_snapshots(snapshots.iter(), errors, chrono::Utc::now());
     let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string());
     response_json(200, "OK", &body)
 }

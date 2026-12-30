@@ -23,6 +23,19 @@ fn pricing_memoizes_repeated_hits_and_misses_without_unbounded_growth() {
 }
 
 #[test]
+fn canonical_name_is_cached_and_cleared_on_catalog_change() {
+    let pricing = ModelPricing::from_bundled();
+    assert_eq!(pricing.canonical_name("grok-proxy").as_deref(), Some("grok-build-0.1"));
+    assert!(pricing
+        .canonical_names
+        .lock()
+        .unwrap()
+        .contains_key("grok-proxy"));
+    pricing.catalog_changed(|| {});
+    assert!(pricing.canonical_names.lock().unwrap().is_empty());
+}
+
+#[test]
 fn models_dev_is_an_exact_fallback_and_honors_conflict_tombstones() {
     let mut pricing = ModelPricing::from_bundled();
     pricing.primary = load_compact_catalog(r#"{"models":{

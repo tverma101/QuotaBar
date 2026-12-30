@@ -583,7 +583,7 @@ fn open_devtools(#[allow(unused)] app_handle: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn list_provider_accounts(
+async fn list_provider_accounts(
     state: tauri::State<'_, Mutex<AppState>>,
     base_provider_id: Option<String>,
 ) -> Result<Vec<ProviderAccountInfo>, String> {
@@ -591,7 +591,19 @@ fn list_provider_accounts(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    let store = provider_accounts::load_store(&app_data_dir).map_err(|e| e.to_string())?;
+    // Account credentials are decrypted from disk; keep that off the main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        list_provider_accounts_blocking(&app_data_dir, base_provider_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn list_provider_accounts_blocking(
+    app_data_dir: &std::path::Path,
+    base_provider_id: Option<String>,
+) -> Result<Vec<ProviderAccountInfo>, String> {
+    let store = provider_accounts::load_store(app_data_dir).map_err(|e| e.to_string())?;
     let base_filter = base_provider_id
         .as_deref()
         .map(str::trim)
@@ -636,7 +648,7 @@ fn list_provider_accounts(
 }
 
 #[tauri::command]
-fn save_provider_account(
+async fn save_provider_account(
     state: tauri::State<'_, Mutex<AppState>>,
     account: SaveProviderAccountRequest,
 ) -> Result<ProviderAccountInfo, String> {
@@ -644,6 +656,18 @@ fn save_provider_account(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
+    // Encrypting credentials and writing the account store is file work.
+    tauri::async_runtime::spawn_blocking(move || {
+        save_provider_account_blocking(&app_data_dir, account)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn save_provider_account_blocking(
+    app_data_dir: &std::path::Path,
+    account: SaveProviderAccountRequest,
+) -> Result<ProviderAccountInfo, String> {
     let replaces_credential = [
         &account.access_token,
         &account.refresh_token,
@@ -653,7 +677,7 @@ fn save_provider_account(
     .flatten()
     .any(|value| !value.trim().is_empty());
     let provider_account = provider_accounts::save_account(
-        &app_data_dir,
+        app_data_dir,
         provider_accounts::ProviderAccount {
             instance_id: account.instance_id,
             base_provider_id: account.base_provider_id,
@@ -699,7 +723,7 @@ fn save_provider_account(
 }
 
 #[tauri::command]
-fn delete_provider_account(
+async fn delete_provider_account(
     state: tauri::State<'_, Mutex<AppState>>,
     instance_id: String,
 ) -> Result<(), String> {
@@ -707,10 +731,14 @@ fn delete_provider_account(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    let instance_id = instance_id.trim();
-    provider_accounts::delete_account(&app_data_dir, instance_id).map_err(|e| e.to_string())?;
-    forget_account_usage(instance_id);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let instance_id = instance_id.trim();
+        provider_accounts::delete_account(&app_data_dir, instance_id).map_err(|e| e.to_string())?;
+        forget_account_usage(instance_id);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -809,6 +837,7 @@ async fn start_probe_batch(
                 .into_iter()
                 .map(|plugin| (plugin.manifest.id.clone(), plugin))
                 .collect();
+        let mut seen_instances = HashSet::new();
         selected_targets
             .into_iter()
             .filter_map(|target| {
@@ -833,6 +862,9 @@ async fn start_probe_batch(
                     (plugin, account_context)
                 })
             })
+            // A duplicate instance would coalesce into one probe while the batch
+            // counter counted two, so the batch could never complete.
+            .filter(|(_, account)| seen_instances.insert(account.instance_id.clone()))
             .collect::<Vec<_>>()
     };
 
@@ -1201,8 +1233,17 @@ fn get_log_level(app_handle: tauri::AppHandle) -> String {
 fn set_log_level(app_handle: tauri::AppHandle, level: String) -> Result<(), String> {
     let filter = tray::log_level_from_str(level.trim())
         .ok_or_else(|| format!("invalid log level: {level}"))?;
-    tray::apply_log_level(&app_handle, filter);
-    Ok(())
+    tray::apply_log_level(&app_handle, filter)
+        .map_err(|error| format!("Could not save log level: {error}"))
+}
+
+/// Explorer does not use the C runtime argument parser: `/select,` must stay
+/// outside quotes, while the path itself must be quoted when it has spaces or
+/// commas. `Command::arg` quotes the whole argument, which makes Explorer open
+/// Documents instead, so the Windows branch passes this string with `raw_arg`.
+#[cfg(any(target_os = "windows", test))]
+fn explorer_select_arg(path: &std::path::Path) -> String {
+    format!("/select,\"{}\"", path.display())
 }
 
 #[tauri::command]
@@ -1210,8 +1251,9 @@ fn reveal_log_in_folder(app_handle: tauri::AppHandle) -> Result<(), String> {
     let path = log_path::for_app(&app_handle).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
+            .raw_arg(explorer_select_arg(&path))
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -1252,8 +1294,11 @@ fn update_tray_usage_summary(summary: String) {
 }
 
 #[tauri::command]
-fn get_support_bundle_json(app_handle: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    support_bundle::build_support_bundle(&app_handle)
+async fn get_support_bundle_json(app_handle: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    // Reading and redacting the log tail is file work; keep it off the main thread.
+    tauri::async_runtime::spawn_blocking(move || support_bundle::build_support_bundle(&app_handle))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn persist_usage_history_enabled(app: &tauri::AppHandle) -> bool {
@@ -1268,7 +1313,7 @@ fn persist_usage_history_enabled(app: &tauri::AppHandle) -> bool {
 }
 
 #[tauri::command]
-fn list_usage_history(
+async fn list_usage_history(
     state: tauri::State<'_, Mutex<AppState>>,
     limit: Option<u32>,
 ) -> Result<Vec<quotabar_core::usage_history::UsageHistoryRow>, String> {
@@ -1276,7 +1321,12 @@ fn list_usage_history(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::list_recent(&dir, limit.unwrap_or(80)).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_history::list_recent(&dir, limit.unwrap_or(80))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1291,7 +1341,7 @@ async fn list_retained_usage_history(
 }
 
 #[tauri::command]
-fn get_usage_insights(
+async fn get_usage_insights(
     state: tauri::State<'_, Mutex<AppState>>,
     limit: Option<u32>,
 ) -> Result<quotabar_core::usage_history::HistoryInsightsSummary, String> {
@@ -1299,12 +1349,16 @@ fn get_usage_insights(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::insights_summary(&dir, limit.unwrap_or(5))
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_history::insights_summary(&dir, limit.unwrap_or(5))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn clear_usage_history(
+async fn clear_usage_history(
     app: tauri::AppHandle,
     state: tauri::State<'_, Mutex<AppState>>,
 ) -> Result<(), String> {
@@ -1312,7 +1366,11 @@ fn clear_usage_history(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit("usage-daily:updated", "cleared");
     Ok(())
 }
@@ -1420,24 +1478,40 @@ async fn query_cursor_usage_stats(
         .map_err(|e| e.to_string())?
         .app_data_dir
         .clone();
-    let (resolved_plugin_id, export_account) = resolve_cursor_usage_stats_target(
-        &app_data_dir,
-        plugin_id.as_deref(),
-        instance_id.as_deref(),
-    )?;
-
-    // Network work: running it on the main thread freezes the panel and tray.
-    let payload = tauri::async_runtime::spawn_blocking(move || {
-        quotabar_core::cursor_usage_export::query_usage_stats_for_account(
-            &resolved_plugin_id,
-            export_account.as_ref(),
+    // This reads Cursor history and can fall back to a blocking HTTP export;
+    // it must never run on the main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        query_cursor_usage_stats_blocking(
+            &app_data_dir,
+            plugin_id.as_deref(),
+            instance_id.as_deref(),
             since.as_deref(),
             until.as_deref(),
-            group.as_deref().unwrap_or("model"),
+            group.as_deref(),
         )
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn query_cursor_usage_stats_blocking(
+    app_data_dir: &std::path::Path,
+    plugin_id: Option<&str>,
+    instance_id: Option<&str>,
+    since: Option<&str>,
+    until: Option<&str>,
+    group: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let (resolved_plugin_id, export_account) =
+        resolve_cursor_usage_stats_target(app_data_dir, plugin_id, instance_id)?;
+
+    let payload = quotabar_core::cursor_usage_export::query_usage_stats_for_account(
+        &resolved_plugin_id,
+        export_account.as_ref(),
+        since,
+        until,
+        group.unwrap_or("model"),
+    )
     .map_err(|e| e.to_string())?;
     serde_json::to_value(payload).map_err(|e| e.to_string())
 }
@@ -1896,6 +1970,20 @@ mod tests {
         assert_eq!(
             coord.finish_work("codex:work".to_owned(), work.batch_ids),
             ["first", "second", "follow-up", "latest"]
+        );
+    }
+
+    #[test]
+    fn explorer_select_arg_keeps_select_switch_outside_quotes() {
+        assert_eq!(
+            super::explorer_select_arg(std::path::Path::new(
+                r"C:\Users\Test User\AppData\Local\QuotaBar\QuotaBar.log"
+            )),
+            r#"/select,"C:\Users\Test User\AppData\Local\QuotaBar\QuotaBar.log""#
+        );
+        assert_eq!(
+            super::explorer_select_arg(std::path::Path::new(r"C:\Users\A,B\QuotaBar.log")),
+            r#"/select,"C:\Users\A,B\QuotaBar.log""#
         );
     }
 
