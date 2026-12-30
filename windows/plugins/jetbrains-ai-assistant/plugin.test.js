@@ -444,6 +444,14 @@ describe("jetbrains-ai-assistant plugin", () => {
     { tariffQuota: { current: 25, maximum: [100] }, topUpQuota: { current: 1, maximum: 25 } },
     { tariffQuota: { available: " ", maximum: 100 }, topUpQuota: { available: 25, maximum: 25 } },
     { tariffQuota: { current: 25, maximum: 1e308 }, topUpQuota: { current: 0, maximum: 1e308 } },
+    { tariffQuota: true, topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: false, topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: [], topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: "bad", topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: true },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: false },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: [] },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: "bad" },
   ])("does not treat coercible malformed preferred quota aliases as usable: %j", async (quotaInfo) => {
     const ctx = makeCtx()
     ctx.app.platform = "windows"
@@ -461,6 +469,11 @@ describe("jetbrains-ai-assistant plugin", () => {
     { quotaInfo: { available: 75, maximum: 100 }, expected: 25 },
     { quotaInfo: { current: false, available: "75", maximum: "100" }, expected: 25 },
     { quotaInfo: { creditsUsed: 0, creditsMaximum: 100 }, expected: 0 },
+    { quotaInfo: { creditsUsed: 20, creditsMaximum: 100, creditsAvailable: 80, tariffQuota: true, topUpQuota: [] }, expected: 20 },
+    { quotaInfo: { current: 0, maximum: 100, tariffQuota: [], topUpQuota: "bad" }, expected: 0 },
+    { quotaInfo: { maximum: 100, available: 75, tariffQuota: "bad", topUpQuota: true }, expected: 25 },
+    { quotaInfo: { tariffQuota: null, topUpQuota: { current: 25, maximum: 100 } }, expected: 25 },
+    { quotaInfo: { tariffQuota: { current: 25, maximum: 100 }, topUpQuota: null }, expected: 25 },
     { quotaInfo: { tariffQuota: { available: "100", maximum: "100" } }, expected: 0 },
     { quotaInfo: { tariffQuota: { current: 25, maximum: 100 }, topUpQuota: { maximum: 0 } }, expected: 25 },
     { quotaInfo: { tariffQuota: { current: false, maximum: 100, available: 75 }, topUpQuota: { current: 0, maximum: 0 } }, expected: 25 },

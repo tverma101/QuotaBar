@@ -254,6 +254,9 @@
   }
 
   function sumQuotaAmounts(tariff, topUp, field) {
+    // A malformed present container cannot be counted as an absent quota.
+    if ((tariff != null && (typeof tariff !== "object" || Array.isArray(tariff))) ||
+        (topUp != null && (typeof topUp !== "object" || Array.isArray(topUp)))) return null
     var tariffRaw = tariff ? tariff[field] : null
     var topUpRaw = topUp ? topUp[field] : null
     var tariffAmount = quotaNumber(tariffRaw)
@@ -281,12 +284,8 @@
     if (remaining === null) remaining = quotaNumber(quotaInfo.creditsAvailable)
     if (remaining === null) remaining = quotaNumber(quotaInfo.balanceLeft)
 
-    var tariff = quotaInfo.tariffQuota && typeof quotaInfo.tariffQuota === "object"
-      ? quotaInfo.tariffQuota
-      : null
-    var topUp = quotaInfo.topUpQuota && typeof quotaInfo.topUpQuota === "object"
-      ? quotaInfo.topUpQuota
-      : null
+    var tariff = quotaInfo.tariffQuota
+    var topUp = quotaInfo.topUpQuota
 
     if (maximum === null) maximum = sumQuotaAmounts(tariff, topUp, "maximum")
     if (used === null) used = sumQuotaAmounts(tariff, topUp, "current")
