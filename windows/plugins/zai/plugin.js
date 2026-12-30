@@ -8,7 +8,11 @@
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000
   const MONTH_MS = 30 * 24 * 60 * 60 * 1000
   const ERR_INVALID_RESPONSE = "Usage response invalid. Try again later."
-  const CONFIG_PATHS = ["~/.config/openusage/zai.json", "~/.config/zai/key.json"]
+  const CONFIG_PATHS = [
+    "~/.config/quotabar/zai.json",
+    "~/.config/openusage/zai.json",
+    "~/.config/zai/key.json",
+  ]
 
   function readString(value) {
     return typeof value === "string" ? value.trim() : ""
@@ -23,7 +27,15 @@
     if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
       throw "No saved Z.ai API key for this account."
     }
-    for (const path of CONFIG_PATHS) {
+    const configPaths = new Set()
+    if (ctx.app?.platform === "windows") {
+      for (const path of CONFIG_PATHS) {
+        const resolved = ctx.host.fs.firstExistingAppSupport(path.slice("~/.config/".length))
+        if (resolved) configPaths.add(resolved)
+      }
+    }
+    for (const path of CONFIG_PATHS) configPaths.add(path)
+    for (const path of configPaths) {
       try {
         if (!ctx.host.fs.exists(path)) continue
         const text = readString(ctx.host.fs.readText(path))
@@ -35,7 +47,7 @@
           if (key) return key
         }
       } catch {
-        ctx.host.log.warn("config read failed for " + path)
+        ctx.host.log.warn("Z.ai configuration could not be read")
       }
     }
     const zai = ctx.host.env.get("ZAI_API_KEY")

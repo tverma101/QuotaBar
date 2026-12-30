@@ -125,4 +125,33 @@ describe("openrouter plugin", () => {
       "Bearer environment-key", "Bearer environment-key",
     ]);
   });
+
+  it("does not share a Windows base profile key with an additional account", async () => {
+    const ctx = makePluginTestContext();
+    ctx.app.platform = "windows";
+    ctx.account = { instanceId: "openrouter:extra", baseProviderId: "openrouter" };
+    mockEnvKey(ctx, "fixture-machine");
+    ctx.host.fs.firstExistingAppSupport = vi.fn();
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow("No saved OpenRouter API key for this account.");
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled();
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
+  });
+
+  it("loads OpenRouter key from Windows AppSupport path when present", async () => {
+    const ctx = makePluginTestContext();
+    ctx.app.platform = "windows";
+    const appSupportPath = "C:\\Users\\Alice\\AppData\\Roaming\\quotabar\\openrouter.json";
+    ctx.host.fs.writeText(appSupportPath, JSON.stringify({ apiKey: "win-roaming-key" }));
+    ctx.host.fs.firstExistingAppSupport = vi.fn((rel) =>
+      rel === "quotabar/openrouter.json" ? appSupportPath : null
+    );
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({ data: { usage_daily: 0 } }),
+    });
+    const plugin = await loadPlugin();
+    plugin.probe(ctx);
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer win-roaming-key");
+  });
 });

@@ -8,6 +8,7 @@
     "~/.local/share/devin/credentials.toml",
     "~/AppData/Local/devin/credentials.toml",
     "~/.local/share/cognition/credentials.toml",
+    "~/AppData/Local/cognition/credentials.toml",
   ]
   // Devin Desktop FAQ: Devin app data under Devin/; legacy Windsurf/ still read.
   var APP_STATE_VARIANTS = [
@@ -136,7 +137,12 @@
 
   function resolveCredentialsPath(ctx) {
     var local = ctx.host.env.get("LOCALAPPDATA")
-    var paths = local ? [local + "/devin/credentials.toml"].concat(CREDENTIALS_PATHS) : CREDENTIALS_PATHS
+    var paths = local
+      ? [
+          local + "/devin/credentials.toml",
+          local + "/cognition/credentials.toml",
+        ].concat(CREDENTIALS_PATHS)
+      : CREDENTIALS_PATHS
     if (ctx.host.fs && typeof ctx.host.fs.firstExisting === "function") {
       var found = ctx.host.fs.firstExisting(paths)
       if (found) return found

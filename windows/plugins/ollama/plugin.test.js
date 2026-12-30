@@ -319,6 +319,24 @@ describe("ollama plugin", () => {
     )
   })
 
+  it("reads Firefox cookie from redirected Windows APPDATA root", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = (relative) => "D:\\Roaming/" + relative
+    ctx.host.fs.writeText("D:\\Roaming/Mozilla/Firefox/Profiles/xyz.default-release/cookies.sqlite", "db")
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "session-value" }]))
+    mockSettings(ctx)
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+
+    expect(result.lines.find((line) => line.label === "Session").used).toBe(0.6)
+    expect(ctx.host.sqlite.query).toHaveBeenCalledWith(
+      "D:\\Roaming/Mozilla/Firefox/Profiles/xyz.default-release/cookies.sqlite",
+      expect.stringContaining("__Secure-session")
+    )
+  })
+
   it("throws session expired on redirect", async () => {
     const ctx = makeCtx()
     mockEnv(ctx, { OLLAMA_SESSION_COOKIE: "session-value" })

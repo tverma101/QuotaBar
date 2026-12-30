@@ -436,4 +436,40 @@ describe("amp plugin", () => {
     expect(result.lines[0].limit).toBe(2000)
     expect(result.lines[0].used).toBeCloseTo(999.50, 2)
   })
+
+  it("keeps an explicit missing AMP_DATA_DIR isolated from default secrets", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.env.get.mockImplementation(name => name === "AMP_DATA_DIR" ? "D:\\Missing" : null)
+    ctx.host.fs.writeText("~/.local/share/amp/secrets.json", JSON.stringify({ [SECRETS_KEY]: "fixture-other" }))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("loads secrets from AMP_DATA_DIR and Windows LOCALAPPDATA paths", async () => {
+    var ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "LOCALAPPDATA" ? "C:\\Users\\Alice\\AppData\\Local" : null
+    )
+    var obj = {}
+    obj[SECRETS_KEY] = "win-local-key"
+    ctx.host.fs.writeText("C:\\Users\\Alice\\AppData\\Local/amp/secrets.json", JSON.stringify(obj))
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    var plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer win-local-key")
+
+    var ctxOverride = makeCtx()
+    ctxOverride.host.env.get.mockImplementation((name) =>
+      name === "AMP_DATA_DIR" ? "D:\\AmpData" : null
+    )
+    var obj2 = {}
+    obj2[SECRETS_KEY] = "env-override-key"
+    ctxOverride.host.fs.writeText("D:\\AmpData/secrets.json", JSON.stringify(obj2))
+    ctxOverride.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    plugin.probe(ctxOverride)
+    expect(ctxOverride.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer env-override-key")
+  })
 })

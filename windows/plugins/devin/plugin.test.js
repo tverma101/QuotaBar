@@ -668,4 +668,21 @@ describe("devin plugin", () => {
     expect(urls.every((url) => url.includes("exa.seat_management_pb.SeatManagementService"))).toBe(true)
     expect(urls.some((url) => url.includes("127.0.0.1"))).toBe(false)
   })
+
+  it("reads legacy Windows cognition credentials.toml under LOCALAPPDATA", async () => {
+    const ctx = makeCtx()
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "LOCALAPPDATA" ? "D:\\LocalData" : null
+    )
+    ctx.host.fs.writeText("D:\\LocalData/cognition/credentials.toml", makeCredentialsToml({ apiKey: "devin-legacy-win" }))
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify(makeQuotaResponse()),
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("Max")
+    expect(JSON.parse(ctx.host.http.request.mock.calls[0][0].bodyText).metadata.apiKey).toBe("devin-legacy-win")
+  })
 })

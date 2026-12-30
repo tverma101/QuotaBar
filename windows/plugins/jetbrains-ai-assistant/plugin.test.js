@@ -925,4 +925,30 @@ describe("jetbrains-ai-assistant plugin", () => {
     const used = plugin.probe(ctx).lines.find((line) => line.label === "Used")
     expect(used && used.value).toBe("40")
   })
+
+  it("checks redirected Windows APPDATA directory before legacy AppData path", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.env.get.mockImplementation((name) => (name === "APPDATA" ? "D:\\Roaming" : null))
+    ctx.host.fs.writeText(
+      "D:\\Roaming/JetBrains/IntelliJIdea2025.3/options/AIAssistantQuotaManager2.xml",
+      makeQuotaXml({
+        quotaInfo: {
+          type: "Available",
+          current: "25",
+          maximum: "100",
+          available: "75",
+          until: "2099-01-31T00:00:00Z",
+        },
+        nextRefill: {
+          type: "Known",
+          next: "2099-01-01T00:00:00Z",
+          tariff: { amount: "100", duration: "PT720H" },
+        },
+      })
+    )
+    const plugin = await loadPlugin()
+    const quota = plugin.probe(ctx).lines.find((line) => line.label === "Quota")
+    expect(quota && quota.used).toBe(25)
+  })
 })

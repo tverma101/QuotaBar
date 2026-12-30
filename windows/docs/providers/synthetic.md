@@ -84,6 +84,8 @@ For users who configured Synthetic as a custom model in Factory/Droid. The plugi
 
 **4. OpenCode auth.json** — `OPENCODE_DATA_DIR/auth.json`, otherwise `XDG_DATA_HOME/opencode/auth.json`, otherwise `~/.local/share/opencode/auth.json`
 
+On Windows, QuotaBar checks the selected profile’s OpenCode databases for an active Synthetic key first. After OpenCode migrates credentials, signing out does not reactivate an old key from `auth.json`.
+
 An explicitly configured data directory selects that profile even if its auth file is missing. QuotaBar does not substitute another profile's default file or discover credentials from additional history-only directories.
 
 ```json

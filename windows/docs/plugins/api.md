@@ -326,6 +326,12 @@ if (rows.length === 0) {
 const token = rows[0].value
 ```
 
+### Reuse Local History
+
+Use `host.sqlite.stamp(path)` to identify an unchanged local source. An empty stamp means the database must be read again. `host.sqlite.memoGet(key, stamp)` returns a saved string for the same provider instance and stamp, or an empty string. Call `host.sqlite.memoSet(key, stamp, value)` only after a complete scan and a second matching stamp. Include every source path in the stamp when reading multiple files.
+
+This process-only cache holds up to 8 MiB per entry, 128 entries and 32 MiB total. Store derived usage only. Keep credentials, account responses, and time-dependent calculations out of the cache.
+
 ### Exec (Read-Write)
 
 ```typescript

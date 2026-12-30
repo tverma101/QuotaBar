@@ -25,7 +25,7 @@ For the base account with no saved API key, the plugin tries machine credentials
 2. `OLLAMA_COOKIE`: full Cookie header containing `__Secure-session=...`.
 3. macOS Keychain item `OpenUsage Ollama Session` for the current user.
 4. macOS Keychain item `OpenUsage Ollama Cookie` for the current user.
-5. Firefox or LibreWolf `cookies.sqlite` when signed in to `ollama.com`.
+5. Firefox or LibreWolf `cookies.sqlite` when signed in to `ollama.com` (checking `%APPDATA%\Mozilla\Firefox\Profiles` and `%APPDATA%\LibreWolf\Profiles` on Windows).
 
 Manual Keychain setup:
 

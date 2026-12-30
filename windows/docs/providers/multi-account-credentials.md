@@ -209,7 +209,7 @@ Settings UI only — **credential injection not wired yet**. Usage still comes f
 
 1. Create key at [openrouter.ai/keys](https://openrouter.ai/keys).
 2. **Add account** → **Access token** = `sk-or-…` key (common multi-account use case: personal + work keys).
-3. Without a saved key, QuotaBar checks the local OpenRouter config files before `OPENROUTER_API_KEY` and `OPENROUTER_KEY`. Missing credit totals or cap remaining amounts do not show as measured balances or limits.
+3. Each extra account needs its own saved key. For the base account QuotaBar also checks local OpenRouter config files (including `%APPDATA%\quotabar\openrouter.json` on Windows) before `OPENROUTER_API_KEY` and `OPENROUTER_KEY`. Missing credit totals or cap remaining amounts do not show as measured balances or limits.
 
 ### Perplexity
 

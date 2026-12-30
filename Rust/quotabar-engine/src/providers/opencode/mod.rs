@@ -5,6 +5,7 @@
 //! descriptors and the engine call.
 
 pub mod auth;
+pub mod locations;
 pub mod client;
 mod incremental_db;
 pub mod mapper;

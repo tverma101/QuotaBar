@@ -24,8 +24,15 @@
   }
 
   function loadApiKeyFromConfig(ctx) {
-    for (let i = 0; i < CONFIG_PATHS.length; i++) {
-      const path = CONFIG_PATHS[i];
+    const paths = new Set();
+    if (ctx.app?.platform === "windows") {
+      for (const path of CONFIG_PATHS) {
+        const resolved = ctx.host.fs.firstExistingAppSupport(path.slice("~/.config/".length));
+        if (resolved) paths.add(resolved);
+      }
+    }
+    for (const path of CONFIG_PATHS) paths.add(path);
+    for (const path of paths) {
       try {
         if (!ctx.host.fs.exists(path)) continue;
         const text = ctx.host.fs.readText(path);
@@ -45,7 +52,7 @@
           return trimmed;
         }
       } catch (e) {
-        ctx.host.log.warn("config read failed for " + path + ": " + String(e));
+        ctx.host.log.warn("OpenRouter configuration could not be read");
       }
     }
     return null;
@@ -71,6 +78,9 @@
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account");
       return providerKey;
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "openrouter") {
+      throw "No saved OpenRouter API key for this account.";
     }
     return loadApiKeyFromConfig(ctx) || loadApiKeyFromEnv(ctx);
   }

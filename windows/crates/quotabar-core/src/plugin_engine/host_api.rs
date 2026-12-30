@@ -7,7 +7,7 @@ use aes_gcm::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use crate::provider_accounts::{self, ProviderAccountContext, ProviderCredential};
 use rquickjs::{function::Rest, Ctx, Exception, Function, Object};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::{Map, Value as JsonValue};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -157,6 +157,7 @@ fn sanitize_env_value(text: &str) -> Option<String> {
     last_non_empty_trimmed_line(&cleaned)
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 fn extract_marked_value(text: &str, start_marker: &str, end_marker: &str) -> Option<String> {
     let start = text.find(start_marker)?;
     let after_start = &text[start + start_marker.len()..];
@@ -164,6 +165,7 @@ fn extract_marked_value(text: &str, start_marker: &str, end_marker: &str) -> Opt
     sanitize_env_value(&after_start[..end])
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 fn parse_interactive_shell_env_output(
     text: &str,
     start_marker: &str,
@@ -199,11 +201,13 @@ fn read_env_value_via_command(program: &str, args: &[&str]) -> Option<String> {
     sanitize_env_value(&stdout)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn terminal_env_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn shell_from_env() -> Option<String> {
     let shell = std::env::var("SHELL").ok()?;
     let trimmed = shell.trim();
@@ -219,6 +223,7 @@ fn shell_from_env() -> Option<String> {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_env_from_interactive_shell(program: &str, name: &str) -> Option<String> {
     const START_MARKER: &str = "__OPENUSAGE_ENV_START__";
     const END_MARKER: &str = "__OPENUSAGE_ENV_END__";
@@ -231,6 +236,7 @@ fn read_env_from_interactive_shell(program: &str, name: &str) -> Option<String> 
     parse_interactive_shell_env_output(&output, START_MARKER, END_MARKER)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_env_from_interactive_shells(name: &str) -> Option<String> {
     let mut programs: Vec<String> = Vec::new();
 
@@ -259,23 +265,44 @@ fn read_env_from_interactive_shells(name: &str) -> Option<String> {
     None
 }
 
-fn resolve_env_value(name: &str) -> Option<String> {
+pub(crate) fn resolve_env_value(name: &str) -> Option<String> {
+    // A list may span multiple lines. Shell sanitization keeps only the last line.
+    #[cfg(windows)]
+    if name == "QUOTABAR_OPENCODE_HISTORY_DIRS" {
+        return std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+            .or_else(|| quotabar_engine::windows_environment::persisted_path(name));
+    }
     // Prefer the current process env (fast + supports launchctl/terminal-launch).
     if let Some(value) = read_env_from_process(name) {
         return Some(value);
     }
 
-    if let Ok(cache) = terminal_env_cache().lock() {
-        if let Some(cached) = cache.get(name) {
-            return cached.clone();
-        }
+    // Use only persisted path settings. Shell lookup is neither needed nor reliable on Windows.
+    #[cfg(target_os = "windows")]
+    {
+        return quotabar_engine::windows_environment::persisted_path(name)
+            .and_then(|value| sanitize_env_value(&value));
     }
 
-    let resolved = read_env_from_interactive_shells(name);
-    if let Ok(mut cache) = terminal_env_cache().lock() {
-        cache.insert(name.to_string(), resolved.clone());
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Native scans use process values for these overrides. Don't launch a
+        // login shell on a timer or select a different history in the card.
+        if matches!(name, "OPENCODE_DB" | "AMP_DATA_DIR") {
+            return None;
+        }
+        if let Ok(cache) = terminal_env_cache().lock() {
+            if let Some(cached) = cache.get(name) {
+                return cached.clone();
+            }
+        }
+
+        let resolved = read_env_from_interactive_shells(name);
+        if let Ok(mut cache) = terminal_env_cache().lock() {
+            cache.insert(name.to_string(), resolved.clone());
+        }
+        resolved
     }
-    resolved
 }
 
 fn current_macos_keychain_account_from_user_env(user_env: Option<String>) -> String {
@@ -770,7 +797,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_http(ctx, &host, instance_id, deadline, opencode_go_batch)?;
     inject_credentials(ctx, &host, account)?;
     inject_keychain(ctx, &host, instance_id)?;
-    inject_sqlite(ctx, &host)?;
+    inject_sqlite(ctx, &host, instance_id)?;
     inject_chromium_cookies(ctx, &host, instance_id)?;
     inject_ls(ctx, &host, base_plugin_id)?;
     inject_usage_daily(ctx, &host, instance_id, app_data_dir, deferred_usage)?;
@@ -788,8 +815,8 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
             }
             // The plugin's generic env helper can find shell-only values that the native
             // history scanner cannot. Refuse a different primary profile instead of mixing data.
-            let process_explicit = std::env::var("OPENCODE_DATA_DIR").ok();
-            let process_xdg = std::env::var("XDG_DATA_HOME").ok();
+            let process_explicit = resolve_env_value("OPENCODE_DATA_DIR");
+            let process_xdg = resolve_env_value("XDG_DATA_HOME");
             if !crate::cli_usage_scanners::windows_opencode_history_inputs_match(
                 &explicit, &xdg, process_explicit.as_deref(), process_xdg.as_deref(),
             ) {
@@ -1054,6 +1081,22 @@ fn read_linux_secret_tool_password(service: &str, account: Option<&str>) -> Resu
     Ok(password)
 }
 
+// Codex CLI uses a Rust keyring account derived from the selected home. Pin
+// that identity for a probe, including any refresh of the same sign-in.
+#[cfg(any(windows, test))]
+fn windows_codex_account(plugin_id: &str, configured: Option<&str>, home: Option<&Path>) -> Option<String> {
+    if plugin_id != "codex" {
+        return None;
+    }
+    let path = match configured.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => crate::log_usage_types::expand_tilde(value),
+        None => home?.join(".codex"),
+    };
+    path.is_absolute().then(|| {
+        quotabar_engine::providers::codex::auth::keychain_account_for_codex_home(&path)
+    })
+}
+
 /// Windows Credential Manager target for [zalando/go-keyring] (`agy`, Antigravity CLI): `service:username`.
 /// The Rust `keyring` crate default is `username.service` instead — try go-keyring layout first.
 #[cfg(target_os = "windows")]
@@ -1066,7 +1109,13 @@ fn windows_go_keyring_target(service: &str, user: &str) -> String {
 #[cfg(any(target_os = "windows", test))]
 fn windows_foreign_keyring_targets(service: &str, user: &str) -> Vec<String> {
     if user.is_empty() {
-        return Vec::new();
+        // gh's legacy active account has an empty username. Only a request
+        // without a configured user may use this specific target.
+        return if service == "gh:github.com" {
+            vec![format!("{service}:")]
+        } else {
+            Vec::new()
+        };
     }
     vec![format!("{service}:{user}"), format!("{service}/{user}")]
 }
@@ -1448,7 +1497,9 @@ fn env_allowed_for_plugin(plugin_id: &str, name: &str) -> bool {
                 | ("copilot", "GH_CONFIG_DIR" | "LOCALAPPDATA" | "APPDATA")
                 | ("devin", "LOCALAPPDATA")
                 | ("kimi", "KIMI_CODE_HOME")
-                | ("amp", "AMP_API_KEY")
+                | ("amp", "AMP_API_KEY" | "AMP_DATA_DIR" | "LOCALAPPDATA")
+                | ("opencode-go", "OPENCODE_DB")
+                | ("jetbrains-ai-assistant", "APPDATA" | "LOCALAPPDATA")
                 | (
                     "freebuff",
                     "APPDATA" | "CODEBUFF_API_KEY" | "FREEBUFF_CONFIG_DIR" | "NEXT_PUBLIC_CB_ENVIRONMENT"
@@ -3005,8 +3056,19 @@ fn resolve_firectl_runner() -> Option<String> {
     FIRECTL_RUNNER
         .get_or_init(|| {
             for candidate in firectl_runner_candidates() {
-                if Command::new(candidate)
+                let mut command = Command::new(candidate);
+                command
                     .arg("--help")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    command.creation_flags(CREATE_NO_WINDOW);
+                }
+                if command
                     .status()
                     .map(|status| status.success())
                     .unwrap_or(false)
@@ -3187,6 +3249,8 @@ fn run_fireworks_billing_export(
     command
         .current_dir(temp_dir)
         .env("HOME", temp_dir)
+        .env("USERPROFILE", temp_dir)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .args([
@@ -3201,6 +3265,12 @@ fn run_fireworks_billing_export(
             "--filename",
             file_name,
         ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let result = run_fireworks_billing_export_timeout(
         &mut command,
         plugin_id,
@@ -3290,6 +3360,18 @@ fn inject_keychain<'js>(
 ) -> rquickjs::Result<()> {
     let keychain_obj = Object::new(ctx.clone())?;
     let pid_read = plugin_id.to_string();
+    #[cfg(windows)]
+    let codex_account = if plugin_id == "codex" {
+        windows_codex_account(
+            plugin_id,
+            read_env_from_process("CODEX_HOME").as_deref(),
+            dirs::home_dir().as_deref(),
+        )
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let codex_read_account = codex_account.clone();
 
     keychain_obj.set(
         "readGenericPassword",
@@ -3392,6 +3474,16 @@ fn inject_keychain<'js>(
                         );
                     }
                     return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+                }
+
+                #[cfg(windows)]
+                if service == "Codex Auth" && account.is_none() {
+                    let user = codex_read_account.as_deref().ok_or_else(|| {
+                        Exception::throw_message(&ctx_inner, "No selected Codex home")
+                    })?;
+                    return keyring::Entry::new(&service, user)
+                        .and_then(|entry| entry.get_password())
+                        .map_err(|_| Exception::throw_message(&ctx_inner, "No sign-in for this Codex home"));
                 }
 
                 match read_platform_keyring_password(&service, account.as_deref()) {
@@ -3588,6 +3680,15 @@ fn inject_keychain<'js>(
         Function::new(
             ctx.clone(),
             move |ctx_inner: Ctx<'_>, service: String, value: String| -> rquickjs::Result<()> {
+                #[cfg(windows)]
+                if service == "Codex Auth" {
+                    let user = codex_account.as_deref().ok_or_else(|| {
+                        Exception::throw_message(&ctx_inner, "No selected Codex home")
+                    })?;
+                    return keyring::Entry::new(&service, user)
+                        .and_then(|entry| entry.set_password(&value))
+                        .map_err(|_| Exception::throw_message(&ctx_inner, "Could not save the Codex sign-in"));
+                }
                 if !cfg!(target_os = "macos") {
                     return write_platform_keyring_password(&service, None, &value).map_err(|err| {
                         Exception::throw_message(
@@ -3675,21 +3776,12 @@ fn rusqlite_value_to_json(v: rusqlite::types::Value) -> JsonValue {
 }
 
 fn sqlite_query_impl(expanded: &str, sql: &str) -> Result<String, String> {
-    // Prefer normal read-only open so WAL contents are visible (common for app state DBs).
-    let conn = match Connection::open_with_flags(expanded, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(c) => c,
-        Err(e) => {
-            // Fall back to immutable=1 to bypass WAL/SHM lock issues after macOS sleep.
-            let encoded = expanded
-                .replace('%', "%25")
-                .replace(' ', "%20")
-                .replace('#', "%23")
-                .replace('?', "%3F");
-            let uri = format!("file:{}?immutable=1", encoded);
-            Connection::open_with_flags(&uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
-                .map_err(|e2| format!("sqlite open failed: {} (fallback: {})", e, e2))?
-        }
-    };
+    // Read the schema inside the engine's retry boundary, including live WAL databases.
+    let conn = quotabar_engine::sqlite::open_read_only_for_scan(
+        Path::new(expanded), true, Duration::from_secs(15),
+    )
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "SQLite database not found".to_string())?;
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let col_names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
     let rows = stmt
@@ -3713,7 +3805,7 @@ fn sqlite_exec_impl(expanded: &str, sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()> {
+fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>, plugin_id: &str) -> rquickjs::Result<()> {
     let sqlite_obj = Object::new(ctx.clone())?;
 
     sqlite_obj.set(
@@ -3750,6 +3842,26 @@ fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()
                 sqlite_exec_impl(&expanded, &sql).map_err(|e| Exception::throw_message(&ctx_inner, &e))
             },
         )?,
+    )?;
+
+    sqlite_obj.set(
+        "stamp",
+        Function::new(ctx.clone(), |ctx_inner: Ctx<'_>, db_path: String| -> rquickjs::Result<String> {
+            reject_path_traversal(&ctx_inner, &db_path)?;
+            Ok(super::history_memo::sqlite_stamp(Path::new(&expand_path(&db_path))))
+        })?,
+    )?;
+    let pid = plugin_id.to_string();
+    sqlite_obj.set(
+        "memoGet",
+        Function::new(ctx.clone(), move |key: String, stamp: String| super::history_memo::get(&pid, &key, &stamp))?,
+    )?;
+    let pid = plugin_id.to_string();
+    sqlite_obj.set(
+        "memoSet",
+        Function::new(ctx.clone(), move |key: String, stamp: String, value: String| {
+            super::history_memo::set(&pid, &key, &stamp, value)
+        })?,
     )?;
 
     host.set("sqlite", sqlite_obj)?;
@@ -4000,6 +4112,25 @@ abc
             ["Factory CLI:auth-encryption-key", "Factory CLI/auth-encryption-key"]
         );
         assert!(windows_foreign_keyring_targets("Factory CLI", "").is_empty());
+        assert_eq!(windows_foreign_keyring_targets("gh:github.com", ""), ["gh:github.com:"]);
+        assert_eq!(windows_foreign_keyring_targets("gh:github.com", "alice"),
+            ["gh:github.com:alice", "gh:github.com/alice"]);
+    }
+
+    #[test]
+    fn windows_codex_keyring_is_specific_to_the_selected_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let expected = quotabar_engine::providers::codex::auth::keychain_account_for_codex_home(&home.join(".codex"));
+        assert_eq!(windows_codex_account("codex", None, Some(home)), Some(expected.clone()));
+        let work = dir.path().join("Work profile");
+        std::fs::create_dir(&work).unwrap();
+        let other = windows_codex_account("codex", work.to_str(), Some(home)).unwrap();
+        assert_ne!(other, expected);
+        assert_eq!(other, quotabar_engine::providers::codex::auth::keychain_account_for_codex_home(&work));
+        assert_eq!(windows_codex_account("codex:work", None, Some(home)), None);
+        assert_eq!(windows_codex_account("codex", Some("relative"), Some(home)), None);
+        assert_eq!(windows_codex_account("codex", None, None), None);
     }
 
     #[cfg(target_os = "windows")]
@@ -4275,6 +4406,17 @@ abc
                 .get("writeGenericPassword")
                 .expect("writeGenericPassword");
         });
+    }
+
+    #[test]
+    fn env_allowlist_includes_windows_provider_overrides() {
+        assert!(env_allowed_for_plugin("opencode-go", "OPENCODE_DB"));
+        assert!(env_allowed_for_plugin("amp", "AMP_DATA_DIR"));
+        assert!(env_allowed_for_plugin("amp", "LOCALAPPDATA"));
+        assert!(!env_allowed_for_plugin("synthetic", "LOCALAPPDATA"));
+        assert!(env_allowed_for_plugin("jetbrains-ai-assistant", "APPDATA"));
+        assert!(env_allowed_for_plugin("jetbrains-ai-assistant", "LOCALAPPDATA"));
+        assert!(!env_allowed_for_plugin("claude", "OPENCODE_DB"));
     }
 
     #[test]

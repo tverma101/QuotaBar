@@ -1271,6 +1271,58 @@ mod tests {
     }
 
     #[test]
+    fn opencode_card_reuses_history_between_quickjs_probes_until_a_live_write() {
+        let script = format!(
+            "{}\nconst original = globalThis.__openusage_plugin.probe;\n{}",
+            include_str!("../../../../plugins/opencode-go/plugin.js"),
+            r#"
+            globalThis.__openusage_plugin.probe = function (ctx) {
+                ctx.host.env.get = name => name === "OPENCODE_DATA_DIR" ? ctx.app.appDataDir : null;
+                ctx.host.opencodeGateway = undefined;
+                ctx.host.usageDaily.ingest = () => {};
+                const query = ctx.host.sqlite.query;
+                let reads = 0;
+                ctx.host.sqlite.query = (db, sql) => {
+                    if (sql.includes("FROM message")) reads++;
+                    return query(db, sql);
+                };
+                const result = original(ctx);
+                result.lines.push(ctx.line.text({label: "Message reads", value: String(reads)}));
+                return result;
+            };
+            "#,
+        );
+        let plugin = test_plugin_with_id("opencode-go", "OpenCode Go", &script);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        let writer = rusqlite::Connection::open(dir.join("opencode.db")).unwrap();
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE message(id INTEGER PRIMARY KEY, time_created INTEGER, data TEXT);",
+        ).unwrap();
+        let insert = || {
+            writer.execute("INSERT INTO message(time_created, data) VALUES (?1, ?2)",
+                rusqlite::params![chrono::Utc::now().timestamp(),
+                r#"{"role":"assistant","providerID":"opencode-go","tokens":{"total":23}}"#],
+            ).unwrap();
+        };
+        let check = |reads: &str, total: &str| {
+            let result = run_probe(&plugin, &dir, "test");
+            for (label, expected) in [("Message reads", reads), ("Today", total)] {
+                assert!(result.lines.iter().any(|line| {
+                    matches!(line, MetricLine::Text { label: key, value, .. } if key == label && value == expected)
+                }), "Expected {label} = {expected}, got {:?}", result.lines);
+            }
+        };
+        insert();
+        check("1", "23 tokens");
+        check("0", "23 tokens");
+        insert();
+        check("1", "46 tokens");
+        check("0", "46 tokens");
+    }
+
+    #[test]
     fn groups_local_and_configured_opencode_credentials_within_a_batch() {
         let script = format!(
             "{}\nconst probe = globalThis.__openusage_plugin.probe;\n{}",

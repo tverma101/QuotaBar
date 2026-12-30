@@ -56,7 +56,7 @@ pub fn open_read_only_within(
 
 /// [`open_read_only_within`] with optional WAL shared-memory retry for multi-statement read-only
 /// transactions (`BEGIN DEFERRED TRANSACTION`) over another app's live WAL database.
-pub(crate) fn open_read_only_for_scan(
+pub fn open_read_only_for_scan(
     path: &Path,
     allow_wal_retry: bool,
     timeout: Duration,

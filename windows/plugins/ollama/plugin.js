@@ -74,9 +74,20 @@
     }
   }
 
+  function resolveFirefoxProfileRoots(ctx) {
+    if (ctx.app?.platform !== "windows" || !ctx.host.fs.firstExistingAppSupport) return FIREFOX_PROFILE_ROOTS
+    const roots = [
+      ctx.host.fs.firstExistingAppSupport("Mozilla/Firefox/Profiles"),
+      ctx.host.fs.firstExistingAppSupport("LibreWolf/Profiles"),
+      ...FIREFOX_PROFILE_ROOTS,
+    ]
+    return [...new Set(roots.filter(Boolean))]
+  }
+
   function readFirefoxCookie(ctx) {
-    for (let r = 0; r < FIREFOX_PROFILE_ROOTS.length; r += 1) {
-      const root = FIREFOX_PROFILE_ROOTS[r]
+    const roots = resolveFirefoxProfileRoots(ctx)
+    for (let r = 0; r < roots.length; r += 1) {
+      const root = roots[r]
       let profiles = []
       try {
         if (!ctx.host.fs.exists(root)) continue

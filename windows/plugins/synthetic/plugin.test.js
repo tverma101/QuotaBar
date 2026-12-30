@@ -1,3 +1,5 @@
+// @vitest-environment node
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeCtx } from "../test-helpers.js";
 
@@ -366,6 +368,36 @@ describe("synthetic plugin", () => {
     });
 
     // --- OpenCode auth.json (source 4) ---
+
+    it("reads only the active Windows primary profile key and honors a migrated sign-out", () => {
+      const ctx = makeCtx();
+      ctx.app.platform = "windows";
+      setEnv(ctx, { OPENCODE_DATA_DIR: "D:/selected", LOCALAPPDATA: "D:/fallback" });
+      ctx.host.fs.writeText("D:/selected/opencode.db", "fixture");
+      ctx.host.fs.writeText("D:/selected/auth.json", JSON.stringify({ synthetic: { key: "fixture-stale" } }));
+      ctx.host.fs.writeText("D:/fallback/opencode/opencode.db", "fixture");
+      const db = new DatabaseSync(":memory:");
+      try {
+        db.exec(`CREATE TABLE migration(id);
+          INSERT INTO migration VALUES ('20260805200742_import_legacy_credentials');
+          CREATE TABLE credential(value, integration_id, active, time_updated, id);
+          INSERT INTO credential VALUES ('{"key":"fixture-active"}','synthetic',1,1,1),
+            ('{"key":"fixture-old"}','syn',0,2,2), ('{"key":"fixture-other"}','other',1,3,3)`);
+        ctx.host.sqlite.query.mockImplementation((path, sql) => {
+          expect(path).toBe("D:/selected/opencode.db");
+          return JSON.stringify(db.prepare(sql).all());
+        });
+        mockHttp(ctx);
+        plugin.probe(ctx);
+        expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-active");
+        db.exec("UPDATE credential SET active=0");
+        ctx.host.http.request.mockClear();
+        expect(() => plugin.probe(ctx)).toThrow("Synthetic API key not found");
+        expect(ctx.host.http.request).not.toHaveBeenCalled();
+      } finally {
+        db.close();
+      }
+    });
 
     it("reads key from OpenCode auth.json", () => {
       var ctx = makeCtx();
