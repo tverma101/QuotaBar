@@ -836,7 +836,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_chromium_cookies(ctx, &host, instance_id)?;
     inject_ls(ctx, &host, base_plugin_id)?;
     inject_usage_daily(ctx, &host, instance_id, app_data_dir, deferred_usage)?;
-    inject_cursor_logs(ctx, &host, base_plugin_id, deadline, cursor_transcript_logs_allowed(base_plugin_id, instance_id))?;
+    inject_cursor_logs(ctx, &host, base_plugin_id, deadline, cursor_transcript_logs_allowed(base_plugin_id, instance_id), app_data_dir.join("cursor-transcript-days.json"))?;
     inject_claude_logs(ctx, &host, deadline)?;
     inject_codex_logs(ctx, &host, deadline)?;
     inject_antigravity_logs(ctx, &host, deadline, plugin_data_dir.join("antigravity-history-v1.db"))?;
@@ -2823,6 +2823,7 @@ fn inject_cursor_logs<'js>(
     plugin_id: &str,
     deadline: ProbeDeadline,
     allow_local_history: bool,
+    transcript_days: PathBuf,
 ) -> rquickjs::Result<()> {
     let cursor_logs_obj = Object::new(ctx.clone())?;
     let pid = plugin_id.to_string();
@@ -2868,7 +2869,7 @@ fn inject_cursor_logs<'js>(
                             .to_string(),
                     );
                 }
-                let (status, daily) = crate::cursor_usage_logs::query_daily_since(&since);
+                let (status, daily) = crate::cursor_usage_logs::query_daily_since(&since, &transcript_days);
                 let status_str = match status {
                     crate::cursor_usage_logs::CursorLogsStatus::Ok => "ok",
                     crate::cursor_usage_logs::CursorLogsStatus::NoData => "no_data",
@@ -5046,7 +5047,7 @@ abc
             for provider in ["cursor", "cursor-nightly"] {
                 let host = Object::new(ctx.clone()).expect("host");
                 let instance_id = format!("{provider}:work");
-                inject_cursor_logs(&ctx, &host, provider, ProbeDeadline::none(), cursor_transcript_logs_allowed(provider, &instance_id)).expect("inject host");
+                inject_cursor_logs(&ctx, &host, provider, ProbeDeadline::none(), cursor_transcript_logs_allowed(provider, &instance_id), PathBuf::new()).expect("inject host");
                 let logs: Object = host.get("cursorLogs").expect("logs");
                 let query: Function = logs.get("_queryRaw").expect("query");
                 let raw: String = query.call(("{}",)).expect("query extra account");

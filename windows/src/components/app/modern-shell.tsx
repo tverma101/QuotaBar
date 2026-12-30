@@ -33,6 +33,7 @@ import { useLocalSetups } from "@/hooks/app/use-local-setups"
 import { customizeFamily, groupCustomizeProviders } from "@/lib/customization"
 import { QuickActions } from "@/components/modern/quick-actions"
 import type { QuickTarget as ModernScreen } from "@/lib/quick-actions"
+import { SettingsSaveNotice } from "@/components/app/settings-save-notice"
 import { cn } from "@/lib/utils"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
@@ -408,6 +409,7 @@ export function ModernShell({
               {content}
             </div>
           </div>
+          <SettingsSaveNotice />
           <ModernFooter
             version={appVersion}
             autoUpdateNextAt={autoUpdateNextAt}
