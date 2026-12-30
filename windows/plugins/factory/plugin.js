@@ -175,11 +175,11 @@
 
   function loadAuthFromProviderAccount(ctx) {
     const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
-    if (!credential || (!credential.accessToken && !credential.refreshToken)) return null
+    if (!credential) return null
     const auth = normalizeAuthPayload(
       {
-        accessToken: credential.accessToken,
-        refreshToken: credential.refreshToken,
+        accessToken: typeof credential.accessToken === "string" ? credential.accessToken.trim() : null,
+        refreshToken: typeof credential.refreshToken === "string" ? credential.refreshToken.trim() : null,
       },
       { allowPartial: true },
     )
@@ -190,6 +190,11 @@
   function loadAuth(ctx) {
     const providerAuth = loadAuthFromProviderAccount(ctx)
     if (providerAuth) return providerAuth
+
+    // A separately configured account must never borrow Droid's machine login.
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "factory") {
+      throw "No saved sign-in. Add this Factory account again."
+    }
 
     const fileAuth = loadAuthFromFiles(ctx)
     if (fileAuth) return fileAuth

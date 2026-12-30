@@ -11,7 +11,7 @@
 
 ## Authentication
 
-The plugin supports automatic region detection and reads API keys based on the selected region:
+A saved QuotaBar account API key takes precedence. Additional configured accounts require their own saved key and do not borrow any machine environment API key. The base card without a saved key uses the environment lookup below. Existing region auto-selection applies to both saved and base credentials:
 
 **Region auto-selection:**
 - If `MINIMAX_CN_API_KEY` is set: tries `CN` first, then `GLOBAL`

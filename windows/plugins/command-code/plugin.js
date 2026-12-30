@@ -1,7 +1,8 @@
 (function () {
+  const PROVIDER_ID = "command-code"
   const AUTH_FILE = "~/.commandcode/auth.json"
   const API_BASE = "https://api.commandcode.ai"
-  const ERR_NOT_LOGGED_IN = "Not logged in. Run `cmd login` to authenticate."
+  const ERR_NOT_LOGGED_IN = "Not logged in. Run `command-code login` to authenticate."
 
   // Plan name mapping: planId -> human label
   var PLAN_LABELS = {
@@ -46,14 +47,18 @@
 
   function loadApiKey(ctx) {
     const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
-    if (providerKey) {
+    if (typeof providerKey === "string" && providerKey.trim()) {
       ctx.host.log.info("api key loaded from provider account")
-      return providerKey
+      return { key: providerKey.trim(), saved: true }
     }
-    return loadApiKeyFromEnv(ctx) || loadApiKeyFromFile(ctx)
+    if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
+      throw "No saved Command Code API key for this account."
+    }
+    var key = loadApiKeyFromEnv(ctx) || loadApiKeyFromFile(ctx)
+    return key ? { key: key, saved: false } : null
   }
 
-  function apiCall(ctx, method, url, apiKey) {
+  function apiCall(ctx, method, url, apiKey, failure) {
     try {
       var resp = ctx.host.http.request({
         method: method,
@@ -68,6 +73,7 @@
       })
       if (resp.status < 200 || resp.status >= 300) {
         ctx.host.log.warn("API call failed: " + url + " status=" + resp.status)
+        if (failure) failure.status = resp.status
         return null
       }
       var parsed = ctx.util.tryParseJson(resp.bodyText)
@@ -83,17 +89,24 @@
   }
 
   function probe(ctx) {
-    var apiKey = loadApiKey(ctx)
-    if (!apiKey) {
+    var auth = loadApiKey(ctx)
+    if (!auth) {
       ctx.host.log.error("probe failed: no api key in auth file or COMMAND_CODE_API_KEY env var")
       throw ERR_NOT_LOGGED_IN
     }
 
+    var apiKey = auth.key
     ctx.host.log.info("loaded api key")
 
     // Fetch whoami (no orgId param needed for personal accounts)
-    var whoami = apiCall(ctx, "GET", API_BASE + "/alpha/whoami", apiKey)
+    var failure = {}
+    var whoami = apiCall(ctx, "GET", API_BASE + "/alpha/whoami", apiKey, failure)
     if (!whoami) {
+      if (failure.status === 401 || failure.status === 403) {
+        throw auth.saved
+          ? "Command Code API key rejected. Update this account's saved API key."
+          : "Command Code API key rejected. Run `command-code login` or check COMMAND_CODE_API_KEY."
+      }
       throw "Command Code API unreachable. Check your connection."
     }
 
@@ -229,5 +242,5 @@
     return sign + Math.round(abs).toString()
   }
 
-  globalThis.__openusage_plugin = { id: "command-code", probe: probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe: probe }
 })()

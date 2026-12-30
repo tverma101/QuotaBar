@@ -164,8 +164,8 @@ Returns subscription and Stripe customer balance metadata from `cursor.com`.
 OpenUsage reads Cursor auth in this order:
 
 1. **Cursor Desktop SQLite** (preferred)
-2. **Cursor CLI keychain** (fallback)
-3. **Cursor CLI `auth.json`** (fallback, plaintext file written by `agent login`)
+2. **Cursor CLI keychain** (Stable-only fallback)
+3. **Cursor CLI `auth.json`** (Stable-only fallback, plaintext file written by `agent login`)
 
 #### 1) Cursor Desktop SQLite (preferred)
 
@@ -173,7 +173,7 @@ Path (stable): `~/Library/Application Support/Cursor/User/globalStorage/state.vs
 
 Path (Nightly, Linux): `~/.config/Cursor Nightly/User/globalStorage/state.vscdb`
 
-QuotaBar shows **Grok Build** and **Grok Build Nightly** in the sidebar. Each reads its own `state.vscdb`. Enable **Grok Build Nightly** in Settings if you use the nightly app. The existing `cursor` and `cursor-nightly` provider IDs and `CURSOR_STATE_DB` override still work.
+QuotaBar shows **Grok Build** and **Grok Build Nightly** in the sidebar. Each reads its own `state.vscdb`. Enable **Grok Build Nightly** in Settings if you use the nightly app. The existing `cursor` and `cursor-nightly` provider IDs still work. `CURSOR_STATE_DB` overrides only the Stable installation; Nightly always resolves its own `Cursor Nightly` directory. Additional configured accounts use their own saved credentials only; if none are available, QuotaBar reports the missing credential instead of borrowing the base installation's sign-in.
 
 ```bash
 sqlite3 ~/Library/Application\ Support/Cursor/User/globalStorage/state.vscdb \
@@ -194,8 +194,8 @@ sqlite3 ~/Library/Application\ Support/Cursor/User/globalStorage/state.vscdb \
 ciphertext, not a JWT: sent to the API it is rejected (`401 ERROR_NOT_LOGGED_IN`), and sent to
 `/oauth/token` it returns `shouldLogout: true`, which looks like an expired session even though the
 app is signed in. QuotaBar detects the prefix and ignores such values (it never sends them and never
-writes a refreshed token back into that store), then falls through to the sources below. With nothing
-else available it reports "Cursor keeps its sign-in encrypted ... Run `agent login`".
+writes a refreshed token back into that store), then Stable can fall through to the sources below. With nothing
+else available it reports that sign-in is encrypted. Nightly does not use Stable's CLI credentials.
 
 #### 2) Cursor CLI keychain (fallback)
 

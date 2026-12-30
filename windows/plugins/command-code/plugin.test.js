@@ -10,7 +10,7 @@ const loadPlugin = async () => {
   return globalThis.__openusage_plugin;
 };
 
-// Actual API response shapes (probed live from real endpoints)
+// Synthetic fixtures matching the expected API response shapes.
 function makeCreditsResponse(overrides = {}) {
   return {
     credits: {
@@ -67,10 +67,10 @@ function makeWhoamiResponse() {
   return {
     success: true,
     user: {
-      id: "bd41f48a-...",
-      name: "ec812",
-      email: "ec812@me.com",
-      userName: "ec812",
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "Fixture User",
+      email: "fixture-user@example.invalid",
+      userName: "fixture-user",
     },
     org: null,
   };
@@ -103,8 +103,8 @@ function setAuth(ctx, apiKey) {
     AUTH_FILE,
     JSON.stringify({
       apiKey: apiKey || "user_test_key_abc123",
-      userId: "bd41f48a-f075-4850-b2f4-b251bd841a09",
-      userName: "ec812",
+      userId: "00000000-0000-4000-8000-000000000001",
+      userName: "fixture-user",
     }),
   );
 }
@@ -139,17 +139,88 @@ describe("command-code plugin", () => {
     ]);
   });
 
-  it("throws when auth file is missing", async () => {
+  it.each(["windows", "linux", "darwin"])("gives a safe login command when auth is missing on %s", async (platform) => {
     var ctx = makePluginTestContext();
+    ctx.app.platform = platform;
     var plugin = await loadPlugin();
-    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in");
+    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in. Run `command-code login` to authenticate.");
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
   });
 
-  it("throws when auth file is present but api key is empty", async () => {
+  it("gives the same safe login command when the Windows auth file key is empty", async () => {
     var ctx = makePluginTestContext();
+    ctx.app.platform = "windows";
     ctx.host.fs.writeText(AUTH_FILE, JSON.stringify({ apiKey: "", userId: "test" }));
     var plugin = await loadPlugin();
-    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in");
+    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in. Run `command-code login` to authenticate.");
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "   "])("does not inherit machine credentials for an additional account with key %j", async (key) => {
+    const ctx = makePluginTestContext();
+    ctx.account = { instanceId: "command-code:work", baseProviderId: "command-code" };
+    ctx.util.providerApiKey = vi.fn(() => key);
+    setAuth(ctx, "fixture-base-file-key");
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists);
+    ctx.host.fs.readText = vi.fn(ctx.host.fs.readText);
+    ctx.host.env.get.mockImplementation(name => name === "COMMAND_CODE_API_KEY" ? "fixture-base-env-key" : null);
+    mockEndpoints(ctx, makeCreditsResponse(), makeUsageSummaryResponse(), makeSubscriptionResponse());
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow("No saved Command Code API key for this account");
+    expect(ctx.host.env.get).not.toHaveBeenCalled();
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled();
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled();
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
+  });
+
+  it.each(["command-code", "command-code:work"])("prioritizes the saved account key for %s", async (instanceId) => {
+    const ctx = makePluginTestContext();
+    ctx.account = { instanceId, baseProviderId: "command-code" };
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key");
+    setAuth(ctx, "fixture-base-file-key");
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists);
+    ctx.host.env.get.mockReturnValue("fixture-base-env-key");
+    mockEndpoints(ctx, makeCreditsResponse(), makeUsageSummaryResponse(), makeSubscriptionResponse());
+    (await loadPlugin()).probe(ctx);
+    expect(ctx.host.http.request.mock.calls.every(([opts]) => opts.headers.Authorization === "Bearer fixture-saved-key")).toBe(true);
+    expect(ctx.host.env.get).not.toHaveBeenCalled();
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled();
+  });
+
+  it.each([["command-code", 401], ["command-code", 403], ["command-code:work", 401], ["command-code:work", 403]])(
+    "gives saved-account guidance for %s rejected whoami status %s", async (instanceId, status) => {
+    const ctx = makePluginTestContext();
+    ctx.account = { instanceId, baseProviderId: "command-code" };
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key");
+    ctx.host.env.get.mockReturnValue("fixture-base-env-key");
+    ctx.host.http.request.mockReturnValue({ status, bodyText: "{}" });
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow("Command Code API key rejected. Update this account's saved API key.");
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-saved-key");
+    expect(ctx.host.env.get).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403])("gives base account recovery guidance for rejected whoami status %s", async (status) => {
+    const ctx = makePluginTestContext();
+    ctx.account = { instanceId: "command-code", baseProviderId: "command-code" };
+    setAuth(ctx, "fixture-base-file-key");
+    ctx.host.env.get.mockImplementation(name => name === "COMMAND_CODE_API_KEY" ? "fixture-base-env-key" : null);
+    ctx.host.http.request.mockReturnValue({ status, bodyText: "{}" });
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow("Command Code API key rejected. Run `command-code login` or check COMMAND_CODE_API_KEY.");
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-base-env-key");
+  });
+
+  it("retains base auth-file fallback when the environment key is blank", async () => {
+    const ctx = makePluginTestContext();
+    ctx.account = { instanceId: "command-code", baseProviderId: "command-code" };
+    setAuth(ctx, "fixture-base-file-key");
+    ctx.host.env.get.mockImplementation(name => name === "COMMAND_CODE_API_KEY" ? "  " : null);
+    mockEndpoints(ctx, makeCreditsResponse(), makeUsageSummaryResponse(), makeSubscriptionResponse());
+    (await loadPlugin()).probe(ctx);
+    expect(ctx.host.http.request.mock.calls.every(([opts]) => opts.headers.Authorization === "Bearer fixture-base-file-key")).toBe(true);
   });
 
   it("throws when API is unreachable", async () => {
@@ -160,6 +231,16 @@ describe("command-code plugin", () => {
     });
     var plugin = await loadPlugin();
     expect(function () { plugin.probe(ctx); }).toThrow("Command Code API unreachable");
+  });
+
+  it.each([{ status: 500, bodyText: "{}" }, { status: 200, bodyText: "not-json" }])(
+    "preserves non-auth whoami failure behavior for %j", async (response) => {
+    const ctx = makePluginTestContext();
+    setAuth(ctx, "fixture-base-file-key");
+    ctx.host.http.request.mockReturnValue(response);
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow("Command Code API unreachable. Check your connection.");
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
   });
 
   it("returns progress bar with correct percentage from real API values", async () => {
