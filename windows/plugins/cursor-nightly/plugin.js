@@ -1601,6 +1601,8 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
 
   function attachCursorTranscriptActivity(ctx, result) {
     if (!result || !Array.isArray(result.lines)) return result
+    // Local agent transcripts are machine-wide, not scoped to a saved remote account.
+    if (ctx.account?.instanceId && ctx.account.instanceId !== cursorBaseProviderId(ctx)) return result
     var daily = queryCursorTranscriptDaily(ctx)
     if (!daily || !daily.length) return result
     var displayName = cursorAccountDisplayName(ctx)
