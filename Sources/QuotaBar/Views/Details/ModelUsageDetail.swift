@@ -13,6 +13,7 @@ struct ModelUsageDetail: View {
     var onHoverChange: (Bool) -> Void
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(UsagePresentationSettings.fullModelIDsKey) private var showFullIDs = false
     @Environment(\.hoverPopoverMaxHeight) private var maxHeight
     @State private var otherExpanded = false
     /// The popover's height with Other folded, measured before it can be expanded. Every open
@@ -59,6 +60,10 @@ struct ModelUsageDetail: View {
 
     private var fullList: some View {
         let models = breakdown.models.flatMap { $0.presentedRows() }.sorted(by: ModelUsageEntry.ranksBefore)
+        let contributors = models.map(Self.otherContributors(for:))
+        let names = ModelDisplayName.labels(
+            for: models.map(\.model) + contributors.flatMap { $0.map(\.model) }, showFullIDs: showFullIDs
+        )
         let usesSpend = ModelSpendShares(models) != nil
         let aggregateTokenCountSaturated = breakdown.tokenCountSaturated == true
         let sharesAreReliable = Self.sharesAreReliable(
@@ -80,9 +85,10 @@ struct ModelUsageDetail: View {
                 let hasShare = sharesAreReliable && (!usesSpend || models[index].costUSD != nil)
                 modelRow(
                     models[index],
+                    names: names,
                     share: hasShare ? shares[index] : nil,
                     percent: hasShare ? percents[index] : nil,
-                    contributors: Self.otherContributors(for: models[index])
+                    contributors: contributors[index]
                 )
             }
             if !sharesAreReliable {
@@ -97,15 +103,15 @@ struct ModelUsageDetail: View {
     /// Model name / cost on top, share percent / tokens beneath. The Other row can add a compact
     /// contributor line below its label; the percent line answers what the bar can't say precisely.
     private func modelRow(
-        _ model: ModelUsageEntry, share: Double?, percent: Int?, contributors: [ModelUsageVariant]
+        _ model: ModelUsageEntry, names: [String: ModelDisplayName],
+        share: Double?, percent: Int?, contributors: [ModelUsageVariant]
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(model.model)
+                    ModelNameText(name: names[model.model] ?? .init(title: model.model))
                         .font(.system(size: density.supportingPointSize, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
                     if !contributors.isEmpty {
                         Button {
                             withAnimation(Motion.spring) {
@@ -171,7 +177,8 @@ struct ModelUsageDetail: View {
                 // popover past the screen edge; a short list hugs its rows.
                 ModelContributorList(
                     contributors: contributors,
-                    maxHeight: Self.contributorListHeight(available: maxHeight, foldedHeight: foldedHeight)
+                    maxHeight: Self.contributorListHeight(available: maxHeight, foldedHeight: foldedHeight),
+                    names: names
                 )
                 .font(.system(size: density.supportingPointSize - 1))
                 .padding(.top, 5)
@@ -279,6 +286,7 @@ struct ModelUsageDetail: View {
 struct ModelContributorList: View {
     let contributors: [ModelUsageVariant]
     let maxHeight: CGFloat
+    var names: [String: ModelDisplayName]? = nil
 
     var body: some View {
         ScrollView(.vertical) {
@@ -291,12 +299,12 @@ struct ModelContributorList: View {
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let labels = names ?? ModelDisplayName.labels(for: contributors.map(\.model))
+        return VStack(alignment: .leading, spacing: 5) {
             ForEach(contributors, id: \.model) { contributor in
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(contributor.model)
+                    ModelNameText(name: labels[contributor.model] ?? .init(title: contributor.model))
                         .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 6) {
                         if let cost = contributor.costUSD {
                             Text(ModelUsageDetail.costText(cost, incomplete: contributor.hasIncompleteCost))

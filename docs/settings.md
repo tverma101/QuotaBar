@@ -74,7 +74,7 @@ All three alerts default off. The first time you turn one on, QuotaBar asks for 
 | Setting | Options | What it does |
 |---|---|---|
 | Hide From Screen Share | On / Off | Off (default). On replaces the menu bar strip with the QuotaBar icon and wordmark while your screen is being shared or recorded, and restores your starred metrics the moment the capture ends. See [Menu bar](menu-bar.md#hiding-usage-while-screen-sharing). |
-| Hide Account Names | On / Off | On (default). Masks account names across the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal or re-hide a name for this view. |
+| Hide Account Names | On / Off | On (default). Masks account names across the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Customize row accessibility labels also respect this setting. Click an interactive mask to reveal or re-hide a name for this view. |
 | Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing; a daily activity ping still runs in builds with an analytics token configured, and the standard build sends nothing. Crash reports are never sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
 
 ### iCloud Sync
@@ -89,7 +89,36 @@ time; it also reports unavailable iCloud, loading, write, and malformed-file sta
 
 ## Tools & Support
 
+### Saved Layouts
+
+Save up to eight named layouts on this computer from **Tools & Support → Saved Layouts**.
+Use **Review** to see which providers are available, then **Apply Saved Layout** to switch.
+Saved layouts include custom cards and account-specific placement on this device.
+After a switch, **Review Previous Layout** recovers the settings and layout it replaced, even
+after you quit and reopen QuotaBar. Saved copies stay available when you reset your current layout.
+
+### Customization Profile
+
+Use **Export Profile…** to save your appearance, dashboard display choices, spend periods, and
+compatible provider layout in a JSON file. On another Mac or in the Windows Modern layout, open
+**Settings → Tools & Support → Import Profile…**. Review the compatible and skipped entries, then choose
+**Apply Profile**. Export the receiving device's profile first if you want to restore its portable choices later.
+
+Profiles carry provider order, enabled state, menu bar or tray visibility, and supported metric visibility,
+order, On Demand placement, and pins for Claude, Codex, Cursor, and Devin. QuotaBar uses a base provider
+when one is present, or a single matching Claude or Codex account. It skips ambiguous matches and metrics
+the receiving device cannot display. Windows supports spend periods up to 90 days.
+
+Account identity, sign-ins, saved usage, [local model names](dashboard.md#model-names),
+privacy preferences, and alerts stay on their original device.
+You can open an older QuotaBar CLI layout through the same import preview. Local entries from that file
+are skipped.
+
+### Other Tools
+
 The **Command Line** section manages the terminal helper. **Advanced** contains the logging and reset controls.
+The [macOS CLI settings](cli.md#settings-on-macos) also let you choose which screen opens, select
+report periods, and configure model lists.
 
 | Setting | Options | What it does |
 |---|---|---|
@@ -100,7 +129,7 @@ The **Command Line** section manages the terminal helper. **Advanced** contains 
 
 See [Logging](development/logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
 
-**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, restores the default Combine Accounts preference, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
+**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, restores the default Combine Accounts preference, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
 
 The reset keeps your analytics choice, credentials, registered Codex home paths, and cached usage. Turning off iCloud Sync removes this Mac's synced history from shared iCloud data. Other Macs keep their own history.
 
@@ -126,7 +155,7 @@ The app version shows in the popover footer.
 
 Your settings normally carry across updates — layout, stars, preferences, and the menu-bar shortcut stay put. When an update changes how a setting is stored, the app upgrades it in place on launch, stepping through any in-between versions if you skipped a few. (Earlier betas wiped all settings on every update; that no longer happens.)
 
-Optional providers now require a manual toggle in Customize; updates never turn them on just because a local login exists. This release keeps recorded Customize choices and enabled provider cards that can be identified from saved account records, leaves currently enabled core defaults on, and turns off optional cards older versions enabled only through credential detection. Freebuff stays on when it was already enabled; a new default turns it on only when saved provider history shows it was unseen and not explicitly disabled. When older settings leave an optional provider's choice ambiguous, it stays off unless a Customize choice was recorded. New installs start with Claude, Codex, Grok Build, and Freebuff on. See [Which Providers Are On](provider-enablement.md).
+Optional providers now require a manual toggle in Customize; updates never turn them on just because a local login exists. This release keeps recorded Customize choices and enabled provider cards that can be identified from saved account records, leaves currently enabled core defaults on, and turns off optional cards older versions enabled only through credential detection. Freebuff stays on when it was already enabled. When older settings leave an optional provider's choice ambiguous, it stays off unless a Customize choice was recorded. New installs start with Claude, Codex, and Grok Build on. See [Which Providers Are On](provider-enablement.md).
 
 ## Windows
 
@@ -137,12 +166,14 @@ Modern dashboard, then choose a page. **Esc** or the back button returns to the 
 |---|---|
 | **General** | Start on login, start hidden, keyboard shortcut, updates |
 | **Appearance** | Theme (including Glass), panel style, shadow color, layout, density, interface scale, time format, language, animations |
-| **System Tray** | Icon style, which reading the tray follows, Codex tray visibility |
-| **Usage & Spend** | Used or left, refresh interval, reset times, currency, spend card |
+| **System Tray** | Icon style, which reading the tray follows, Codex tray visibility, low-usage snooze |
+| **Usage & Spend** | Used or left, reset times, pacing, refresh interval, currency, spend card, saved usage visibility |
 | **Notifications** | Usage alerts, threshold, sound, pace and spike alerts |
 | **Accounts** | Add, rename, reorder, turn off, or remove accounts; Codex automatic resets |
 | **Privacy & History** | Account names, screen sharing, saved usage history, export and clear |
-| **Tools & Support** | Local API, logs, issue reports, reset all settings |
+| **Tools & Support** | Saved layouts, customization profiles, local API, logs, issue reports, reset all settings |
+
+Saved-history CSV exports treat formula-looking labels and account text as text (the raw CSV may include a leading apostrophe). Numeric amounts are unchanged.
 
 The names and order follow macOS where both apps have the setting. In **Appearance**, **Panel Style**
 offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls the Offset style. Glass takes
@@ -155,6 +186,11 @@ The Classic layout keeps its own Settings screen, with **General**, **Tray**, **
 In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
 meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar
 chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Settings → System Tray → Hide All Codex Accounts** applies to every Codex account, including accounts you add later.
+
+Turn on **Snooze Low Usage** to hide a subscription’s tray reading when a selected meter has
+little or no usage left. The reading returns when its quota resets or recovers. In a provider’s
+**Customize** detail, **Snooze Options** lets you opt that subscription out or snooze it manually
+until its next reset. Snoozing leaves the dashboard card and background refreshes active.
 
 Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
 the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon

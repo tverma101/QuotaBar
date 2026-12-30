@@ -59,30 +59,44 @@ final class WidgetUsagePeriodTests: XCTestCase {
         XCTAssertTrue(row.isZeroUsage && row.isUsagePeriod)
     }
 
-    func testUnknownModelWarningTooltipSingularAndPlural() {
-        var single = WidgetData(title: "Today", icon: .providerMark("cursor"), kind: .dollars, used: 0, limit: nil,
-                                values: [MetricValue(number: 1.0, kind: .dollars)])
-        single.unknownModels = ["GLM 5.2"]
-        XCTAssertTrue(single.hasUnknownModels)
-        XCTAssertEqual(single.unknownModelTooltip,
-                       "Unknown model found\n- GLM 5.2\nDisplayed cost includes priced usage only.")
+    func testSpendValueShowsPricingDetailsWithOrWithoutAbbreviatedFigures() {
+        var row = WidgetData(title: "7 Days", icon: .providerMark("cursor"), kind: .dollars, used: 0,
+                             limit: nil, values: [MetricValue(number: 1, kind: .dollars, isLowerBound: true)])
+        row.isUsagePeriod = true
+        row.unknownModels = ["GLM 5.2", "Some Other Model"]
+        let pricingNote = "Unpriced Models\n- GLM 5.2\n- Some Other Model\nOnly priced usage contributes to the cost."
+        XCTAssertEqual(row.unboundedDetail, "≥$1.00")
+        XCTAssertEqual(row.unboundedValueTooltip, pricingNote)
 
-        var many = single
-        many.unknownModels = ["GLM 5.2", "Some Other Model"]
-        XCTAssertEqual(many.unknownModelTooltip,
-                       "Unknown models found\n- GLM 5.2\n- Some Other Model\nDisplayed cost includes priced usage only.")
+        row.values[0].number = 0
+        XCTAssertEqual(row.unboundedDetail, "≥$0.00")
+        XCTAssertEqual(row.unboundedValueTooltip, pricingNote)
+
+        row.values[0].number = 1
+        row.values.append(MetricValue(number: 1500, kind: .count, label: "tokens"))
+        row.valueTooltipNote = WidgetData.cursorUsageHistoryNote
+        XCTAssertEqual(row.unboundedValueTooltip, "≥$1.00 · 1,500 tokens\n\(WidgetData.cursorUsageHistoryNote)\n\(pricingNote)")
     }
 
-    func testNoUnknownModelsLeavesTriangleOff() {
+    func testSpendValueOmitsPricingDetailsWhenPricedOrUnavailable() {
         var row = WidgetData(title: "Yesterday", icon: .providerMark("cursor"), kind: .dollars, used: 0, limit: nil,
                              values: [MetricValue(number: 1.0, kind: .dollars)])
-        XCTAssertFalse(row.hasUnknownModels)
-        XCTAssertNil(row.unknownModelTooltip)
-        // A no-data tile never raises the warning even if names somehow rode along.
+        XCTAssertNil(row.unboundedValueTooltip)
         row.unknownModels = ["GLM 5.2"]
+        row.valueTooltipNote = WidgetData.cursorUsageHistoryNote
         row.hasData = false
-        XCTAssertFalse(row.hasUnknownModels)
-        XCTAssertNil(row.unknownModelTooltip)
+        XCTAssertNil(row.unboundedValueTooltip)
+    }
+
+    func testZeroCostTileDoesNotCallFreeUsageIdle() {
+        var row = WidgetData(title: "Today", icon: .providerMark("codex"), kind: .dollars, used: 0, limit: nil,
+                             values: [MetricValue(number: 0, kind: .dollars),
+                                      MetricValue(number: 200, kind: .count, label: "tokens")])
+        row.isUsagePeriod = true
+        row.selection = .kind(.dollars)
+        XCTAssertEqual(row.unboundedDetail, "$0.00")
+        XCTAssertFalse(row.isZeroUsage)
+        XCTAssertNil(row.unboundedValueTooltip)
     }
 
     func testZeroSpendPeriodWithSourceNoteKeepsTheNoUsageTooltip() {

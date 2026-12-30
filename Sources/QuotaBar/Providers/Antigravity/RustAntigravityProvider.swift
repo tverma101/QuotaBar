@@ -1,7 +1,7 @@
 import Foundation
 
-/// Production Antigravity runtime. Language-server discovery, Keychain/Cloud Code credentials,
-/// quota summary parsing, and the conversation-database accounting fold all run in
+/// Production Antigravity runtime. The official `agy usage --json` command and the
+/// conversation-database accounting fold run in
 /// `Rust/quotabar-engine/src/providers/antigravity`; this type owns only the SwiftUI identity and
 /// widget descriptors. `AntigravityProvider` remains the Swift test oracle.
 @MainActor
@@ -21,20 +21,16 @@ final class RustAntigravityProvider: ProviderRuntime {
                 estimatedCost: true,
                 sourceNote: Self.usageSourceNote
             )
-        // Public builds read limits from `agy usage --json`; the rows hide while `agy` is missing.
-        let access = AntigravityQuotaAccess.current
-        guard access.showsLimitRows else {
-            return [history] + WidgetDescriptor.spendTiles(provider: provider)
-        }
+        // Limits come from `agy usage --json`; the rows hide while `agy` is missing.
         return [
-            hidingWhenEmptyWithoutLiveSource(
-                .percent(id: AntigravityMetric.geminiID, provider: provider, title: AntigravityMetric.sessionLabel, sessionStartSignal: .zeroUsage)
-                    .exportingLimit("geminiSession", unit: "percent")
-                    .showingFractionalPercentAtEdges(), access: access),
-            hidingWhenEmptyWithoutLiveSource(
-                .percent(id: AntigravityMetric.geminiWeeklyID, provider: provider, title: AntigravityMetric.weeklyLabel)
-                    .exportingLimit("geminiWeekly", unit: "percent")
-                    .showingFractionalPercentAtEdges(), access: access),
+            .percent(id: AntigravityMetric.geminiID, provider: provider, title: AntigravityMetric.sessionLabel, sessionStartSignal: .zeroUsage)
+                .exportingLimit("geminiSession", unit: "percent")
+                .hidingWhenEmpty()
+                .showingFractionalPercentAtEdges(),
+            .percent(id: AntigravityMetric.geminiWeeklyID, provider: provider, title: AntigravityMetric.weeklyLabel)
+                .exportingLimit("geminiWeekly", unit: "percent")
+                .hidingWhenEmpty()
+                .showingFractionalPercentAtEdges(),
             .percent(id: AntigravityMetric.argonWeeklyID, provider: provider, title: AntigravityMetric.argonWeeklyLabel)
                 .exportingLimit("argonWeekly", unit: "percent")
                 .hidingWhenEmpty()
@@ -49,12 +45,6 @@ final class RustAntigravityProvider: ProviderRuntime {
                 .showingFractionalPercentAtEdges(),
             history
         ] + WidgetDescriptor.spendTiles(provider: provider)
-    }
-
-    /// Without a private live source the Session and Weekly rows depend on `agy` being installed and
-    /// signed in, so they hide instead of showing an empty meter.
-    private func hidingWhenEmptyWithoutLiveSource(_ descriptor: WidgetDescriptor, access: AntigravityQuotaAccess) -> WidgetDescriptor {
-        access.readsLiveQuota ? descriptor : descriptor.hidingWhenEmpty()
     }
 
     func hasLocalCredentials() async -> Bool {

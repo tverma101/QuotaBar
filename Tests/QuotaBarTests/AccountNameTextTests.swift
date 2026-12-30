@@ -3,6 +3,19 @@ import XCTest
 @testable import QuotaBar
 
 final class AccountNameTextTests: XCTestCase {
+    func testSynthesizedProviderLabelsHonorAccountNamePrivacy() {
+        XCTAssertEqual(
+            AccountNameText.accessibleName("Codex — team — east", maskEnabled: true),
+            "Codex, account name hidden"
+        )
+        XCTAssertEqual(
+            AccountNameText.accessibleName("Codex — team — east", maskEnabled: false),
+            "Codex — team — east"
+        )
+        XCTAssertEqual(AccountNameText.accessibleName("Codex", maskEnabled: true), "Codex")
+        XCTAssertEqual(AccountNameText.accessibleName("Claude — ", maskEnabled: true), "Claude — ")
+    }
+
     func testOrdinaryProviderNameCarriesNoAccountSuffix() {
         XCTAssertNil(AccountNameText.splitAccountSuffix("Claude"))
         XCTAssertNil(AccountNameText.splitAccountSuffix("Codex"))

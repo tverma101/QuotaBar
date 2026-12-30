@@ -10,6 +10,7 @@
 use super::store::{self, DatabaseRead, DatabaseStamp};
 use super::{model_name, ReadIssue, Reading, Sample, ScanWindow};
 use crate::context::{CancelToken, Cancelled};
+use crate::providers::opencode::auth;
 use crate::sqlite;
 use rusqlite::params;
 use std::path::{Path, PathBuf};
@@ -35,28 +36,64 @@ const RESPONSES: &str = "\
       AND typeof(json_extract(m.data, '$.time.streamed')) = 'integer' \
       AND json_extract(m.data, '$.time.streamed') >= ?2";
 
-/// Every `opencode*.db` in OpenCode's data folder (one per release channel), like the usage
-/// provider: `$OPENCODE_DATA_DIR`, else `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`.
-pub(super) fn databases(home: &Path, environment: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let configured = |name: &str| environment(name).filter(|value| !value.trim().is_empty());
-    let directory = configured("OPENCODE_DATA_DIR")
-        .map(|value| crate::paths::expand_home(value.trim()))
-        .or_else(|| {
-            configured("XDG_DATA_HOME")
-                .map(|value| crate::paths::expand_home(value.trim()).join("opencode"))
-        })
-        .unwrap_or_else(|| home.join(".local/share/opencode"));
-    let Ok(entries) = std::fs::read_dir(&directory) else {
-        return Vec::new();
+/// Use the same primary and additional profile databases as OpenCode usage accounting.
+pub(super) fn databases(
+    home: &Path,
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<PathBuf>, auth::AuthError> {
+    databases_for_platform(home, environment, cfg!(windows))
+}
+
+fn databases_for_platform(
+    home: &Path,
+    environment: &dyn Fn(&str) -> Option<String>,
+    is_windows: bool,
+) -> Result<Vec<PathBuf>, auth::AuthError> {
+    let directory = auth::data_directory(home, environment);
+    use crate::providers::opencode::locations;
+    let configured = environment("QUOTABAR_OPENCODE_HISTORY_DIRS");
+    let mut files = if is_windows {
+        let roots = locations::windows_history_dirs(
+            environment("OPENCODE_DATA_DIR").as_deref(),
+            environment("XDG_DATA_HOME")
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(Path::new),
+            Some(home),
+            environment("LOCALAPPDATA").as_deref().map(Path::new),
+            configured.as_deref(),
+        )
+        .map_err(|e| auth::AuthError::CredentialsUnreadable(e.into()))?;
+        match roots.split_first() {
+            Some((first, rest)) => auth::history_databases(first, rest)?,
+            None => Vec::new(),
+        }
+    } else {
+        let additional: Vec<_> = configured
+            .as_deref()
+            .unwrap_or_default()
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(crate::paths::expand_home)
+            .collect();
+        auth::history_databases(&directory, &additional)?
     };
-    let mut paths: Vec<_> = entries
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
-            (name.starts_with("opencode") && name.ends_with(".db")).then(|| directory.join(name))
-        })
-        .collect();
-    paths.sort();
-    paths
+    if let Some(db) =
+        locations::database_override(environment("OPENCODE_DB").as_deref(), &directory)
+    {
+        let canonical = db
+            .canonicalize()
+            .map_err(|e| auth::AuthError::CredentialsUnreadable(e.to_string()))?;
+        if !files
+            .iter()
+            .any(|p| p == &db || p.canonicalize().is_ok_and(|v| v == canonical))
+        {
+            files.push(canonical);
+        }
+    }
+    Ok(files)
 }
 
 pub(super) fn scan(
@@ -128,7 +165,7 @@ enum Read {
 /// Every timed call since `since_ms`. Calls dated in the future are included, because the result can
 /// be reused once their time comes; `Reading::add` leaves them out until then.
 fn read(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Read, Cancelled> {
-    let connection = match sqlite::open_read_only_within(path, QUERY_BUDGET) {
+    let connection = match sqlite::open_read_only_for_scan(path, true, QUERY_BUDGET) {
         Ok(Some(connection)) => connection,
         Ok(None) => return Ok(Read::Missing),
         Err(_) => return Ok(Read::Failed(Vec::new())),
@@ -167,4 +204,47 @@ fn read(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Read, Cancel
         Err(error) if error.to_string().contains("no such table") => Read::Unsupported,
         Err(_) => Read::Failed(samples),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_speed_scan_includes_localappdata_and_opencode_db_override() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let local_app_data = root.path().join("LocalAppData");
+        let local_opencode = local_app_data.join("opencode");
+        std::fs::create_dir_all(&local_opencode).unwrap();
+        let local_db = local_opencode.join("opencode.db");
+        std::fs::write(&local_db, b"fixture").unwrap();
+        let custom_db = root.path().join("custom.sqlite");
+        std::fs::write(&custom_db, b"fixture").unwrap();
+
+        let env = |name: &str| match name {
+            "LOCALAPPDATA" => Some(local_app_data.to_string_lossy().into_owned()),
+            "OPENCODE_DB" => Some(custom_db.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let found = databases_for_platform(&home, &env, true).unwrap();
+        assert!(found.contains(&local_db), "{found:?}");
+        assert!(
+            found.contains(&custom_db.canonicalize().unwrap()),
+            "{found:?}"
+        );
+
+        // Explicit OPENCODE_DATA_DIR must suppress the default LOCALAPPDATA fallback.
+        let explicit = root.path().join("explicit");
+        std::fs::create_dir_all(&explicit).unwrap();
+        let explicit_db = explicit.join("opencode.db");
+        std::fs::write(&explicit_db, b"fixture").unwrap();
+        let env_explicit = |name: &str| match name {
+            "OPENCODE_DATA_DIR" => Some(explicit.to_string_lossy().into_owned()),
+            "LOCALAPPDATA" => Some(local_app_data.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let found_explicit = databases_for_platform(&home, &env_explicit, true).unwrap();
+        assert_eq!(found_explicit, vec![explicit_db]);
+    }
 }

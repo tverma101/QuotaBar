@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.7.11
+
+This update fixes missing and stale usage in the Windows app.
+
+### Windows
+
+- Keep showing local token usage for Claude, Codex and Grok when sign-in or the limits request fails, with the reason beside it. Codex API-key users now see their tokens. [#325](https://github.com/tverma101/QuotaBar/pull/325)
+- Mark providers that are on this PC but turned off as **Setup found** in Customize. [#325](https://github.com/tverma101/QuotaBar/pull/325)
+- Clear old usage as soon as a login changes or is removed, and allow saved logins to be removed. [#325](https://github.com/tverma101/QuotaBar/pull/325)
+- Keep the last measured quota during rate limits, and refresh again after sleep or reconnecting. [#325](https://github.com/tverma101/QuotaBar/pull/325)
+- Save Codex and Grok days to Usage History, keep tokens for Codex models without a price, and count Hermes reasoning tokens once. [#325](https://github.com/tverma101/QuotaBar/pull/325)
+- Restore damaged settings from a backup, make tray **Restart** work when the panel stops responding, and close the bundled CLI before updating or uninstalling. [#325](https://github.com/tverma101/QuotaBar/pull/325)
+
 ## v0.7.10-beta.6
 
 This prerelease includes the Windows 11 x64 installer. Users on the public v0.7.2 beta need to run the new setup once to start receiving in-app updates. [Download and SHA-256 checksums](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)
@@ -32,7 +45,7 @@ This beta ships the Windows x64 installer. Its download has been retired.
 - Windows x64 tray app with a per-user installer, provider settings, and a bundled CLI. [#50](https://github.com/tverma101/QuotaBar/pull/50) by @tverma101
 - Open GitHub Releases from About QuotaBar for downloads and manual updates. [#50](https://github.com/tverma101/QuotaBar/pull/50) by @tverma101
 - Group Codex accounts under one menu-bar icon. [#22](https://github.com/tverma101/QuotaBar/pull/22) by @tverma101
-- Show provider usage imported from VM Box on macOS. [#29](https://github.com/tverma101/QuotaBar/pull/29) by @tverma101
+- Added an external machine-local usage receipt importer on macOS (subsequently removed from the public app). [#29](https://github.com/tverma101/QuotaBar/pull/29) by @tverma101
 - Blur macOS account names by default and reveal them on click. [#38](https://github.com/tverma101/QuotaBar/pull/38) by @tverma101
 
 ### Bug Fixes

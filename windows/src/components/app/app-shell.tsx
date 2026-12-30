@@ -215,6 +215,9 @@ export function AppShell({
                   settingsPlugins={settingsPlugins}
                   compactSettings={compactPopover}
                   selectedPlugin={selectedPlugin}
+                  updateStatus={updateStatus}
+                  onUpdateCheck={onUpdateCheck}
+                  onUpdateInstall={onUpdateInstall}
                 />
               </ClassicScrollArea>
             </div>

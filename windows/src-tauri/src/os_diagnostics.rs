@@ -14,8 +14,11 @@ pub struct OsDiagnostics {
 #[cfg(any(target_os = "linux", test))]
 fn unquote_os_release_value(raw: &str) -> String {
     let t = raw.trim();
-    if (t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')) {
-        t[1..t.len().saturating_sub(1)].to_string()
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"'))
+            || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        t[1..t.len() - 1].to_string()
     } else {
         t.to_string()
     }
@@ -117,5 +120,13 @@ mod tests {
     #[test]
     fn unquote_strips_double_quotes() {
         assert_eq!(unquote_os_release_value("\"Ubuntu 24.04 LTS\""), "Ubuntu 24.04 LTS");
+    }
+
+    #[test]
+    fn unquote_handles_single_quote_characters_without_panicking() {
+        assert_eq!(unquote_os_release_value("\""), "\"");
+        assert_eq!(unquote_os_release_value("'"), "'");
+        assert_eq!(unquote_os_release_value("\"\""), "");
+        assert_eq!(unquote_os_release_value("'Ubuntu'"), "Ubuntu");
     }
 }

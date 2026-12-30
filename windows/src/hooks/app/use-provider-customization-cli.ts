@@ -5,7 +5,8 @@ import type { PluginCustomization } from "@/hooks/app/use-modern-customize"
 import { isMetricOnDemand } from "@/lib/metric-display"
 import { buildMetricDescriptors, type MetricDescriptor } from "@/lib/metric-registry"
 import { applyDashboardMetricToggle } from "@/lib/modern-layout"
-import { getProviderDisplayName } from "@/lib/settings"
+import { getProviderDisplayName, loadTokenSpeedModelLimit, TOKEN_SPEED_MODEL_LIMITS } from "@/lib/settings"
+import { useGenerationSpeedStore } from "@/stores/generation-speed-store"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
@@ -91,6 +92,28 @@ export async function applyProviderCustomization(request: Request, apply: Apply,
   return [describe(id, true)]
 }
 
+const modelLimitId = "token-speed-model-limit"
+
+export async function applyDesktopSettings(request: Request) {
+  if (request.action !== "settings-list" && request.id !== modelLimitId) throw new Error("Unknown setting ID.")
+  let value
+  switch (request.action) {
+    case "settings-list":
+    case "settings-get":
+      value = await loadTokenSpeedModelLimit()
+      break
+    case "settings-set": {
+      const limit = TOKEN_SPEED_MODEL_LIMITS.find((item) => String(item) === request.value)
+      if (limit === undefined) throw new Error("Choose 3, 4, 5, 10 or 20 model rows.")
+      await useGenerationSpeedStore.getState().setModelLimit(limit)
+      value = limit
+      break
+    }
+    default: throw new Error("Unknown settings action.")
+  }
+  return [{ id: modelLimitId, title: "Token Speed Model Limit", value: String(value), choices: TOKEN_SPEED_MODEL_LIMITS.map(String) }]
+}
+
 export function useProviderCustomizationCLI(ready: boolean, apply: Apply, trayChanged: () => void, states: Parameters<typeof buildMetricDescriptors>[2]) {
   const handlers = useRef({ apply, trayChanged, states })
   handlers.current = { apply, trayChanged, states }
@@ -106,9 +129,13 @@ export function useProviderCustomizationCLI(ready: boolean, apply: Apply, trayCh
         for (const job of jobs) {
           let response: object
           try {
-            const providers = await applyProviderCustomization(job.request, handlers.current.apply, handlers.current.states)
-            if (!["list", "show"].includes(job.request.action)) handlers.current.trayChanged()
-            response = { schema, providers }
+            if (job.request.action.startsWith("settings-")) {
+              response = { schema, settings: await applyDesktopSettings(job.request) }
+            } else {
+              const providers = await applyProviderCustomization(job.request, handlers.current.apply, handlers.current.states)
+              if (!["list", "show"].includes(job.request.action)) handlers.current.trayChanged()
+              response = { schema, providers }
+            }
           } catch (error) {
             response = { schema, error: error instanceof Error ? error.message : String(error) }
           }

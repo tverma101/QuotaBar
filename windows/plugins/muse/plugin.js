@@ -12,6 +12,10 @@
   }
 
   function probe(ctx) {
+    const account = ctx.account
+    if (account && account.instanceId !== account.baseProviderId) {
+      throw "Extra Muse Code accounts need a separate Muse Code login. QuotaBar reads only this PC's local Muse Code history."
+    }
     const daily = JSON.parse(ctx.host.muse.history())
     if (!Array.isArray(daily)) throw "Muse Code history could not be read."
     const now = new Date(ctx.nowIso || Date.now())

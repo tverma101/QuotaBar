@@ -29,6 +29,7 @@ final class LayoutStore {
     }
     /// A compact, temporary provider-order screen opened by dragging a dashboard header.
     var isProviderReorderMode = false
+    var showsQuickActions = false
 
     func showProviderReorder() {
         customizeProviderID = nil
@@ -80,6 +81,7 @@ final class LayoutStore {
 
     /// Close-path navigation reset (no screen-slide morph). See `PopoverNavigationStore.resetForPopoverClose`.
     func resetForPopoverClose() {
+        showsQuickActions = false
         endCoalescedEdit()
         isProviderReorderMode = false
         navigation.resetForPopoverClose()
@@ -121,7 +123,9 @@ final class LayoutStore {
     private(set) var suppressCodexMenuBar: Bool
 
     var showsMenuBarUsage: Bool {
-        didSet { persistence.saveShowsMenuBarUsage(showsMenuBarUsage) }
+        didSet {
+            if showsMenuBarUsage != oldValue { persistence.saveShowsMenuBarUsage(showsMenuBarUsage) }
+        }
     }
 
     /// Whether turned-off providers keep their dashboard cards (with last-known data), their slice of
@@ -218,6 +222,7 @@ final class LayoutStore {
     }
 
     let registry: WidgetRegistry
+    let backendOnlyProviderIDs: Set<String>
     private let persistence: LayoutPersistence
     private let defaultMetricIDs: [String]
     private let defaultPinnedMetricIDs: [String]
@@ -306,16 +311,18 @@ final class LayoutStore {
         defaultPinnedMetricIDs: [String] = DefaultLayout.pinnedMetricIDs,
         migrationBaselinePinnedMetricIDs: [String] = DefaultLayout.migrationBaselinePinnedMetricIDs,
         defaultExpandedMetricIDs: [String] = DefaultLayout.expandedMetricIDs,
+        backendOnlyProviderIDs: Set<String> = [],
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true }
     ) {
         self.registry = registry
+        self.backendOnlyProviderIDs = backendOnlyProviderIDs
         self.providerBundleKey = { CodexAccountPoolSetting.bundleKey(for: $0, defaults: defaults) }
         let persistence = LayoutPersistence(defaults: defaults, storageKey: storageKey)
         self.persistence = persistence
         self.defaultMetricIDs = defaultMetricIDs
         self.defaultPinnedMetricIDs = defaultPinnedMetricIDs
         self.defaultExpandedMetricIDs = defaultExpandedMetricIDs
-        self.isProviderEnabled = isProviderEnabled
+        self.isProviderEnabled = { !backendOnlyProviderIDs.contains($0) && isProviderEnabled($0) }
 
         let initial = LayoutBootstrap.load(
             registry: registry,
@@ -477,6 +484,23 @@ final class LayoutStore {
             defaultExpandedOnEnableIDs: defaultExpandedOnEnableIDs,
             explicitlyEnabledMetricIDs: explicitlyEnabledMetricIDs
         )
+    }
+
+    /// Apply a validated layout edit once, with one sort and one undo entry for the whole profile.
+    func applyLayoutEdit(_ edit: (inout LayoutSnapshot) -> Void) {
+        let before = currentSnapshot()
+        var next = before
+        edit(&next)
+        guard next != before else { return }
+        let providers = registry.orderedProviderIDs(savedOrder: next.providerOrder)
+        let metricOrders = next.metricOrderByProvider
+        next.placed = Self.orderedPlaced(next.placed, providers: providers) { providerID in
+            LayoutOrdering.normalizedMetricIDs(
+                metricOrders[providerID] ?? [], validIDs: registry.descriptors(for: providerID).map(\.id)
+            )
+        }
+        guard next != before else { return }
+        recordingUndoStep { restore(next) }
     }
 
     /// Run a user-facing layout mutation, recording one undo step for it. Snapshots state before the
@@ -826,24 +850,27 @@ final class LayoutStore {
     }
 
     func syncPlacedOrder(persistChanges: Bool = true) {
+        let ordered = Self.orderedPlaced(placed, providers: orderedProviderIDs(), metricOrder: metricOrder(for:))
+        // Only republish when the order actually changed. Persist even when the order stayed the
+        // same because the set of widgets may have changed.
+        if ordered != placed { placed = ordered }
+        if persistChanges { persist() }
+    }
+
+    private static func orderedPlaced(
+        _ placed: [PlacedWidget], providers: [String], metricOrder: (String) -> [String]
+    ) -> [PlacedWidget] {
         let byDescriptor = Dictionary(
             placed.map { ($0.descriptorID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         var ordered: [PlacedWidget] = []
-        for providerID in orderedProviderIDs() {
-            ordered.append(contentsOf: metricOrder(for: providerID).compactMap { byDescriptor[$0] })
+        for providerID in providers {
+            ordered.append(contentsOf: metricOrder(providerID).compactMap { byDescriptor[$0] })
         }
         let orderedIDs = Set(ordered.map(\.id))
         ordered.append(contentsOf: placed.filter { !orderedIDs.contains($0.id) })
-        // Only republish when the order actually changed. `placed` is observable and drives the
-        // dashboard grouping and the refresh loop's provider selection, so a no-op layout change
-        // re-rendered every layout observer for nothing. The persist still runs: the *set* of
-        // widgets may have changed even when the order did not.
-        if ordered != placed {
-            placed = ordered
-        }
-        if persistChanges { persist() }
+        return ordered
     }
 
 }

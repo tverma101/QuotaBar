@@ -87,7 +87,9 @@ Before publishing, install from that image on a clean Mac user profile with Gate
 
 In GitHub Actions, open **Windows CI → Run workflow** and select `main`. Enter the approved beta
 version in `update_version` and leave `qa_version` blank. The version must be newer than the current
-Windows update and must have no Git tag.
+Windows update and must have no Git tag. The workflow checks both before starting the installer
+build, then checks again before publishing. If the version already has a tag, use the GitHub release
+workflow instead.
 
 Windows CI runs the usual tests and installer smoke test with the faster build profile. After those
 pass, **Publish Windows Quick Update** verifies the installer signature and publishes the installer
@@ -108,19 +110,23 @@ For an upgrade rehearsal, run Windows CI manually on the candidate branch with t
 
 ### Automatic updates
 
-Installed Windows apps check QuotaBar's own update feed at launch and every 15 minutes. The feed is
+Installed Windows apps check QuotaBar's own update feed at launch, every 15 minutes, on wake from sleep,
+on network reconnect, and when the user clicks **Check for Updates** in Settings → General. The feed is
 `windows/latest.json` on this repository's `update-feed` branch. When it offers a newer version, the app
 downloads the installer from QuotaBar's GitHub repository and checks its signature against the public key built
-into the app. If the signature does not match, nothing is installed. The footer shows the download, then
-**Ready to update**, which installs the update and restarts QuotaBar. A prompt also offers **Update Now**,
-**Always Update**, or **Later**. With **Always Update** on, a ready update installs once the QuotaBar window
-is closed and restarts in the tray. Each version is tried automatically once; if it is offered again,
-QuotaBar asks instead. The downloaded installer stays
+into the app. If the signature does not match, nothing is installed. The footer and Settings → General show
+download progress, then **Ready to update** / **Update Now**, which installs the update and restarts QuotaBar.
+A prompt also offers **Update Now**, **Always Update**, or **Later**. With **Always Update** on, a ready update
+installs when the QuotaBar window is hidden or closed and any Codex browser sign-in has finished. QuotaBar
+then restarts in the tray. Each version is tried
+automatically once; if it is offered again, QuotaBar asks instead. The downloaded installer stays
 available if a later check offers the same version again or temporarily cannot reach the feed.
+If the feed withdraws or supersedes it, the app releases that staged installer. A check result
+that arrives during an install does not interrupt the install.
 
 Use the workflows to edit the feed. Publishing a GitHub release runs **Update Feed**, which:
 
-- reads the release's installer `.sig`;
+- verifies the exact published installer and its `.sig` against the embedded update key;
 - writes the feed; and
 - refuses to move the feed to an older version.
 
@@ -154,3 +160,11 @@ To repeat the CI smoke test in a disposable user profile, run `./scripts/smoke-i
 Create a draft GitHub release for the approved tag. Attach each tested installer, the Windows installer's `.sig` (the update feed needs it), and a `SHA256SUMS.txt` with the hash of each attached binary. Mark beta releases as prereleases. State the platforms included, link to source build instructions for other platforms, and link to the tagged CI run.
 
 After publishing, download each asset without GitHub credentials and verify the installer hashes against the published checksum file. Link the current installer and release notes in the READMEs, and move the shipped changes from **Unreleased** into their version section in the changelog. [GitHub Releases](https://github.com/tverma101/QuotaBar/releases)
+
+### Website
+
+[QuotaBar on GitHub Pages](https://tverma101.github.io/QuotaBar/) publishes the root of the [`gh-pages` branch](https://github.com/tverma101/QuotaBar/tree/gh-pages). It is a static site with no build step. Keep `.nojekyll` and `pricing_supplement.json` in place.
+
+When a public installer changes, update the Windows link, version, size and release notes in `index.html` on that branch. Check the download against the published checksum. Keep macOS and Linux linked to their build instructions until those platforms ship installers. Quick in-app updates use the separate `update-feed` branch and do not change the public download.
+
+After publishing, confirm the website loads at `/QuotaBar/`, the sample gauge switches providers with the keyboard, and each platform link opens the intended release or guide. Test a narrow screen and both themes. The preview uses sample data and the dashboard screenshots come from the repository’s test fixtures.

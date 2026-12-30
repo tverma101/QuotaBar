@@ -716,7 +716,7 @@ export function makeTrayBarsSvg(args: TrayBarsIconArgs): string {
 
     for (let i = 0; i < n; i += 1) {
       const bar = barsForStyle[i]
-      const barColor = providerColor(bar?.color, foregroundHex)
+      const barColor = trayContrastBrandHex(providerColor(bar?.color, foregroundHex), foregroundHex)
       const y = yOffset + i * (trackH + layout.gap) + 1
       const x = layout.barsX
 

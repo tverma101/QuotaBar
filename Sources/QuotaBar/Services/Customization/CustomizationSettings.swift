@@ -38,15 +38,22 @@ extension CustomizationStores {
 struct CustomizationSetting {
     typealias Failure = ProviderCustomizationCLI.Failure
 
+    enum ProfilePolicy {
+        case portable
+        case localOnly
+        /// Old exports included these choices. Skip them with a note when opening those files.
+        case previouslyPortable
+    }
+
     let title: String
     let options: [String]
-    /// Settings tied to this Mac or to a privacy choice stay out of exported layouts.
-    var portable = true
+    var profilePolicy = ProfilePolicy.portable
     let read: () -> String
     /// Checks a value and returns the change, so an import can check every value before making any.
     let prepare: (String) throws -> () throws -> Void
 
     var name: String { Self.slug(title) }
+    var portable: Bool { profilePolicy == .portable }
 
     static func slug(_ text: String) -> String {
         text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "%" }.joined(separator: "-")
@@ -63,9 +70,10 @@ struct CustomizationSetting {
     // MARK: - Kinds of setting
 
     private static func toggle(
-        _ title: String, portable: Bool = true, get: @escaping () -> Bool, set: @escaping (Bool) throws -> Void
+        _ title: String, profile: ProfilePolicy = .portable,
+        get: @escaping () -> Bool, set: @escaping (Bool) throws -> Void
     ) -> Self {
-        Self(title: title, options: ["on", "off"], portable: portable, read: { get() ? "on" : "off" }) { text in
+        Self(title: title, options: ["on", "off"], profilePolicy: profile, read: { get() ? "on" : "off" }) { text in
             switch text.lowercased() {
             case "on", "true", "yes": { try set(true) }
             case "off", "false", "no": { try set(false) }
@@ -76,41 +84,44 @@ struct CustomizationSetting {
 
     private static func choice<Value: CaseIterable & RawRepresentable & Equatable>(
         _ title: String, _ type: Value.Type = Value.self, label: @escaping (Value) -> String,
+        key: @escaping (String) -> String = CustomizationNames.key,
         get: @escaping () -> Value, set: @escaping (Value) -> Void
     ) -> Self {
         let options = Value.allCases.map { slug(label($0)) }
         return Self(title: title, options: options, read: { slug(label(get())) }) { text in
-            let wanted = CustomizationNames.key(text)
+            let wanted = key(text)
             guard let value = Value.allCases.first(where: {
-                CustomizationNames.key(label($0)) == wanted || CustomizationNames.key("\($0.rawValue)") == wanted
+                key(label($0)) == wanted || key("\($0.rawValue)") == wanted
             }) else { throw Failure("\(title) can be \(options.joined(separator: ", ")), not \"\(text)\".") }
             return { set(value) }
         }
     }
 
     private static func period(
-        _ title: String, _ slot: WritableKeyPath<SpendPeriodSettings, SpendPeriodSettings.Selection>, in store: WidgetDataStore
+        _ title: String, maxDays: Int = SpendPeriodSettings.Selection.dayRange.upperBound,
+        get: @escaping () -> SpendPeriodSettings.Selection, set: @escaping (SpendPeriodSettings.Selection) -> Void
     ) -> Self {
         Self(title: title, options: ["today", "yesterday", "7-days", "30-days", "<number>-days"],
-             read: { slug(store.spendPeriods[keyPath: slot].title) }) { text in
-            var next = store.spendPeriods[keyPath: slot]
-            let key = CustomizationNames.key(text)
-            // The key drops punctuation, so -5 and 1.5 would otherwise read as 5 and 15.
-            let isWhole = text.firstMatch(of: /^\s*-|\d[.,]\d/) == nil
-            let number = isWhole ? Int(key.replacing(/days?$/, with: "").replacing(/^last/, with: "")) : nil
-            switch (key, number) {
-            case ("today", _), (_, 1): next.preset = .today
-            case ("yesterday", _): next.preset = .yesterday
-            case (_, 7): next.preset = .week
-            case (_, 30): next.preset = .month
-            case (_, let days?) where SpendPeriodSettings.Selection.dayRange.contains(days):
-                next.preset = .custom
-                next.customDays = days
+             read: { slug(get().title) }) { text in
+            let key = text.trimmingCharacters(in: .whitespaces).lowercased()
+            let days = key.firstMatch(of: /^(?:last(?: +|-))?([0-9]+)(?:(?: +|-)?days?)?$/)
+                .flatMap { Int($0.1) }
+            let preset: SpendPeriodSettings.Preset
+            switch (key, days) {
+            case ("today", _), (_, 1): preset = .today
+            case ("yesterday", _): preset = .yesterday
+            case (_, 7): preset = .week
+            case (_, 30): preset = .month
+            case (_, let count?) where (1...maxDays).contains(count): preset = .custom
             default:
-                throw Failure("\(title) can be today, yesterday or 1 to "
-                              + "\(SpendPeriodSettings.Selection.dayRange.upperBound) days, not \"\(text)\".")
+                throw Failure("\(title) accepts today, yesterday, or a whole number from 1 to \(maxDays) days.")
             }
-            return { store.spendPeriods[keyPath: slot] = next }
+            return {
+                var next = get()
+                next.preset = preset
+                if preset == .custom, let days { next.customDays = days }
+                set(next)
+            }
         }
     }
 
@@ -125,11 +136,28 @@ struct CustomizationSetting {
             choice(title, label: label, get: { defaults.enumValue(forKey: key, default: fallback) },
                    set: { defaults.set($0.rawValue, forKey: key); apply() })
         }
-        func savedToggle(_ title: String, _ key: String, _ fallback: Bool) -> Self {
-            toggle(title, get: { defaults.bool(forKey: key, default: fallback) }, set: { defaults.set($0, forKey: key) })
+        func savedToggle(_ title: String, _ key: String, _ fallback: Bool, profile: ProfilePolicy = .portable) -> Self {
+            toggle(title, profile: profile, get: { defaults.bool(forKey: key, default: fallback) },
+                   set: { defaults.set($0, forKey: key) })
+        }
+        func modelLimit(_ title: String, _ key: String, _ fallback: ModelListLimit) -> Self {
+            choice(title, label: { String($0.rawValue) }, key: { $0.trimmingCharacters(in: .whitespaces) },
+                   get: { ModelListLimit(rawValue: defaults.integer(forKey: key)) ?? fallback },
+                   set: { defaults.set($0.rawValue, forKey: key) })
+        }
+        func spendPeriod(_ title: String, _ slot: WritableKeyPath<SpendPeriodSettings, SpendPeriodSettings.Selection>) -> Self {
+            period(title, get: { data.spendPeriods[keyPath: slot] }, set: { data.spendPeriods[keyPath: slot] = $0 })
+        }
+        func speedPeriod(_ title: String, _ slot: GenerationSpeedPeriodSlot) -> Self {
+            period(title, maxDays: GenerationSpeedPeriodSettings.maxDays,
+                   get: { GenerationSpeedPeriodSettings.load(defaults)[slot] }, set: {
+                       var settings = GenerationSpeedPeriodSettings.load(defaults)
+                       settings[slot] = $0
+                       settings.save(defaults)
+                   })
         }
         func alert(_ milestone: PaceMilestone, _ path: ReferenceWritableKeyPath<NotificationSettingsStore, Bool>) -> Self {
-            toggle(milestone.settingLabel, get: { stores.notifications[keyPath: path] }, set: {
+            toggle(milestone.settingLabel, profile: .previouslyPortable, get: { stores.notifications[keyPath: path] }, set: {
                 stores.notifications[keyPath: path] = $0
                 if $0 { stores.requestNotificationPermission() }
             })
@@ -144,9 +172,11 @@ struct CustomizationSetting {
             savedToggle("Reduce Animations", ReduceAnimationsSetting.key, ReduceAnimationsSetting.fallback),
             toggle("Increase Transparency", get: { stores.transparency.increaseTransparency },
                    set: { stores.transparency.increaseTransparency = $0 }),
+            saved("Popover Opening Screen", PopoverOpeningScreen.key, PopoverOpeningScreen.fallback, label: \.rawValue),
             choice("Icon Style", label: \.label, get: { layout.menuBarStyle }, set: { layout.menuBarStyle = $0 }),
             toggle("Snooze Low Usage", get: { stores.snooze.isEnabled }, set: { stores.snooze.isEnabled = $0 }),
             choice("Snooze Threshold", SnoozeThreshold.self, label: { "\(Int(($0.rawValue * 100).rounded()))%" },
+                   key: { $0.replacing(/%$/, with: "") },
                    get: { stores.snooze.threshold }, set: { stores.snooze.threshold = $0 }),
             choice("Show Usage As", label: \.label, get: { data.meterStyle }, set: { data.meterStyle = $0 }),
             choice("Reset Times", label: \.label, get: { data.resetDisplayMode }, set: { data.resetDisplayMode = $0 }),
@@ -155,18 +185,38 @@ struct CustomizationSetting {
                    set: { layout.showsDisabledProviderUsage = $0 }),
             savedToggle("Show Total Spend", TotalSpendSetting.key, true),
             saved("Spend Focus", TotalSpendSetting.metricKey, TotalSpendMetric.cost, label: \.title),
-            period("First Period", \.first, in: data),
-            period("Middle Period", \.middle, in: data),
-            period("Last Period", \.last, in: data),
+            choice("Spend Period Slot", label: { slot in
+                switch slot {
+                case .today: "First"
+                case .yesterday: "Middle"
+                case .last30: "Last"
+                }
+            }, get: { defaults.enumValue(forKey: TotalSpendSetting.periodKey, default: TotalSpendPeriod.today) },
+                   set: { defaults.set($0.rawValue, forKey: TotalSpendSetting.periodKey) }),
+            spendPeriod("First Period", \.first),
+            spendPeriod("Middle Period", \.middle),
+            spendPeriod("Last Period", \.last),
+            saved("Usage Trend Unit", UsageTrendUnit.key, UsageTrendUnit.tokens, label: \.label),
+            saved("History Chart Range", HistoryTimelineRange.key, HistoryTimelineRange.all, label: \.rawValue),
+            modelLimit("History Model Limit", UsagePresentationSettings.historyModelLimitKey, UsagePresentationSettings.historyModelLimit),
+            savedToggle("Show Full Model IDs", UsagePresentationSettings.fullModelIDsKey, false),
+            saved("Token Speed Focus", GenerationSpeedFocus.key, GenerationSpeedFocus.speed, label: \.title),
+            choice("Token Speed Period Slot", label: { String(describing: $0) },
+                   get: { GenerationSpeedPeriodSettings.selectedSlot(defaults) },
+                   set: { defaults.set($0.rawValue, forKey: GenerationSpeedPeriodSettings.slotKey) }),
+            speedPeriod("Token Speed First Period", .first),
+            speedPeriod("Token Speed Middle Period", .middle),
+            speedPeriod("Token Speed Last Period", .last),
+            modelLimit("Token Speed Model Limit", UsagePresentationSettings.speedModelLimitKey, UsagePresentationSettings.speedModelLimit),
             savedToggle("Combine Codex Accounts", CodexAccountPoolSetting.key, CodexAccountPoolSetting.defaultValue),
             alert(.underTenPercent, \.underTenPercent),
             alert(.healthyToClose, \.healthyToClose),
             alert(.closeToRunningOut, \.closeToRunningOut),
-            toggle("Hide From Screen Share", get: { stores.privacy.hideUsageWhileScreenSharing },
+            toggle("Hide From Screen Share", profile: .previouslyPortable, get: { stores.privacy.hideUsageWhileScreenSharing },
                    set: { stores.privacy.hideUsageWhileScreenSharing = $0 }),
-            savedToggle("Hide Account Names", AccountNamePrivacySetting.key, AccountNamePrivacySetting.defaultValue),
-            toggle("Share Anonymous Analytics", portable: false, get: stores.analytics.get, set: stores.analytics.set),
-            toggle("Launch at Login", portable: false, get: { stores.launchAtLogin.isRequested }, set: {
+            savedToggle("Hide Account Names", AccountNamePrivacySetting.key, AccountNamePrivacySetting.defaultValue, profile: .previouslyPortable),
+            toggle("Share Anonymous Analytics", profile: .localOnly, get: stores.analytics.get, set: stores.analytics.set),
+            toggle("Launch at Login", profile: .localOnly, get: { stores.launchAtLogin.isRequested }, set: {
                 stores.launchAtLogin.update(to: $0)
                 if let message = stores.launchAtLogin.errorMessage { throw Failure(message) }
             }),

@@ -11,11 +11,13 @@
 
 ## Authentication
 
-Set the following environment variables:
+An explicitly saved QuotaBar account API key takes precedence. Additional configured accounts require their own saved API key and do not borrow `DEEPSEEK_API_KEY`. The base account without a saved key uses the environment API key. The existing initial-balance setting remains required for all accounts.
+
+Set the following environment variables as applicable:
 
 | Variable | Required | Description |
 |---|---|---|
-| `DEEPSEEK_API_KEY` | yes | DeepSeek API key from [platform.deepseek.com](https://platform.deepseek.com/) |
+| `DEEPSEEK_API_KEY` | base only if no saved key | DeepSeek API key from [platform.deepseek.com](https://platform.deepseek.com/) |
 | `DEEPSEEK_INITIAL_BALANCE` | yes | Your starting balance (e.g. `10.00`). Must be > 0. |
 
 If any variable is missing or invalid, the plugin throws:

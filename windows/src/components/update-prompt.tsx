@@ -15,6 +15,7 @@ export function UpdatePrompt({
   className?: string
 }) {
   const alwaysUpdate = useAlwaysUpdateStore((state) => state.alwaysUpdate)
+  const saving = useAlwaysUpdateStore((state) => state.saving)
   const saveAlwaysUpdate = useAlwaysUpdateStore((state) => state.save)
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -37,11 +38,11 @@ export function UpdatePrompt({
       <p className="text-foreground">QuotaBar {updateStatus.version} is ready. Updating restarts QuotaBar.</p>
       {error ? <p role="alert" className="text-destructive">{error}</p> : null}
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-        <Button size="xs" onClick={onUpdateInstall}>Update Now</Button>
+        <Button size="xs" disabled={saving} onClick={onUpdateInstall}>Update Now</Button>
         {alwaysUpdate ? null : (
-          <Button size="xs" variant="outline" onClick={() => void chooseAlways()}>Always Update</Button>
+          <Button size="xs" variant="outline" disabled={saving || alwaysUpdate === null} onClick={() => void chooseAlways()}>Always Update</Button>
         )}
-        <Button size="xs" variant="ghost" onClick={() => setDismissedVersion(updateStatus.version)}>Later</Button>
+        <Button size="xs" variant="ghost" disabled={saving} onClick={() => setDismissedVersion(updateStatus.version)}>Later</Button>
       </div>
     </section>
   )

@@ -85,6 +85,14 @@
       }
     }
   },
+  "appUpdate": {
+    "check": "Rechercher des mises à jour",
+    "install": "Mettre à jour",
+    "checking": "Recherche de mises à jour…",
+    "current": "QuotaBar est à jour.",
+    "ready": "La version {{version}} est prête à être installée.",
+    "checkFailed": "Impossible de rechercher les mises à jour. Réessayez."
+  },
   "footer": {
     "downloadingUpdate": "Téléchargement de la mise à jour {{progress}}%",
     "downloadingUpdatePending": "Téléchargement de la mise à jour…",

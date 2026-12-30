@@ -160,13 +160,17 @@
 
   function* tokenSources(ctx) {
     const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
-    if (credential && (credential.accessToken || credential.sessionKey)) {
-      ctx.host.log.info("token loaded from provider account")
-      yield {
-        token: credential.accessToken || credential.sessionKey,
-        source: "provider-account",
-      }
-      return
+    const accessToken = typeof credential?.accessToken === "string" ? credential.accessToken.trim() : "";
+    const sessionKey = typeof credential?.sessionKey === "string" ? credential.sessionKey.trim() : "";
+    const providerToken = accessToken || sessionKey;
+    if (providerToken) {
+      ctx.host.log.info("token loaded from provider account");
+      yield { token: providerToken, source: "provider-account" };
+      return;
+    }
+    // Only the base provider can discover machine-local GitHub credentials.
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "copilot") {
+      throw "Add a GitHub token for this Copilot account.";
     }
     yield* editorTokens(ctx);
     const gh = readGhConfig(ctx);
@@ -449,6 +453,9 @@
     }
     if (!resp) throw "Not logged in. Run `gh auth login` first.";
     if (resp.status === 401 || resp.status === 403) {
+      if (cred.source === "provider-account") {
+        throw "Token invalid. Update this Copilot account's saved token.";
+      }
       throw "Token invalid. Run `gh auth login` to re-authenticate.";
     }
 

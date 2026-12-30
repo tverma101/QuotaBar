@@ -48,6 +48,18 @@ jobs:
           fi
           printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT"
 
+  scripts:
+    name: Check Scripts and Workflows
+    # Always runs: these checks cover every workflow and cost seconds on Linux.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Scripts and Workflows
+        run: bash script/test_suites.sh --scripts
+
   check:
     name: Build and Test
     needs: route
@@ -70,6 +82,8 @@ jobs:
       # One build job per core of the hosted 3-core arm64 runner.
       QUOTABAR_TEST_JOBS: '3'
       QUOTABAR_SPLIT_TESTS: '1'
+      # The scripts job runs these on Linux.
+      QUOTABAR_SCRIPT_CHECKS: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -81,10 +95,16 @@ jobs:
       - name: Cache macOS Rust Dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # The private Cargo target is a subdirectory of this target.
           workspaces: Rust -> quotabar-core/target
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Cache SwiftPM Repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: swiftpm-${{ runner.os }}-
 
       - name: Build and run test suites
         run: bash script/test_suites.sh --build
@@ -104,7 +124,7 @@ jobs:
         run: script/measure_token_accounting.sh
 
   rust:
-    name: Verify Rust Engine and Private Build
+    name: Verify Rust Engine and Build Policy
     needs: route
     # Shares nothing with the public suite, so it runs beside it on its own machine.
     if: ${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.macos != 'false') }}
@@ -115,7 +135,7 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       QUOTABAR_CI_SWIFT_LINE_TABLES: '1'
       QUOTABAR_TEST_JOBS: '3'
-      # Public engine tests are independent of the private ladder and can share wall time.
+      # Public engine tests can overlap the independent build-policy checks.
       QUOTABAR_VERIFY_PARALLEL: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -128,7 +148,6 @@ jobs:
       - name: Cache macOS Rust Dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # The private Cargo target is a subdirectory of this target.
           workspaces: Rust -> quotabar-core/target
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}

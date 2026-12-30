@@ -43,6 +43,21 @@ final class HistoryTimelineDerivedCacheTests: XCTestCase {
         }
     }
 
+    func testPinDimsOnlyOtherColumnsWithoutChangingTheCachedSegments() throws {
+        let model = HistoryTimelineDerivedCache().derived(
+            series: fixtureSeries(), through: now, range: .all, metric: .tokens, calendar: calendar
+        ).chartModel
+        let original = model.segments
+        let pin = try XCTUnwrap(original.first?.bucketID)
+        let highlighted = model.segments(highlighting: pin)
+        XCTAssertEqual(highlighted.map(\.id), original.map(\.id))
+        XCTAssertTrue(original.contains { $0.bucketID != pin })
+        for (before, after) in zip(original, highlighted) {
+            XCTAssertEqual(after.color, before.bucketID == pin ? before.color : before.color.opacity(0.35))
+        }
+        XCTAssertEqual(model.segments(highlighting: nil).map(\.color), original.map(\.color))
+    }
+
     func testHoverAndPinRendersReuseFoldedTimeline() {
         let cache = HistoryTimelineDerivedCache()
         let series = fixtureSeries()

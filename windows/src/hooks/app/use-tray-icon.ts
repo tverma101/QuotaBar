@@ -26,6 +26,8 @@ import type { PluginState } from "@/hooks/app/types"
 import { useSystemDarkMode } from "@/hooks/use-system-dark-mode"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
 import { trayVisibleSettings } from "@/lib/customization"
+import { traySnoozeMeters, traySnoozeStatus } from "@/lib/tray-snooze"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 import type { UILayout } from "@/lib/settings"
 
 type TrayUpdateReason = "probe" | "settings" | "init"
@@ -102,6 +104,7 @@ export function useTrayIcon({
   const trayRef = useRef<TrayIcon | null>(null)
   const trayGaugeIconPathRef = useRef<string | null>(null)
   const trayUpdateTimerRef = useRef<number | null>(null)
+  const snoozeWakeTimerRef = useRef<number | null>(null)
   const trayUpdatePendingRef = useRef(false)
   const trayUpdateQueuedRef = useRef(false)
   const appliedTray = useRef<{ icon?: string; title?: string | null; tooltip?: string | null; summary?: string }>({})
@@ -124,6 +127,11 @@ export function useTrayIcon({
 
   const systemDark = useSystemDarkMode()
   const showTrayInsight = useAppPreferencesStore((state) => state.showTrayInsight)
+  // Tray copy is built outside render, so re-schedule when the formatter or
+  // exchange-rate inputs behind formatMoney change its text.
+  const appLocale = useAppPreferencesStore((state) => state.appLocale)
+  const displayCurrency = useAppPreferencesStore((state) => state.displayCurrency)
+  const exchangeRatesRevision = useAppPreferencesStore((state) => state.exchangeRatesRevision)
   const showTrayInsightRef = useRef(showTrayInsight)
   const systemDarkRef = useRef(systemDark)
   useEffect(() => {
@@ -266,9 +274,45 @@ export function useTrayIcon({
         return
       }
       const { hiddenTrayProviderIds, suppressCodexTray } = useModernLayoutStore.getState()
-      const currentSettings = uiLayoutRef.current === "modern"
+      const visibleSettings = uiLayoutRef.current === "modern"
         ? trayVisibleSettings(settings, hiddenTrayProviderIds ?? [], suppressCodexTray === true)
         : settings
+      if (snoozeWakeTimerRef.current !== null) {
+        window.clearTimeout(snoozeWakeTimerRef.current)
+        snoozeWakeTimerRef.current = null
+      }
+      const snooze = useUsagePresentationStore.getState().traySnooze
+      let nextWake = Infinity
+      const snoozedIds = new Set<string>()
+      const now = Date.now()
+      if (snooze.enabled || Object.keys(snooze.manualUntil).length > 0) {
+        for (const id of getEnabledPluginIds(visibleSettings)) {
+          const lines = traySnoozeMeters({
+            meta: getProviderInstanceMeta(id, visibleSettings, pluginsMetaRef.current),
+            data: pluginStatesRef.current[id]?.data ?? null,
+            settings: visibleSettings,
+            pinnedIds: pinnedMetricIdsRef.current,
+            layout: uiLayoutRef.current,
+            preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
+          })
+          const status = traySnoozeStatus(snooze, id, lines, now)
+          if (status.snoozed) snoozedIds.add(id)
+          if (status.wakesAt !== null) nextWake = Math.min(nextWake, status.wakesAt)
+        }
+      }
+      if (Number.isFinite(nextWake)) {
+        snoozeWakeTimerRef.current = window.setTimeout(
+          () => scheduleTrayIconUpdate("settings"), Math.min(2_147_483_647, nextWake - now),
+        )
+      }
+      const eligibleSettings = trayVisibleSettings(visibleSettings, [...snoozedIds], false)
+      const showAccountIdentity = useAppPreferencesStore.getState().showAccountIdentity
+      const currentSettings = showAccountIdentity ? eligibleSettings : {
+        ...eligibleSettings,
+        providerLabels: undefined,
+        providerInstances: Object.fromEntries(Object.entries(eligibleSettings.providerInstances ?? {})
+          .map(([id, instance]) => [id, { ...instance, label: "" }])),
+      }
 
       const enabledPluginIds = getEnabledPluginIds(currentSettings)
       if (enabledPluginIds.length === 0) {
@@ -382,6 +426,7 @@ export function useTrayIcon({
         pluginsMeta: pluginsMetaRef.current,
         pluginSettings: currentSettings,
         pluginStates: pluginStatesRef.current,
+        showDetails: showAccountIdentity,
       })
       const tooltip = issuesLine ? `${tooltipBody}\n${issuesLine}` : tooltipBody
       const providerStyle = style !== "bars" && style !== "logoGrid"
@@ -432,6 +477,20 @@ export function useTrayIcon({
 
   const trayInitializedRef = useRef(false)
   useEffect(() => {
+    const unsubscribe = useUsagePresentationStore.subscribe((next, previous) => {
+      if (next.traySnooze !== previous.traySnooze) scheduleTrayIconUpdate("settings")
+    })
+    const unsubscribeIdentity = useAppPreferencesStore.subscribe((next, previous) => {
+      if (next.showAccountIdentity !== previous.showAccountIdentity) scheduleTrayIconUpdate("settings")
+    })
+    return () => {
+      unsubscribe()
+      unsubscribeIdentity()
+      if (snoozeWakeTimerRef.current !== null) window.clearTimeout(snoozeWakeTimerRef.current)
+    }
+  }, [scheduleTrayIconUpdate])
+
+  useEffect(() => {
     if (trayInitializedRef.current) return
     let cancelled = false
 
@@ -460,12 +519,20 @@ export function useTrayIcon({
     }
   }, [])
 
+  // Apply the initial icon once tray, settings and plugin metadata are all
+  // ready. Re-running on every pluginSettings object change would bypass the
+  // settings debounce and redraw the tray on each edit.
+  const trayInitReady = trayReady && pluginSettings !== null && pluginsMeta.length > 0
+  const trayInitAppliedRef = useRef(false)
   useEffect(() => {
-    if (!trayReady) return
-    if (!pluginSettings) return
-    if (pluginsMeta.length === 0) return
+    if (!trayInitReady) {
+      trayInitAppliedRef.current = false
+      return
+    }
+    if (trayInitAppliedRef.current) return
+    trayInitAppliedRef.current = true
     scheduleTrayIconUpdate("init", 0)
-  }, [pluginsMeta.length, pluginSettings, scheduleTrayIconUpdate, trayReady])
+  }, [trayInitReady, scheduleTrayIconUpdate])
 
   useEffect(() => {
     if (!trayReady) return
@@ -492,7 +559,19 @@ export function useTrayIcon({
   useEffect(() => {
     if (!trayReady) return
     scheduleTrayIconUpdate("settings", 0)
-  }, [activeView, displayMode, menubarIconStyle, uiLayout, scheduleTrayIconUpdate, showTrayInsight, trayReady])
+  }, [
+    activeView,
+    appLocale,
+    displayCurrency,
+    displayMode,
+    exchangeRatesRevision,
+    menubarIconStyle,
+    preferMenubarWeeklyLimit,
+    scheduleTrayIconUpdate,
+    showTrayInsight,
+    trayReady,
+    uiLayout,
+  ])
 
   useEffect(() => {
     if (!trayReady) return

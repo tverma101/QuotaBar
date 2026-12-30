@@ -347,7 +347,7 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
     func testUnrelatedWALWriteDoesNotReloadUnchangedProjectsInFreshWorker() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let active = directory.appendingPathComponent("active.db")
         let inactive = directory.appendingPathComponent("inactive.db")
         try Data().write(to: active)

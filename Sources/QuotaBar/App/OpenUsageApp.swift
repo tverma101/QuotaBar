@@ -145,6 +145,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     onClaudeEnablementRequiresCatalogReload: { [weak self] in
                         self?.reloadAfterClaudeEnablement()
+                    },
+                    onCodexLinkVisibilityChanged: { [weak self] in
+                        self?.reloadAfterCodexAccountRegistration()
                     }
                 )
                 container.codexAccountRegistration.onAccountRegistered = { [weak self] in
@@ -271,6 +274,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     onClaudeEnablementRequiresCatalogReload: { [weak self] in
                         self?.reloadAfterClaudeEnablement()
+                    },
+                    onCodexLinkVisibilityChanged: { [weak self] in
+                        self?.reloadAfterCodexAccountRegistration()
                     }
                 )
                 replacement.codexAccountRegistration.onAccountRegistered = { [weak self] in

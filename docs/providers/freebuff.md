@@ -1,13 +1,20 @@
 # Freebuff
 
 On macOS, public QuotaBar builds show measured Freebuff Desktop token usage and previously
-saved receipts. Freebuff is enabled by default and can be hidden in Customize. Without a
+saved receipts. Freebuff starts off on a new install; turn it on in Customize. Without a
 local quota recipe, the card displays saved measurements. To enable live quotas and session
 timers, add a [custom provider quota recipe](../cli.md#custom-provider-quotas-on-macos).
 QuotaBar uses the existing Freebuff sign-in. Hosted history also needs the existing
 `quotabar.freebuffHostedDetail` preference, which defaults to off.
 
 ## Saved History
+
+Token Speed on macOS and Windows uses the saved Freebuff catalog (`freebuff-model-identities.json`)
+to look up older model IDs for Freebuff and custom bundles registered as `freebuff`, `freebuff-…`,
+or `freebuff_…`. Windows Usage History uses the same saved catalog for Freebuff model names while
+preserving recorded model IDs. Until a catalog has been saved, both apps use a built-in list of
+Freebuff model names. An ambiguous match leaves the recorded ID intact. On either desktop,
+you can [inspect and name a model](../dashboard.md#model-names) even when no catalog entry is available.
 
 Desktop token counts come from local assistant-message metrics and separate mission-manager
 receipts. QuotaBar reads only the usage fields. It opens the project databases read-only using
@@ -65,8 +72,15 @@ does not show Freebuff limits, hours, or sessions.
 You do not need to sign in. QuotaBar reads Freebuff Desktop's history on this PC from
 `~/.config/freebuff-desktop` and, on Windows, `%APPDATA%\freebuff-desktop`. Nothing is sent anywhere.
 
-If you are also signed in to the Freebuff CLI, a full refresh adds runs that happened in a cloud box.
+Desktop history updates whenever its files change. A turn without its own model uses the model
+chosen for its chat.
+
+If you are also signed in to the Freebuff CLI, turning Freebuff on or running a full refresh adds
+runs that happened in a cloud box.
 An expired CLI login is skipped, and the tokens from this PC stay visible.
+If a recent Desktop manager receipt or assistant-message metrics record is unreadable, valid
+measured tokens stay visible with an incomplete-history warning. If no measured usage remains,
+QuotaBar reports an unreadable history rather than zero tokens.
 
 | Card says | What to do |
 |---|---|

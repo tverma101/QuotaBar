@@ -41,7 +41,7 @@ enum SettingsSchema {
     /// unless explicitly disabled; v3 also marks them known so provider discovery preserves old choices.
     static let v3PreviouslyShippedProviderIDs = ["hermes", "opencode"]
 
-    /// Provider cards the owner chose to keep on by default. Keep provider IDs frozen by migration
+    /// Provider cards v4 keeps on when they are already on. Keep provider IDs frozen by migration
     /// version; Codex account IDs are carried forward separately from the existing enabled set.
     static let v4DefaultOnProviderIDs = ["claude", "codex", "cursor", "freebuff"]
 
@@ -133,8 +133,8 @@ enum SettingsSchema {
             }
         },
         // Provider activation is now manual for optional providers. Preserve explicit choices, core
-        // defaults already on, and enabled Codex accounts; make Freebuff the default unless explicitly
-        // off. Turn off optional cards older versions enabled only because a local credential probe hit.
+        // defaults already on, Freebuff included, and enabled Codex accounts. Turn off optional cards
+        // older versions enabled only because a local credential probe hit.
         // Discard old in-flight probes so they cannot undo the new policy after launch.
         SettingsMigration(version: 4) { defaults in
             let enabled = Set(defaults.stringArray(forKey: "openusage.enabledProviders.v1") ?? [])
@@ -154,13 +154,6 @@ enum SettingsSchema {
                     .subtracting(userChoices)
                     .subtracting(legacyDisabled)
                 retained.formUnion(unambiguousCodexAccounts)
-            }
-            // Freebuff became a default after the older enabled-list model shipped. Add it only when
-            // tracking proves this install had not seen or explicitly disabled it before. Never infer
-            // a default from an empty/missing known set.
-            if !known.isEmpty, !enabled.contains("freebuff"), !known.contains("freebuff"),
-               !userChoices.contains("freebuff"), !legacyDisabled.contains("freebuff") {
-                retained.insert("freebuff")
             }
             defaults.set(retained.sorted(), forKey: "openusage.enabledProviders.v1")
             defaults.set([String](), forKey: "openusage.pendingProviderCredentialProbeIDs.v1")

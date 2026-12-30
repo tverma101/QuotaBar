@@ -18,6 +18,30 @@
     return Number.isFinite(n) ? n : null;
   }
 
+  function normalizeTimestampMs(value) {
+    if (value === null || value === undefined) return null;
+    let n = null;
+    if (typeof value === "number") {
+      n = value;
+    } else if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+        n = Number(trimmed);
+      } else {
+        const parsed = Date.parse(trimmed);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+      }
+    } else {
+      return null;
+    }
+    if (!Number.isFinite(n) || n <= 0) return null;
+    if (n >= 1e17) return Math.trunc(n / 1e6);
+    if (n >= 1e14) return Math.trunc(n / 1e3);
+    if (n < 1e11) return Math.round(n * 1000);
+    return n;
+  }
+
   function readNowMs() {
     return Date.now();
   }
@@ -126,16 +150,67 @@
     return toIso((oldest === null ? nowMs : oldest) + FIVE_HOURS_MS);
   }
 
-  function dataRoot(ctx) {
-    const explicit = (ctx.host.env.get("OPENCODE_DATA_DIR") || "").trim();
-    const xdg = (ctx.host.env.get("XDG_DATA_HOME") || "").trim();
-    return (explicit || (xdg ? xdg.replace(/[\\/]+$/, "") + "/opencode" : DEFAULT_ROOT)).replace(/[\\/]+$/, "");
+  function joinRoot(ctx, root, name) {
+    if (/[\\/]$/.test(root)) return root + name;
+    // Preserve UNC and Win32 extended namespace paths. Forward-slash
+    // normalization is disabled for the latter.
+    const separator = ctx.app?.platform === "windows" && /^\\\\/.test(root) ? "\\" : "/";
+    return root + separator + name;
   }
 
-  function databasePaths(ctx, root) {
-    if (!ctx.host.fs.exists(root)) return [];
-    return ctx.host.fs.listDir(root).filter(name => /^opencode[^\\/]*\.db$/.test(name))
-      .sort().map(name => root + "/" + name);
+  function dataRoot(ctx) {
+    const explicit = (ctx.host.env.get("OPENCODE_DATA_DIR") || "").trim();
+    const xdg = explicit ? "" : (ctx.host.env.get("XDG_DATA_HOME") || "").trim();
+    const root = ctx.app?.platform === "windows"
+      ? explicit || (xdg ? joinRoot(ctx, xdg, "opencode") : DEFAULT_ROOT)
+      : (explicit || (xdg ? xdg.replace(/[\\/]+$/, "") + "/opencode" : DEFAULT_ROOT)).replace(/[\\/]+$/, "");
+    return { root, explicit, xdg };
+  }
+
+  function isAbsolutePath(path) {
+    return /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(path);
+  }
+
+  function resolveExplicitDb(ctx, root) {
+    const raw = (ctx.host.env.get("OPENCODE_DB") || "").trim();
+    if (!raw || raw === ":memory:") return null;
+    const candidate = isAbsolutePath(raw) ? raw : joinRoot(ctx, root, raw);
+    return ctx.host.fs.exists(candidate) ? candidate : null;
+  }
+
+  function databasePaths(ctx, root, required = false) {
+    if (!ctx.host.fs.exists(root)) {
+      if (required) throw new Error("OpenCode history directory became unavailable");
+      return [];
+    }
+    const names = required ? ctx.host.opencodeGateway.historyListDir(root) : ctx.host.fs.listDir(root);
+    return names.filter(name => /^opencode[^\\/]*\.db$/.test(name))
+      .sort().map(name => joinRoot(ctx, root, name));
+  }
+
+  function appendUniquePath(paths, extra) {
+    return !extra || paths.includes(extra) ? paths : [...paths, extra];
+  }
+
+  function loadLocalHistory(ctx, primaryPaths, profile, explicitDb) {
+    if (ctx.app?.platform !== "windows" || typeof ctx.host.opencodeGateway?.historyRoots !== "function") {
+      return loadHistory(ctx, appendUniquePath(primaryPaths, explicitDb));
+    }
+    // The native scanner resolves Windows history profile directories. It never influences
+    // primary auth lookup, and only the base provider owns these shared usage rows.
+    let paths;
+    try {
+      const roots = ctx.util.tryParseJson(ctx.host.opencodeGateway.historyRoots(profile.explicit, profile.xdg));
+      if (!Array.isArray(roots) || !roots.every(root => typeof root === "string" && root)) {
+        return { ok: false, rows: [] };
+      }
+      paths = [...new Set(roots.flatMap(root => databasePaths(ctx, root, true)))];
+      paths = appendUniquePath(paths, explicitDb);
+    } catch (error) {
+      ctx.host.log.warn("Could not resolve local OpenCode history directories");
+      return { ok: false, rows: [] };
+    }
+    return loadHistory(ctx, paths);
   }
 
   function queryRows(ctx, sql, dbPath) {
@@ -161,9 +236,9 @@
     }
     const dbResult = loadGoKeyFromDatabases(ctx, paths);
     if (dbResult.key) return dbResult.key;
-    if (dbResult.imported) return null;
+    if (dbResult.blockLegacy) return null;
 
-    const authPath = root + "/auth.json";
+    const authPath = ctx.app?.platform === "windows" ? joinRoot(ctx, root, "auth.json") : root + "/auth.json";
     if (ctx.host.fs.exists(authPath)) {
       try {
         const text = ctx.host.fs.readText(authPath);
@@ -189,54 +264,107 @@
       "' LIMIT 1";
     const sql =
       "SELECT json_extract(value,'$.key') AS key FROM credential WHERE integration_id = 'opencode-go' AND (active IS NULL OR active = 1) ORDER BY active DESC, time_updated DESC, id DESC LIMIT 1";
-    let anyImported = false;
+    let blockLegacy = false;
     for (let i = 0; i < paths.length; i += 1) {
       if (!ctx.host.fs.exists(paths[i])) continue;
-      const migrationResult = queryRows(ctx, migrationSql, paths[i]);
-      const imported = migrationResult.ok && migrationResult.rows.length > 0;
-      if (imported) anyImported = true;
+      const schema = queryRows(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('migration','credential')", paths[i]);
+      // A locked or unreadable current login must not resurrect a stale auth.json.
+      if (!schema.ok) {
+        blockLegacy = true;
+        continue;
+      }
+      const tables = new Set(schema.rows.map(row => row.name));
+      if (tables.has("migration")) {
+        const migration = queryRows(ctx, migrationSql, paths[i]);
+        if (!migration.ok || migration.rows.length) blockLegacy = true;
+      }
+      if (!tables.has("credential")) continue;
       const result = queryRows(ctx, sql, paths[i]);
-      const row = result.ok && result.rows[0];
+      if (!result.ok) {
+        blockLegacy = true;
+        continue;
+      }
+      const row = result.rows[0];
       const key = row && (row.key || row["json_extract(value,'$.key')"]);
       if (typeof key === "string" && key.trim()) {
-        return { imported, key: key.trim() };
+        return { blockLegacy, key: key.trim() };
       }
     }
-    return { imported: anyImported, key: null };
+    return { blockLegacy, key: null };
   }
 
   function loadHistory(ctx, paths) {
+    const sqlite = ctx.host.sqlite;
+    if (!paths.length || !sqlite.stamp || !sqlite.memoGet || !sqlite.memoSet) return readHistory(ctx, paths);
+    const stampOf = () => {
+      const sources = paths.map(path => [path, sqlite.stamp(path)]);
+      return sources.every(([, stamp]) => stamp) ? JSON.stringify(sources) : "";
+    };
+    // Cache local usage only. Account meters, projections and time windows are live.
+    const key = "opencode-history-v1";
+    const stamp = stampOf();
+    const saved = stamp && sqlite.memoGet(key, stamp);
+    if (saved) return { ok: true, rows: JSON.parse(saved) };
+    const history = readHistory(ctx, paths);
+    if (history.ok && stamp && stampOf() === stamp) sqlite.memoSet(key, stamp, JSON.stringify(history.rows));
+    return history;
+  }
+
+  function readHistory(ctx, paths) {
     const rows = [];
     const seen = new Set();
     const usage = "json_object('cost', data -> '$.cost', 'tokens', data -> '$.tokens') AS usage";
     const nestedProvider = "json_extract(data,'$.model.providerID')";
     const legacyProvider = "json_extract(data,'$.providerID')";
     for (const path of paths) {
-      const schema = queryRows(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('message','session_message')", path);
+      const schema = queryRows(ctx, "SELECT m.name AS name, p.name AS col FROM sqlite_master m " +
+        "JOIN pragma_table_info(m.name) p WHERE m.type='table' AND m.name IN ('message','session_message')", path);
       if (!schema.ok) return { ok: false, rows: [] };
-      const tables = new Set(schema.rows.map(row => row.name));
+      const tables = new Map();
+      for (const { name, col } of schema.rows) {
+        if (!tables.has(name)) tables.set(name, new Set());
+        tables.get(name).add(col);
+      }
       const queries = [];
+      const timeExprFor = (cols) => {
+        const col = cols.has("time_created")
+          ? "time_created"
+          : cols.has("created_at")
+            ? "created_at"
+            : null;
+        return col
+          ? `COALESCE(json_extract(data,'$.time.created'), json_extract(data,'$.createdAt'), ${col})`
+          : "COALESCE(json_extract(data,'$.time.created'), json_extract(data,'$.createdAt'))";
+      };
       if (tables.has("session_message")) {
+        const cols = tables.get("session_message");
+        const timeExpr = timeExprFor(cols);
+        const typeClause = cols.has("type")
+          ? "type='assistant'"
+          : "json_extract(data,'$.role')='assistant'";
         queries.push(`
-          SELECT id, time_created AS createdMs, ${usage},
+          SELECT id, ${timeExpr} AS createdMs, ${usage},
             COALESCE(${nestedProvider},${legacyProvider}) AS providerId FROM session_message
-          WHERE type='assistant' AND json_valid(data)
+          WHERE json_valid(data) AND ${typeClause}
             AND providerId IN ('opencode-go','opencode')`);
       }
       if (tables.has("message")) {
+        const cols = tables.get("message");
+        const timeExpr = timeExprFor(cols);
         queries.push(`
-          SELECT id, COALESCE(json_extract(data,'$.time.created'),time_created) AS createdMs, ${usage},
+          SELECT id, ${timeExpr} AS createdMs, ${usage},
             COALESCE(${legacyProvider},${nestedProvider}) AS providerId FROM message
           WHERE json_valid(data) AND json_extract(data,'$.role')='assistant'
             AND providerId IN ('opencode-go','opencode')`);
       }
-      for (const sql of queries) {
-        const result = queryRows(ctx, sql, path);
+      // Prefer migrated rows and read both layouts from one SQLite snapshot.
+      if (queries.length) {
+        const result = queryRows(ctx, queries.join(" UNION ALL "), path);
         if (!result.ok) return { ok: false, rows: [] };
         for (const row of result.rows) {
           if (row.id && seen.has(row.id)) continue;
           const parsed = ctx.util.tryParseJson(row.usage);
-          const createdMs = row.createdMs;
+          const createdMs = normalizeTimestampMs(row.createdMs);
           if (!parsed || !Number.isFinite(createdMs) || createdMs <= 0) continue;
           const cost = Number.isFinite(parsed.cost) && parsed.cost >= 0 ? parsed.cost : null;
           const usage = parsed.tokens;
@@ -461,8 +589,10 @@
   }
 
   function probe(ctx) {
-    const root = dataRoot(ctx);
     const ownsLocalHistory = !ctx.account?.instanceId || ctx.account.instanceId === PROVIDER_ID;
+    const profile = ownsLocalHistory ? dataRoot(ctx) : null;
+    const root = profile?.root;
+    const explicitDb = ownsLocalHistory ? resolveExplicitDb(ctx, root) : null;
     const paths = ownsLocalHistory ? databasePaths(ctx, root) : [];
     const authKey = ownsLocalHistory ? loadAuthKey(ctx, root, paths) : ctx.util.providerApiKey?.();
     let official = null;
@@ -474,7 +604,7 @@
         accountError = error;
       }
     }
-    const history = ownsLocalHistory ? loadHistory(ctx, paths) : { ok: true, rows: [] };
+    const history = ownsLocalHistory ? loadLocalHistory(ctx, paths, profile, explicitDb) : { ok: true, rows: [] };
     if (history.ok && ownsLocalHistory && ctx.host.opencodeGateway) {
       const projected = ctx.util.tryParseJson(ctx.host.opencodeGateway.scan());
       if (!Array.isArray(projected)) {

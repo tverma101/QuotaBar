@@ -85,6 +85,14 @@
       }
     }
   },
+  "appUpdate": {
+    "check": "アップデートを確認",
+    "install": "今すぐアップデート",
+    "checking": "アップデートを確認中…",
+    "current": "QuotaBar は最新です。",
+    "ready": "バージョン {{version}} をインストールできます。",
+    "checkFailed": "アップデートを確認できませんでした。もう一度お試しください。"
+  },
   "footer": {
     "downloadingUpdate": "アップデートをダウンロード中 {{progress}}%",
     "downloadingUpdatePending": "アップデートをダウンロード中…",

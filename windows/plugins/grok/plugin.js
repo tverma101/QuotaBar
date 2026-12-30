@@ -1,4 +1,5 @@
 (function () {
+  const PROVIDER_ID = "grok"
   const AUTH_PATH = "~/.grok/auth.json"
   const BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
   const SETTINGS_URL = "https://cli-chat-proxy.grok.com/v1/settings"
@@ -7,6 +8,7 @@
   const TOKEN_AUTH_HEADER = "xai-grok-cli"
   const AUTH_REFRESH_BUFFER_MS = 5 * 60 * 1000
   const LOGIN_HINT = "Grok auth expired. Run `grok login` again."
+  const SAVED_LOGIN_HINT = "Grok saved account auth expired. Update this account's credentials in Settings."
 
   function readJson(ctx, path) {
     if (!ctx.host.fs.exists(path)) return null
@@ -150,24 +152,31 @@
     }
   }
 
+  function ownsLocalHistory(ctx) {
+    return !ctx.account?.instanceId || ctx.account.instanceId === PROVIDER_ID
+  }
+
   function loadAuth(ctx) {
     const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
-    if (credential && (credential.accessToken || credential.refreshToken)) {
+    const accessToken = typeof credential?.accessToken === "string" ? credential.accessToken.trim() : ""
+    const refreshToken = typeof credential?.refreshToken === "string" ? credential.refreshToken.trim() : ""
+    if (accessToken || refreshToken) {
       ctx.host.log.info("auth loaded from provider account")
       const entryKey = "provider-account"
       const entry = {
-        refresh_token: credential.refreshToken,
+        refresh_token: refreshToken,
         expires_at: ctx.util.toIso(credential.expiresAt),
       }
-      let token = credential.accessToken
+      let token = accessToken
       const currentMs = nowMs(ctx)
       if (!token || needsRefresh(ctx, entry, token, currentMs)) {
         const refreshed = refreshAuth(ctx, null, entryKey, entry)
         if (refreshed) token = refreshed
-        else if (!token || isExpired(ctx, entry, token, currentMs)) throw LOGIN_HINT
+        else if (!token || isExpired(ctx, entry, token, currentMs)) throw SAVED_LOGIN_HINT
       }
-      return { auth: null, entryKey, entry, token }
+      return { auth: null, entryKey, entry, token, saved: true }
     }
+    if (!ownsLocalHistory(ctx)) throw "No saved Grok credentials for this account."
     const auth = readJson(ctx, AUTH_PATH)
     if (!auth || typeof auth !== "object") {
       throw "Grok not logged in. Run `grok login`."
@@ -240,9 +249,9 @@
     return error.toLowerCase().indexOf("no personal team") !== -1
   }
 
-  function parseBilling(ctx, resp) {
+  function parseBilling(ctx, resp, auth) {
     if (ctx.util.isAuthStatus(resp.status)) {
-      throw LOGIN_HINT
+      throw auth.saved ? SAVED_LOGIN_HINT : LOGIN_HINT
     }
     if (resp.status < 200 || resp.status >= 300) {
       throw "Grok billing request failed (HTTP " + String(resp.status) + "). Try again later."
@@ -378,118 +387,6 @@
     return dayKeyFromDate(new Date(ms))
   }
 
-  function usageCostUsd(day) {
-    if (!day || typeof day !== "object") return null
-    if (day.totalCost != null) {
-      const totalCost = Number(day.totalCost)
-      if (Number.isFinite(totalCost)) return totalCost
-    }
-    if (day.costUSD != null) {
-      const costUSD = Number(day.costUSD)
-      if (Number.isFinite(costUSD)) return costUSD
-    }
-    return null
-  }
-
-  function costAndTokensLabel(data, opts) {
-    const includeZeroTokens = !!(opts && opts.includeZeroTokens)
-    const parts = []
-    if (data.costUSD != null) parts.push("$" + data.costUSD.toFixed(2))
-    if (data.tokens > 0 || (includeZeroTokens && data.tokens === 0)) {
-      parts.push(fmtTokens(data.tokens) + " tokens")
-    }
-    return parts.join(" \u00b7 ")
-  }
-
-  function modelTokenCount(modelUsage) {
-    if (!modelUsage || typeof modelUsage !== "object") return 0
-    const total = Number(modelUsage.totalTokens)
-    if (Number.isFinite(total) && total > 0) return total
-    return 0
-  }
-
-  function modelBreakdownForDay(dayEntry) {
-    if (!dayEntry || !dayEntry.models || typeof dayEntry.models !== "object") return undefined
-    const names = Object.keys(dayEntry.models)
-    if (names.length === 0) return undefined
-    let total = 0
-    const rows = []
-    for (let i = 0; i < names.length; i++) {
-      const name = names[i]
-      const usage = dayEntry.models[name]
-      const tokens = modelTokenCount(usage)
-      if (tokens <= 0) continue
-      total += tokens
-      const cost = usage && usage.totalCost != null ? Number(usage.totalCost) : undefined
-      rows.push({ model: name, tokens: tokens, costUsd: Number.isFinite(cost) ? cost : undefined })
-    }
-    if (total <= 0 || rows.length === 0) return undefined
-    let sumPct = 0
-    for (let i = 0; i < rows.length; i++) {
-      const pct = (rows[i].tokens / total) * 100
-      rows[i].percent = i === rows.length - 1 ? Math.max(0, 100 - sumPct) : Math.round(pct * 10) / 10
-      sumPct += rows[i].percent
-    }
-    return rows.sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model))
-  }
-
-  function modelBreakdownForPeriod(daily) {
-    const totals = {}
-    for (let i = 0; i < daily.length; i++) {
-      const day = daily[i]
-      const models = day && day.models
-      if (!models || typeof models !== "object") continue
-      const names = Object.keys(models)
-      for (let j = 0; j < names.length; j++) {
-        const name = names[j]
-        const usage = models[name]
-        const tokens = modelTokenCount(usage)
-        if (tokens <= 0) continue
-        if (!totals[name]) totals[name] = { tokens: 0, costUsd: undefined }
-        totals[name].tokens += tokens
-        const cost = usage && usage.totalCost != null ? Number(usage.totalCost) : undefined
-        if (Number.isFinite(cost) && cost > 0) {
-          totals[name].costUsd = (totals[name].costUsd || 0) + cost
-        }
-      }
-    }
-    const names = Object.keys(totals)
-    if (names.length === 0) return undefined
-    let sumPct = 0
-    const rows = names.map((name) => {
-      const row = totals[name]
-      return { model: name, tokens: row.tokens, costUsd: row.costUsd }
-    }).sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model))
-    const totalTokens = rows.reduce((sum, row) => sum + row.tokens, 0)
-    if (totalTokens <= 0) return undefined
-    for (let i = 0; i < rows.length; i++) {
-      const pct = (rows[i].tokens / totalTokens) * 100
-      rows[i].percent = i === rows.length - 1 ? Math.max(0, 100 - sumPct) : Math.round(pct * 10) / 10
-      sumPct += rows[i].percent
-      if (rows[i].costUsd == null || rows[i].costUsd <= 0) delete rows[i].costUsd
-    }
-    return rows
-  }
-
-  function pushDayUsageLine(lines, ctx, label, dayEntry) {
-    const tokens = Number(dayEntry && dayEntry.totalTokens) || 0
-    const cost = usageCostUsd(dayEntry)
-    const modelBreakdown = modelBreakdownForDay(dayEntry)
-    if (tokens > 0) {
-      lines.push(ctx.line.text({
-        label: label,
-        value: costAndTokensLabel({ tokens: tokens, costUSD: cost }),
-        modelBreakdown: modelBreakdown,
-      }))
-      return
-    }
-    lines.push(ctx.line.text({
-      label: label,
-      value: costAndTokensLabel({ tokens: 0, costUSD: 0 }, { includeZeroTokens: true }),
-      modelBreakdown: modelBreakdown,
-    }))
-  }
-
   function usageDayLabel(rawDate) {
     const key = dayKeyFromUsageDate(rawDate)
     if (!key) return String(rawDate || "").slice(0, 10) || "Usage"
@@ -527,6 +424,7 @@
     if (!usageResult || usageResult.status !== "ok" || !usageResult.data) return
     const daily = usageResult.data.daily
     if (!Array.isArray(daily) || !dailyHasUsage(daily)) return
+    ctx.host.usageDaily?.ingest({ displayName: "Grok", daily })
 
     const now = new Date()
     const todayKey = dayKeyFromDate(now)
@@ -543,28 +441,12 @@
       }
       if (usageDayKey === yesterdayKey) yesterdayEntry = daily[i]
     }
-    pushDayUsageLine(lines, ctx, "Today", todayEntry)
-    pushDayUsageLine(lines, ctx, "Yesterday", yesterdayEntry)
+    const options = { formatTokens: fmtTokens }
+    lines.push(ctx.line.usage({ ...options, label: "Today", daily: [todayEntry] }))
+    lines.push(ctx.line.usage({ ...options, label: "Yesterday", daily: [yesterdayEntry] }))
+    const period = ctx.line.usage({ ...options, label: "Last 30 Days", daily: daily })
+    if (period.usage.tokens > 0) lines.push(period)
 
-    let totalTokens = 0
-    let totalCostNanos = 0
-    let hasCost = false
-    for (let i = 0; i < daily.length; i++) {
-      const dayTokens = Number(daily[i].totalTokens)
-      if (Number.isFinite(dayTokens)) totalTokens += dayTokens
-      const dayCost = usageCostUsd(daily[i])
-      if (dayCost != null) {
-        totalCostNanos += Math.round(dayCost * 1e9)
-        hasCost = true
-      }
-    }
-    if (totalTokens > 0) {
-      lines.push(ctx.line.text({
-        label: "Last 30 Days",
-        value: costAndTokensLabel({ tokens: totalTokens, costUSD: hasCost ? totalCostNanos / 1e9 : null }),
-        modelBreakdown: modelBreakdownForPeriod(daily),
-      }))
-    }
     const points = collectUsageChartPoints(daily)
     if (points.length === 0) return
     lines.push(ctx.line.barChart({
@@ -584,7 +466,21 @@
   }
 
   function probe(ctx) {
-    const usageResult = queryGrokLogs(ctx)
+    const ownsHistory = ownsLocalHistory(ctx)
+    const usageResult = ownsHistory ? queryGrokLogs(ctx) : { status: "no_data", data: { daily: [] } }
+    try {
+      return probeAccount(ctx, ownsHistory, usageResult)
+    } catch (e) {
+      // Failed limits must not hide tokens already on this PC.
+      if (typeof e !== "string" || !dailyHasUsage(usageResult.data && usageResult.data.daily)) throw e
+      ctx.host.log.warn("live limits failed; showing local tokens: " + e)
+      const lines = []
+      appendSpendLines(lines, ctx, usageResult)
+      return { plan: null, lines, warning: e }
+    }
+  }
+
+  function probeAccount(ctx, ownsHistory, usageResult) {
     const authResult = tryLoadAuth(ctx)
     if (!authResult.ok) {
       if (dailyHasUsage(usageResult.data && usageResult.data.daily)) {
@@ -605,17 +501,17 @@
       },
     })
     if (isTeamBillingUnavailable(ctx, billingResp)) {
-      ctx.host.log.warn("credits config unavailable: team principal has no personal team; weekly/pay-as-you-go omitted, local spend still loads")
+      ctx.host.log.warn("credits config unavailable: team principal has no personal team; weekly/pay-as-you-go omitted")
       const lines = []
       appendSpendLines(lines, ctx, usageResult)
       return {
         plan: fetchPlanName(ctx, auth.token),
         lines,
-        warning: "Team accounts have no personal quota. Spend below is still from your Grok logs.",
+        warning: ownsHistory ? "Team accounts have no personal quota. Spend below is still from your Grok logs." : "Team accounts have no personal quota.",
       }
     }
 
-    const data = parseBilling(ctx, billingResp)
+    const data = parseBilling(ctx, billingResp, auth)
     const config = data && data.config
     if (!config || typeof config !== "object") {
       throw "Grok billing response changed."
@@ -652,5 +548,5 @@
     return { plan: fetchPlanName(ctx, auth.token), lines }
   }
 
-  globalThis.__openusage_plugin = { id: "grok", probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe }
 })()

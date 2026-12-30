@@ -239,7 +239,7 @@ final class ModelUsageHoverTests: XCTestCase {
 
         state.inlineHover(false)
         state.detailHover(true)
-        try? await Task.sleep(for: .milliseconds(40))
+        try? await Task.sleep(for: .milliseconds(15))
         XCTAssertTrue(state.isPresented, "stays open while the cursor is inside the popover")
 
         state.detailHover(false)
@@ -247,10 +247,10 @@ final class ModelUsageHoverTests: XCTestCase {
     }
 
     func testHoverPopoverStateQuickPassDoesNotOpen() async {
-        let state = HoverPopoverState(revealDelay: .milliseconds(60), hideGrace: .milliseconds(1))
+        let state = HoverPopoverState(revealDelay: .milliseconds(20), hideGrace: .milliseconds(1))
         state.inlineHover(true)
         state.inlineHover(false)
-        try? await Task.sleep(for: .milliseconds(90))
+        try? await Task.sleep(for: .milliseconds(35))
         XCTAssertFalse(state.isPresented, "a quick pass over the row never opens the popover")
     }
 
@@ -267,7 +267,7 @@ final class ModelUsageHoverTests: XCTestCase {
         defer { HoverPopoverState.setScrolling(false) }
         XCTAssertFalse(hovered.overInline)
         for _ in 0..<96 { hovered.inlineHover(true) }
-        try? await Task.sleep(for: .milliseconds(30))
+        try? await Task.sleep(for: .milliseconds(15))
         XCTAssertFalse(hovered.overInline)
         XCTAssertFalse(hovered.isPresented)
         XCTAssertTrue(pinned.isPresented)
@@ -341,8 +341,16 @@ final class ModelUsageHoverTests: XCTestCase {
         XCTAssertFalse(pinned.isPresented, "once unpinned the popover supersedes normally again")
     }
 
-    func testHoverPopoverStateTapRightAfterDismissalDoesNotReopen() async {
-        let state = HoverPopoverState(revealDelay: .seconds(60), hideGrace: .milliseconds(1))
+    func testHoverPopoverStateTapRightAfterDismissalDoesNotReopen() {
+        final class Clock: @unchecked Sendable {
+            var current = ContinuousClock.now
+        }
+        let clock = Clock()
+        let state = HoverPopoverState(
+            revealDelay: .seconds(60),
+            hideGrace: .milliseconds(1),
+            now: { clock.current }
+        )
         state.presentForTap()
         // A programmatic close (data refresh, panel teardown) can precede a tap by moments; the
         // tap is that close's tail, not a fresh open request.
@@ -351,7 +359,7 @@ final class ModelUsageHoverTests: XCTestCase {
         state.presentForTap()
         XCTAssertFalse(state.isPresented, "the pass-through click of a close must not re-open the popover")
 
-        try? await Task.sleep(for: .milliseconds(300))
+        clock.current = clock.current.advanced(by: .milliseconds(300))
         state.presentForTap()
         XCTAssertTrue(state.isPresented, "the just-dismissed guard is a momentary race window, not a lockout")
     }

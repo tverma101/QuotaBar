@@ -164,6 +164,8 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             }
             Ok(Value::Null)
         }
+        // Token Speed has been closed for a while. Every row it kept is also on disk.
+        "unloadTimingCaches" => Ok(Value::Bool(crate::generation_speed::clear_idle_cache())),
         "unloadProviderCaches" => {
             let p: ProviderIdParams = from_params(params)?;
             let provider = engine
@@ -203,6 +205,21 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
                     .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
                 store.refresh_now_deadline(deadline);
             }
+            Ok(store.status())
+        }
+        "pricingReportUnknown" => {
+            let p: PricingReportUnknownParams = from_params(params)?;
+            let deadline = p
+                .max_seconds
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
+            let store = crate::pricing::shared();
+            store.report_unknown_models(p.names.iter().map(String::as_str));
+            store.refresh_now_deadline(deadline);
+            if deadline.is_none_or(|deadline| std::time::Instant::now() < deadline) {
+                store.run_discovery_now_deadline(false, deadline);
+            }
+            store.join_pricing_activity(deadline);
             Ok(store.status())
         }
         "pricingClearCaches" => {
@@ -350,6 +367,13 @@ struct PricingRefreshParams {
     background: Option<bool>,
     max_seconds: Option<f64>,
     join_only: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PricingReportUnknownParams {
+    names: Vec<String>,
+    max_seconds: Option<f64>,
 }
 
 #[derive(Deserialize)]

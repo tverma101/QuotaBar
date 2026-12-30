@@ -72,4 +72,52 @@ final class GenerationSpeedCurveTests: XCTestCase {
         let month = GenerationSpeedCurve(replies: [], range: start..<start.addingTimeInterval(30 * 86_400))
         XCTAssertLessThanOrEqual(GenerationSpeedAxis.ticks(for: month, calendar: Calendar(identifier: .gregorian)).count, 6)
     }
+
+    func testWeightedQuickselectTypicalRateMatchesReferenceSortAcrossDistributions() {
+        func referenceTypicalRate(_ replies: [GenerationSpeedCurve.Reply]) -> Double? {
+            let sorted = replies.sorted { $0.rate < $1.rate }
+            let half = sorted.reduce(0.0) { $0 + $1.weight } / 2
+            var covered = 0.0
+            for (index, reply) in sorted.enumerated() {
+                covered += reply.weight
+                if covered > half { return reply.rate }
+                if covered == half {
+                    let next = index + 1 < sorted.count ? sorted[index + 1].rate : reply.rate
+                    return reply.rate + (next - reply.rate) / 2
+                }
+            }
+            return nil
+        }
+
+        // Deterministic PRNG covering equal values, ascending/descending runs, even/odd counts,
+        // and heavy token weights well past the quickselect cutoff.
+        var state: UInt64 = 0x5EED_C0DE_1234_5678
+        func nextInt(_ upper: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) % UInt64(upper))
+        }
+
+        for trial in 0..<120 {
+            let count = [0, 1, 2, 3, 24, 25, 26, 40, 64, 128, 257][trial % 11]
+            var replies: [GenerationSpeedCurve.Reply] = []
+            replies.reserveCapacity(count)
+            for i in 0..<count {
+                let rate: Double
+                switch trial % 4 {
+                case 0: rate = Double(nextInt(200) + 1)
+                case 1: rate = Double(nextInt(5) + 1) * 10 // heavy duplicate speeds
+                case 2: rate = Double(i + 1)               // already sorted
+                default: rate = Double(count - i)          // reverse sorted
+                }
+                let weight = trial.isMultiple(of: 3) ? 1.0 : Double(nextInt(500) + 1)
+                replies.append(.init(
+                    finishedAt: start.addingTimeInterval(Double(i) * 60),
+                    rate: rate, seconds: 4, weight: weight
+                ))
+            }
+            let expected = referenceTypicalRate(replies)
+            let actual = GenerationSpeedCurve.typicalRate(replies)
+            XCTAssertEqual(actual, expected, "mismatch on trial \(trial) (count=\(count))")
+        }
+    }
 }

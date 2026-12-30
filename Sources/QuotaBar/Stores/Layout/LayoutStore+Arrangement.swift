@@ -56,16 +56,6 @@ extension LayoutStore {
         applyMetricDividerOrder(next, dragged: id, dividerID: divider, in: providerID)
     }
 
-    /// Sets both sections of a provider at once. Metrics left out keep their section.
-    func arrangeMetrics(alwaysVisible: [String], onDemand: [String], in providerID: String) {
-        let divider = "\(providerID)::expanded-divider"
-        let listed = Set(alwaysVisible + onDemand)
-        let current = metricOrder(for: providerID).filter { !listed.contains($0) }
-        let order = alwaysVisible + current.filter { !expandedMetricIDs.contains($0) } + [divider]
-            + onDemand + current.filter(expandedMetricIDs.contains)
-        applyMetricDividerOrder(order, dragged: "", dividerID: divider, in: providerID)
-    }
-
     private static func moving(_ moved: Set<String>, in order: [String], to placement: Placement) -> [String]? {
         var rest = order.filter { !moved.contains($0) }
         let index: Int? = switch placement {

@@ -266,6 +266,13 @@ enum CodexUsageMapper {
         ]
     }
 
+    /// A failed usage response already decides the snapshot. For successful usage responses the
+    /// dedicated endpoint remains authoritative for both count and expiry, even when embedded count
+    /// is zero.
+    static func shouldFetchResetCredits(_ response: HTTPResponse) -> Bool {
+        (200..<300).contains(response.statusCode)
+    }
+
     /// On-demand reset credits: the floored available count plus each still-available credit's expiry
     /// (sorted soonest-first, for the row's hover tooltip).
     ///

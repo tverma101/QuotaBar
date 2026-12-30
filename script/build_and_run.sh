@@ -27,10 +27,6 @@ set -euo pipefail
 #        QUOTABAR_UPDATE_PUBLIC_KEY  overrides the update key in script/install.sh for a test build
 #        ICLOUD_PROVISIONING_PROFILE  optional override for the development provisioning profile;
 #                         otherwise the newest matching installed profile is selected automatically
-#        QUOTABAR_GOOGLE_PRIVATE_ACCESS  "1" builds a private owner binary that reads Antigravity's
-#                         live limits (local language server, Keychain login, Google Cloud Code).
-#                         Google's terms prohibit that for third-party apps, so it is off by default
-#                         and refused with RELEASE=1. See docs/providers/antigravity.md.
 #        QUOTABAR_LOCAL_PROVIDERS  "1" compiles local provider overrides from
 #                         Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.
 #        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
@@ -44,10 +40,14 @@ MODE="${1:-run}"
 # point ROOT_DIR (and dist/, .build) at the wrong directory.
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-# A local owner profile keeps flags such as QUOTABAR_GOOGLE_PRIVATE_ACCESS across rebuilds from
+# A local owner profile keeps local build flags across rebuilds from
 # any checkout, so a plain `install` cannot silently change the installed app's flavor. It is
 # sourced before the defaults below, so `: "${VAR:=value}"` assignments there lose to an explicit
 # environment variable but win over a built-in default.
+if [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
+  echo "Private Google access is unavailable in this public repository." >&2
+  exit 1
+fi
 LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-$HOME/.config/quotabar/build.env}"
 # The install override comes from the command line only, never from the profile.
 ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
@@ -173,12 +173,8 @@ else
   fi
 fi
 if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
-  if [ "$RELEASE" = "1" ]; then
-    echo "QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 cannot be combined with RELEASE=1: public builds must follow Google's terms" >&2
-    exit 1
-  fi
-  echo "==> private owner build: Antigravity live limits enabled (not for distribution)"
-  SWIFT_BUILD_FLAGS+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
+  echo "Private Google access is unavailable in this public repository." >&2
+  exit 1
 fi
 QUOTABAR_UPDATE_VERSION="${QUOTABAR_UPDATE_VERSION:-}"
 UPDATE_PUBLIC_KEY=""
@@ -216,9 +212,6 @@ else
 fi
 
 DIST_DIR="$ROOT_DIR/dist"
-if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
-  DIST_DIR="$DIST_DIR/local-google"
-fi
 APP_BUNDLE="$DIST_DIR/$APP_DISPLAY.app"
 STAGING_APP_BUNDLE="$DIST_DIR/.$APP_DISPLAY.staging.$$"
 DIST_BACKUP_BUNDLE="$DIST_DIR/.$APP_DISPLAY.backup.$$"
@@ -266,7 +259,7 @@ assert_install_replacement_allowed() {
         exit 1
         ;;
       *)
-        echo "refusing to replace an owner build with Google live limits ($INSTALL_DEST, marker: $installed_google) with a public build; rebuild with QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 or set ALLOW_PUBLIC_OVER_PRIVATE=1" >&2
+        echo "refusing to replace an owner build with Google live limits ($INSTALL_DEST, marker: $installed_google) with a public build; use the separate owner checkout or set ALLOW_PUBLIC_OVER_PRIVATE=1 for an intentional replacement" >&2
         exit 1
         ;;
     esac
@@ -408,27 +401,45 @@ fi
 if [ "$RELEASE" = "1" ]; then
   ARM64_SCRATCH="$ROOT_DIR/.build/$CONFIG-arm64"
   X86_64_SCRATCH="$ROOT_DIR/.build/$CONFIG-x86_64"
+  CAP_CONFIG="$(tr '[:lower:]' '[:upper:]' <<< "${CONFIG:0:1}")${CONFIG:1}"
+  resolve_release_bin_dir() {
+    local scratch="$1" triple="$2" candidate
+    for candidate in "$scratch/out/Products/$CAP_CONFIG" "$scratch/arm64-apple-macosx/$CONFIG" "$scratch/x86_64-apple-macosx/$CONFIG"; do
+      if [ -x "$candidate/$TARGET_NAME" ] && [ -x "$candidate/quotabar-cli" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
+      --scratch-path "$scratch" --triple "$triple" --show-bin-path
+  }
   echo "==> swift build ($CONFIG arm64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  ARM64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 --show-bin-path)"
+  ARM64_BUILD_DIR="$(resolve_release_bin_dir "$ARM64_SCRATCH" arm64-apple-macosx15.0)"
   echo "==> swift build ($CONFIG x86_64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  X86_64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 --show-bin-path)"
+  X86_64_BUILD_DIR="$(resolve_release_bin_dir "$X86_64_SCRATCH" x86_64-apple-macosx15.0)"
+  unset CAP_CONFIG
   RESOURCE_BUILD_DIR="$ARM64_BUILD_DIR"
 else
+  LOCAL_SCRATCH_FLAGS=()
+  LOCAL_SCRATCH_DIR="$ROOT_DIR/.build"
   if [ "$FAST_LOCAL" = "1" ]; then
+    # Keep fast-local (-O -gnone) artifacts apart from `.build` so switching between
+    # `build_and_run.sh` and `swift test` never invalidates either build cache.
+    LOCAL_SCRATCH_DIR="$ROOT_DIR/.build/fast-local"
+    LOCAL_SCRATCH_FLAGS=(--scratch-path "$LOCAL_SCRATCH_DIR")
     echo "==> swift build (fast-local -O incremental, $BUILD_JOBS jobs, debug info & index store disabled)"
   else
     echo "==> swift build ($SWIFT_CONFIG, $BUILD_JOBS jobs, index store disabled)"
   fi
-  swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
+  swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store \
+    ${LOCAL_SCRATCH_FLAGS[@]+"${LOCAL_SCRATCH_FLAGS[@]}"} ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
   CAP_SWIFT_CONFIG="$(tr '[:lower:]' '[:upper:]' <<< "${SWIFT_CONFIG:0:1}")${SWIFT_CONFIG:1}"
   BUILD_DIR=""
-  for _candidate in "$ROOT_DIR/.build/out/Products/$CAP_SWIFT_CONFIG" "$ROOT_DIR/.build/arm64-apple-macosx/$SWIFT_CONFIG" "$ROOT_DIR/.build/x86_64-apple-macosx/$SWIFT_CONFIG"; do
+  for _candidate in "$LOCAL_SCRATCH_DIR/out/Products/$CAP_SWIFT_CONFIG" "$LOCAL_SCRATCH_DIR/arm64-apple-macosx/$SWIFT_CONFIG" "$LOCAL_SCRATCH_DIR/x86_64-apple-macosx/$SWIFT_CONFIG"; do
     if [ -x "$_candidate/$TARGET_NAME" ] && [ -x "$_candidate/quotabar-cli" ]; then
       BUILD_DIR="$_candidate"
       break
@@ -436,7 +447,8 @@ else
   done
   unset _candidate CAP_SWIFT_CONFIG
   if [ -z "$BUILD_DIR" ]; then
-    BUILD_DIR="$(swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
+    BUILD_DIR="$(swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store \
+      ${LOCAL_SCRATCH_FLAGS[@]+"${LOCAL_SCRATCH_FLAGS[@]}"} ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
   fi
   BUILD_BINARY="$BUILD_DIR/$TARGET_NAME"
   BUILD_CLI_BINARY="$BUILD_DIR/quotabar-cli"
@@ -659,28 +671,18 @@ fi
 # Code=5 / POSIX 163, "Launchd job spawn failed"). So the group is added only once a profile has been
 # resolved above; dev builds fall back to the implicit group derived from the bundle id.
 #
-# Deriving the group from BUNDLE_ID rather than hardcoding it also keeps a dev bundle and a production
-# bundle in different groups, so they cannot read or overwrite each other's keychain items.
+# The profile's own application identifier names that group (see render_icloud_entitlements.sh), so a dev
+# bundle and a production bundle stay in different groups and cannot read each other's keychain items.
 #
 # Note the code, not this entitlement, is what stops the refresh-time Keychain dialogs: provider reads
 # go through `readGenericPasswordForRefresh`, which is silent unless the user asked for a refresh.
-DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-LD48G22523}"
-if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]+$ ]]; then
-  echo "invalid DEVELOPMENT_TEAM: $DEVELOPMENT_TEAM" >&2
-  exit 1
-fi
 RESOLVED_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
 /bin/cp "$SIGN_ENTITLEMENTS" "$RESOLVED_ENTITLEMENTS"
 if [ -n "$QUOTABAR_UPDATE_VERSION" ]; then
   # Public builds must not let other processes attach to QuotaBar and read its memory.
   /usr/libexec/PlistBuddy -c "Delete :com.apple.security.get-task-allow" "$RESOLVED_ENTITLEMENTS" >/dev/null
 fi
-if [ -n "$ICLOUD_PROVISIONING_PROFILE" ]; then
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups array" "$RESOLVED_ENTITLEMENTS" >/dev/null
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $DEVELOPMENT_TEAM.$BUNDLE_ID" \
-    "$RESOLVED_ENTITLEMENTS" >/dev/null
-  echo "==> keychain access group: $DEVELOPMENT_TEAM.$BUNDLE_ID"
-else
+if [ -z "$ICLOUD_PROVISIONING_PROFILE" ]; then
   echo "==> no provisioning profile: omitting keychain-access-groups (unclaimed groups block launch)"
 fi
 

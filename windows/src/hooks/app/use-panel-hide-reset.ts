@@ -12,6 +12,7 @@ export function usePanelHideReset() {
     let cancelled = false
     let unlisten: (() => void) | undefined
     void listen("panel:did-hide", () => {
+      if (useAppUiStore.getState().viewHolds > 0) return
       setActiveView("home")
       for (const el of Array.from(document.querySelectorAll<HTMLElement>("[data-panel-scroll]"))) {
         el.scrollTo({ top: 0 })

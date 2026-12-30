@@ -3,40 +3,38 @@
 # (see Sources/CQuotabarCore/ and docs/development/rust-core.md).
 #
 # By default this builds for the host architecture only, which is all a local SwiftPM build needs.
+# Pass --test to also run the core tests using the same Cargo profile and target directory.
 # Set QUOTABAR_RUST_UNIVERSAL=1 to build a universal arm64 + x86_64 archive instead (used by
 # RELEASE=1 ./script/build_and_run.sh). Missing rust targets are installed via rustup.
 #
-# Package.swift uses target/release for public builds and target/private-google/release when
-# QUOTABAR_GOOGLE_PRIVATE_ACCESS=1. Each configuration also has its own Cargo intermediates.
 set -euo pipefail
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 crate_dir="$repo_root/Rust/quotabar-core"
 
-# Google-backed Antigravity live quota is a compile-time engine feature, off for public builds.
-# Mirror build_and_run.sh's refusal here so invoking this script directly cannot smuggle the
-# feature into a release archive.
+# Reject the legacy private flag before producing an archive.
 release="${RELEASE:-0}"
 google_private_access="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
-if [ "$google_private_access" = "1" ] && [ "$release" = "1" ]; then
-    echo "QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 cannot be combined with RELEASE=1: public builds must follow Google's terms" >&2
+if [ "$google_private_access" = "1" ]; then
+    echo "Private Google access is unavailable in this public repository." >&2
     exit 1
 fi
-# Local non-release builds skip single-threaded fat LTO so codegen parallelizes and incremental
-# compilation works, while keeping opt-level = 3 for scanner performance. Shipping releases keep
+run_tests=0
+case "$#:${1:-}" in
+    0:|1:build) ;;
+    1:--test) run_tests=1 ;;
+    *) printf 'Usage: %s [--test]\n' "${0##*/}" >&2; exit 2 ;;
+esac
+# Local non-release builds use the same faster codegen settings as normal CI while keeping
+# opt-level = 3 for scanner performance. Shipping releases keep
 # the workspace defaults (lto = true, codegen-units = 1).
 if [ "$release" != "1" ]; then
-    export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-false}"
+    export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-off}"
     export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
 fi
-engine_features=()
 target_dir="$crate_dir/target"
-if [ "$google_private_access" = "1" ]; then
-    echo "==> private owner build: enabling Rust engine's google-private-access feature (not for distribution)"
-    engine_features=(--features google-private-access)
-    target_dir="$target_dir/private-google"
-fi
+cargo_args=(--release --locked --manifest-path "$crate_dir/Cargo.toml" --target-dir "$target_dir")
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "error: cargo not found. Install Rust (https://rustup.rs) to build the QuotaBar core." >&2
@@ -53,6 +51,10 @@ elif [[ "${QUOTABAR_RUST_UNIVERSAL:-0}" == "1" ]]; then
     targets=(aarch64-apple-darwin x86_64-apple-darwin)
 else
     targets=("$host_triple")
+fi
+if [[ "$run_tests" == 1 && ( ${#targets[@]} != 1 || "${targets[0]}" != "$host_triple" ) ]]; then
+    printf '%s\n' '--test requires a single host Rust target.' >&2
+    exit 2
 fi
 
 if [ "${QUOTABAR_REMAP_BUILD_PATHS:-0}" = "1" ]; then
@@ -76,8 +78,7 @@ for target in "${targets[@]}"; do
         echo "==> rustup target add $target"
         rustup target add "$target"
     fi
-    cargo build --release --locked --manifest-path "$crate_dir/Cargo.toml" --target-dir "$target_dir" --target "$target" \
-        ${engine_features[@]+"${engine_features[@]}"}
+    cargo build "${cargo_args[@]}" --target "$target"
 done
 
 out_dir="$target_dir/release"
@@ -101,3 +102,8 @@ else
     lipo -create "${archives[@]}" -output "$out_dir/libquotabar_core.a"
 fi
 echo "==> Rust core ready: $out_dir/$lib_name (${targets[*]})"
+
+if [[ "$run_tests" == 1 ]]; then
+    printf '\n==> Rust unit tests\n'
+    cargo test "${cargo_args[@]}" --target "$host_triple"
+fi

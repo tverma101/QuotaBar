@@ -7,6 +7,7 @@ import type { WidgetData } from "@/lib/widget-data"
 import type { DisplayMode } from "@/lib/settings"
 import { displayMetricLabel } from "@/lib/metric-display"
 import {
+  healthyPaceText,
   meterFillFraction,
   meterSeverity,
   meterState,
@@ -17,6 +18,7 @@ import {
 import { formatMoney } from "@/lib/locale-format"
 import { cn } from "@/lib/utils"
 import { MotionNumber } from "@/components/motion-number"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 
 const EXPIRY_DOT: Record<string, string> = {
   normal: "bg-meter-normal",
@@ -43,6 +45,7 @@ type WidgetRowProps = {
   compact?: boolean
   className?: string
   onRefreshPlugin?: (pluginId: string) => void
+  onToggleResetTime?: () => void
   /** Used/Left framing of the meter fill (Settings → Show Usage As). */
   displayMode?: DisplayMode
   nowMs?: number
@@ -81,7 +84,7 @@ function TextValue({ data, compact, onRefreshPlugin }: WidgetRowProps) {
     )
   } else if (showBreakdown && data.modelBreakdown) {
     const breakdown = data.modelBreakdown
-    const priced = breakdown.filter((row) => row.costUsd != null && row.costUsd > 0)
+    const incomplete = breakdown.some((row) => row.costUsd == null || row.costIncomplete)
     valueNode = (
       <Tooltip>
         <TooltipTrigger
@@ -107,16 +110,16 @@ function TextValue({ data, compact, onRefreshPlugin }: WidgetRowProps) {
                 </span>
                 <span className="shrink-0 tabular-nums">
                   {row.percent}%
-                  {row.costUsd != null && row.costUsd > 0
-                    ? ` · ${formatMoney(row.costUsd, { sourceCurrency: "USD" })}`
+                  {row.costUsd != null
+                    ? ` · ${row.costIncomplete ? "≥" : ""}${formatMoney(row.costUsd, { sourceCurrency: "USD" })}`
                     : ""}
                 </span>
               </li>
             ))}
           </ul>
-          {priced.length < breakdown.length ? (
+          {incomplete ? (
             <p className="text-[10px] text-muted-foreground mt-1.5">
-              Totals exclude unpriced models.
+              Cost excludes unpriced usage.
             </p>
           ) : null}
         </TooltipContent>
@@ -197,10 +200,12 @@ export function WidgetRow({
   compact,
   className,
   onRefreshPlugin,
+  onToggleResetTime,
   displayMode = "left",
   nowMs = Date.now(),
   condensedTop,
 }: WidgetRowProps) {
+  const alwaysShowPacing = useUsagePresentationStore((state) => state.alwaysShowPacing)
   const label = displayMetricLabel(data.label)
   const labelClass = cn("min-w-0 truncate font-semibold", compact ? "text-[12px]" : "text-[13px]")
   const supportClass = compact ? "text-[11px]" : "text-[12px]"
@@ -222,8 +227,9 @@ export function WidgetRow({
   if (data.bounded) {
     const state = meterState(data, nowMs)
     const severity = meterSeverity(state)
-    const warning = meterWarningText(state)
-    const tick = paceTickFraction(data, state, displayMode, nowMs)
+    const warning = meterWarningText(state) ??
+      (alwaysShowPacing && state.kind === "healthy" ? healthyPaceText(data, nowMs) : null)
+    const tick = paceTickFraction(data, state, displayMode, nowMs, alwaysShowPacing)
     const hasReading = state.kind !== "noData"
     const trailing = hasReading
       ? (data.textSecondary ?? (data.format && data.format !== "percent" && data.limitText ? `${data.limitText} limit` : null))
@@ -246,7 +252,12 @@ export function WidgetRow({
             <span className="shrink-0 text-foreground">
               {hasReading && data.textValue ? <MotionNumber value={data.textValue} className="motion-number" /> : "—"}
             </span>
-            {trailing ? <span className="min-w-0 truncate text-muted-foreground" title={trailing}>{trailing}</span> : null}
+            {trailing && data.textSecondary && Number.isFinite(Date.parse(data.resetsAt ?? "")) && onToggleResetTime ? (
+              <button type="button" className="min-w-0 truncate rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label={`${trailing}. Switch reset time format`} onClick={onToggleResetTime}>
+                {trailing}
+              </button>
+            ) : trailing ? <span className="min-w-0 truncate text-muted-foreground" title={trailing}>{trailing}</span> : null}
           </div>
         </div>
       </div>

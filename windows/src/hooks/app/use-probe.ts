@@ -3,6 +3,7 @@ import { useProbeEvents } from "@/hooks/use-probe-events"
 import type { PluginOutput } from "@/lib/plugin-types"
 import {
   getProbeTargets,
+  getEnabledPluginIds,
   type AutoUpdateIntervalMinutes,
   type PluginSettings,
 } from "@/lib/settings"
@@ -30,29 +31,37 @@ export function useProbe({
     pluginStatesRef,
     manualRefreshIdsRef,
     setLoadingForPlugins,
+    getLoadingRevision,
     setErrorForPlugins,
+    forgetPlugin,
     finalizeStaleProbeLoading,
+    clearSkippedAutomaticLoading,
     handleProbeResult,
   } = useProbeState({ onProbeResult })
 
   const handleBatchComplete = useCallback(
-    (pluginIds: string[] | null) => {
+    (pluginIds: string[] | null, pending?: ReadonlySet<string>) => {
       // Unknown (backend-initiated) batch: clear loading on everything still
       // waiting, since the events that would have resolved it were dropped.
       const ids =
         pluginIds ??
         Object.keys(pluginStatesRef.current).filter(
-          (id) => pluginStatesRef.current[id]?.loading
+          (id) => pluginStatesRef.current[id]?.loading && !pending?.has(id)
         )
       finalizeStaleProbeLoading(ids)
     },
     [finalizeStaleProbeLoading, pluginStatesRef]
   )
-  const resolveProbeTargets = useCallback((pluginIds?: string[]) => {
+  const resolveProbeTargets = useCallback((pluginIds?: string[], enabledOnly?: true, ownsLoading?: (id: string) => boolean) => {
     const settings =
       useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
-    return getProbeTargets(pluginIds, settings)
-  }, [])
+    if (!enabledOnly) return getProbeTargets(pluginIds, settings)
+    const enabled = new Set(settings ? getEnabledPluginIds(settings) : [])
+    const selected = pluginIds ?? [...enabled]
+    const admitted = selected.filter((id) => enabled.has(id) && ownsLoading?.(id))
+    clearSkippedAutomaticLoading(selected.filter((id) => !enabled.has(id) && ownsLoading?.(id)))
+    return getProbeTargets(admitted, settings) ?? []
+  }, [clearSkippedAutomaticLoading])
 
   const { startBatch } = useProbeEvents({
     onResult: handleProbeResult,
@@ -60,8 +69,21 @@ export function useProbe({
     getProbeTargets: resolveProbeTargets,
   })
 
+  const startAutomaticBatch = useCallback((ids?: string[], refreshHistory?: true) => {
+    const settings = useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
+    const selected = ids ?? (settings ? getEnabledPluginIds(settings) : [])
+    const revisions = new Map(selected.map((id) => [id, getLoadingRevision(id)]))
+    const ownsLoading = (id: string) => revisions.has(id) && revisions.get(id) === getLoadingRevision(id)
+    return startBatch(selected, refreshHistory, true, ownsLoading)
+  }, [getLoadingRevision, startBatch])
+
   const isPluginLoading = useCallback(
     (id: string) => Boolean(pluginStatesRef.current[id]?.loading),
+    [pluginStatesRef]
+  )
+
+  const getPluginError = useCallback(
+    (id: string) => pluginStatesRef.current[id]?.error ?? pluginStatesRef.current[id]?.data?.warning ?? null,
     [pluginStatesRef]
   )
 
@@ -75,7 +97,8 @@ export function useProbe({
     setLoadingForPlugins,
     setErrorForPlugins,
     isPluginLoading,
-    startBatch,
+    getPluginError,
+    startBatch: startAutomaticBatch,
   })
 
   const { handleRetryPlugin, handleRefreshAll } = useProbeRefreshActions({
@@ -92,7 +115,9 @@ export function useProbe({
     pluginStates,
     setLoadingForPlugins,
     setErrorForPlugins,
+    forgetPlugin,
     startBatch,
+    startAutomaticBatch,
     autoUpdateNextAt,
     setAutoUpdateNextAt,
     handleRetryPlugin,

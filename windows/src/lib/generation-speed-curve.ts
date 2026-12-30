@@ -23,18 +23,175 @@ const REACH = 2
 const BUSY_REPLY_COUNT = 30
 const BUSY_MINIMUM = 3
 const DAY_MS = 86_400_000
+const SMALL_MEDIAN_LIMIT = 24
+
+function insertionSortPairs(speeds: Float64Array, weights: Float64Array, count: number) {
+  for (let i = 1; i < count; i += 1) {
+    const s = speeds[i]!
+    const w = weights[i]!
+    let j = i - 1
+    while (j >= 0 && speeds[j]! > s) {
+      speeds[j + 1] = speeds[j]!
+      weights[j + 1] = weights[j]!
+      j -= 1
+    }
+    speeds[j + 1] = s
+    weights[j + 1] = w
+  }
+}
+
+function medianOfThree(speeds: Float64Array, lo: number, hi: number): number {
+  const mid = (lo + hi) >>> 1
+  const a = speeds[lo]!
+  const b = speeds[mid]!
+  const c = speeds[hi - 1]!
+  if (a < b) {
+    if (b < c) return b
+    return a < c ? c : a
+  }
+  if (a < c) return a
+  return b < c ? c : b
+}
+
+/**
+ * Exact O(N) weighted median over parallel typed buffers (mutates `speeds[0..count)` and
+ * `weights[0..count)` in place). Matches sorting ascending and scanning until cumulative weight
+ * crosses `totalWeight / 2`, averaging with the next higher speed on an exact half split.
+ */
+export function weightedMedianInPlace(
+  speeds: Float64Array,
+  weights: Float64Array,
+  count: number,
+  totalWeight: number,
+): number | null {
+  if (count <= 0) return null
+  if (count === 1) return speeds[0]!
+  const half = totalWeight / 2
+  if (count <= SMALL_MEDIAN_LIMIT || !(totalWeight > 0)) {
+    insertionSortPairs(speeds, weights, count)
+    let covered = 0
+    for (let i = 0; i < count; i += 1) {
+      covered += weights[i]!
+      if (covered > half) return speeds[i]!
+      if (covered === half) return (speeds[i]! + (i + 1 < count ? speeds[i + 1]! : speeds[i]!)) / 2
+    }
+    return null
+  }
+
+  let lo = 0
+  let hi = count
+  let belowWeight = 0
+  let hasNextAbove = false
+  let nextAbove = 0
+
+  while (lo < hi) {
+    if (hi - lo <= SMALL_MEDIAN_LIMIT) {
+      // Insertion sort only the tiny remaining partition.
+      for (let i = lo + 1; i < hi; i += 1) {
+        const s = speeds[i]!
+        const w = weights[i]!
+        let j = i - 1
+        while (j >= lo && speeds[j]! > s) {
+          speeds[j + 1] = speeds[j]!
+          weights[j + 1] = weights[j]!
+          j -= 1
+        }
+        speeds[j + 1] = s
+        weights[j + 1] = w
+      }
+      let covered = belowWeight
+      for (let i = lo; i < hi; i += 1) {
+        covered += weights[i]!
+        if (covered > half) return speeds[i]!
+        if (covered === half) {
+          const next = i + 1 < hi ? speeds[i + 1]! : hasNextAbove ? nextAbove : speeds[i]!
+          return (speeds[i]! + next) / 2
+        }
+      }
+      return null
+    }
+
+    const pivot = medianOfThree(speeds, lo, hi)
+    // 3-way Dutch National Flag partition: [lo..lt) < pivot, [lt..gt) == pivot, [gt..hi) > pivot.
+    let lt = lo
+    let i = lo
+    let gt = hi
+    let wLt = 0
+    let wEq = 0
+    let maxLt = -Infinity
+    while (i < gt) {
+      const s = speeds[i]!
+      const w = weights[i]!
+      if (s < pivot) {
+        wLt += w
+        if (s > maxLt) maxLt = s
+        if (i !== lt) {
+          speeds[i] = speeds[lt]!
+          weights[i] = weights[lt]!
+          speeds[lt] = s
+          weights[lt] = w
+        }
+        lt += 1
+        i += 1
+      } else if (s > pivot) {
+        gt -= 1
+        if (i !== gt) {
+          speeds[i] = speeds[gt]!
+          weights[i] = weights[gt]!
+          speeds[gt] = s
+          weights[gt] = w
+        }
+      } else {
+        wEq += w
+        i += 1
+      }
+    }
+
+    const afterLt = belowWeight + wLt
+    if (afterLt > half) {
+      hasNextAbove = true
+      nextAbove = pivot
+      hi = lt
+    } else if (afterLt === half) {
+      return (maxLt + pivot) / 2
+    } else {
+      const afterEq = afterLt + wEq
+      if (afterEq > half) {
+        return pivot
+      }
+      if (afterEq === half) {
+        let next = hasNextAbove ? nextAbove : pivot
+        if (gt < hi) {
+          let minGt = speeds[gt]!
+          for (let k = gt + 1; k < hi; k += 1) {
+            if (speeds[k]! < minGt) minGt = speeds[k]!
+          }
+          next = minGt
+        }
+        return (pivot + next) / 2
+      }
+      belowWeight = afterEq
+      lo = gt
+    }
+  }
+  return null
+}
 
 /** The median speed: half of the replies' weight is at or below it, halfway between two that split it evenly. */
 export function typicalSpeed(replies: SpeedReply[]): number | null {
-  const sorted = [...replies].sort((a, b) => a.speed - b.speed)
-  const half = sorted.reduce((sum, reply) => sum + reply.weight, 0) / 2
-  let covered = 0
-  for (const [index, { speed, weight }] of sorted.entries()) {
-    covered += weight
-    if (covered > half) return speed
-    if (covered === half) return (speed + (sorted[index + 1]?.speed ?? speed)) / 2
+  const count = replies.length
+  if (count === 0) return null
+  if (count === 1) return replies[0]!.speed
+  const speeds = new Float64Array(count)
+  const weights = new Float64Array(count)
+  let totalWeight = 0
+  for (let i = 0; i < count; i += 1) {
+    const reply = replies[i]!
+    speeds[i] = reply.speed
+    weights[i] = reply.weight
+    totalWeight += reply.weight
   }
-  return null
+  return weightedMedianInPlace(speeds, weights, count, totalWeight)
 }
 
 /**
@@ -50,27 +207,57 @@ export class SpeedCurve {
     readonly endMs: number,
   ) {
     const step = (endMs - startMs) / INTERVALS
-    if (step <= 0 || replies.length === 0) {
+    const count = replies.length
+    if (step <= 0 || count === 0) {
       this.samples = []
       return
     }
-    const sorted = [...replies].sort((a, b) => a.finishedMs - b.finishedMs)
-    const minimum = sorted.length >= BUSY_REPLY_COUNT ? BUSY_MINIMUM : 1
+    let alreadySorted = true
+    for (let i = 1; i < count; i += 1) {
+      if (replies[i]!.finishedMs < replies[i - 1]!.finishedMs) {
+        alreadySorted = false
+        break
+      }
+    }
+    const sorted = alreadySorted ? replies : [...replies].sort((a, b) => a.finishedMs - b.finishedMs)
+    const minimum = count >= BUSY_REPLY_COUNT ? BUSY_MINIMUM : 1
+    // Prefix sums turn per-window responseTime into O(1) and avoid allocating 57 window slices.
+    const secondsPrefix = new Float64Array(count + 1)
+    for (let i = 0; i < count; i += 1) {
+      secondsPrefix[i + 1] = secondsPrefix[i]! + sorted[i]!.seconds
+    }
+    const scratchSpeeds = new Float64Array(count)
+    const scratchWeights = new Float64Array(count)
+    const samples: SpeedSample[] = new Array(INTERVALS + 1)
+    const reachSpan = REACH * step
     let low = 0
     let high = 0
-    this.samples = Array.from({ length: INTERVALS + 1 }, (_, index) => {
+    for (let index = 0; index <= INTERVALS; index += 1) {
       const ms = startMs + index * step
-      while (low < sorted.length && sorted[low]!.finishedMs < ms - REACH * step) low += 1
-      high = Math.max(high, low)
-      while (high < sorted.length && sorted[high]!.finishedMs <= ms + REACH * step) high += 1
-      const near = sorted.slice(low, high)
-      if (near.length < minimum) return { ms, speed: null, responseTime: null }
-      return {
-        ms,
-        speed: typicalSpeed(near),
-        responseTime: near.reduce((sum, reply) => sum + reply.seconds, 0) / near.length,
+      const from = ms - reachSpan
+      const to = ms + reachSpan
+      while (low < count && sorted[low]!.finishedMs < from) low += 1
+      if (high < low) high = low
+      while (high < count && sorted[high]!.finishedMs <= to) high += 1
+      const nearCount = high - low
+      if (nearCount < minimum) {
+        samples[index] = { ms, speed: null, responseTime: null }
+        continue
       }
-    })
+      let totalWeight = 0
+      for (let k = 0; k < nearCount; k += 1) {
+        const reply = sorted[low + k]!
+        scratchSpeeds[k] = reply.speed
+        scratchWeights[k] = reply.weight
+        totalWeight += reply.weight
+      }
+      samples[index] = {
+        ms,
+        speed: weightedMedianInPlace(scratchSpeeds, scratchWeights, nearCount, totalWeight),
+        responseTime: (secondsPrefix[high]! - secondsPrefix[low]!) / nearCount,
+      }
+    }
+    this.samples = samples
   }
 
   get days(): number {

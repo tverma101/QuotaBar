@@ -8,6 +8,7 @@ import SwiftUI
 struct HistoryDashboardContent: View {
     let report: HistoryReport
     var calendar: Calendar = .current
+    var scrollToTop: (() -> Void)? = nil
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -16,7 +17,7 @@ struct HistoryDashboardContent: View {
                 emptyState
             } else {
                 if report.range == .allTime {
-                    HistoryTokenTimelineView(report: report, density: density, calendar: calendar)
+                    HistoryInteractiveReport(report: report, density: density, calendar: calendar, scrollToTop: scrollToTop)
                 } else {
                     periodCard
                     if report.sections.isEmpty {
@@ -29,16 +30,7 @@ struct HistoryDashboardContent: View {
                     } else {
                         trendCard
                     }
-                }
-                ForEach(HistorySectionGroup.groups(for: report)) { group in
-                    HistoryProviderCard(
-                        section: group.section,
-                        accounts: group.accounts,
-                        periodCost: report.range == .allTime ? report.lifetime.cost : report.last30.cost,
-                        density: density,
-                        range: report.range,
-                        periodCostIsIncomplete: report.range == .allTime ? report.lifetime.hasIncompleteCost : report.last30.hasIncompleteCost
-                    )
+                    HistoryProviderCards(report: report, density: density)
                 }
             }
         }

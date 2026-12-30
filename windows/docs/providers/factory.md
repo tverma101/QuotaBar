@@ -88,6 +88,10 @@ Premium tokens (`premium.totalAllowance > 0`) are only available on Max/Enterpri
 
 ### Token Location
 
+Only the base Factory account without a saved QuotaBar sign-in can discover Droid's machine
+credentials. Additional accounts require their own saved access token; if it is missing, add
+that account again. They do not borrow any of the local sign-in sources below.
+
 - `~/.factory/auth.v2.keyring` + its key in Windows Credential Manager (`Factory CLI/auth-encryption-key`)
 - `~/.factory/auth.v2.file` + `~/.factory/auth.v2.key` (used when the keyring is off; AES-256-GCM encrypted JSON)
 - `~/.factory/auth.encrypted` (legacy droid auth file)

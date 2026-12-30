@@ -1,0 +1,29 @@
+{
+  "schema": "quotabar.layout.v1",
+  "settings": {
+    "density": "compact",
+    "show-usage-as": "left",
+    "reset-times": "exact-time",
+    "middle-period": "14-days",
+    "hide-account-names": "off"
+  },
+  "allCodexAccountsHidden": true,
+  "providers": [
+    {
+      "id": "claude",
+      "enabled": true,
+      "menuBarVisible": false,
+      "metrics": [
+        { "id": "claude.weekly", "visible": true, "onDemand": true, "pinned": true },
+        { "id": "claude.session", "visible": false, "onDemand": false, "pinned": false },
+        { "id": "claude.some-new-metric", "visible": true, "onDemand": false, "pinned": false }
+      ]
+    },
+    {
+      "id": "codex",
+      "enabled": false,
+      "menuBarVisible": true,
+      "metrics": []
+    }
+  ]
+}
