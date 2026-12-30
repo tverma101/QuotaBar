@@ -57,7 +57,7 @@ OpenUsage currently reads:
 
 ### 3) Export billing metrics
 
-Fireworks documents `firectl billing export-metrics` as the official way to export billable usage. OpenUsage uses that path when available to compute rolling token totals without relying on a browser session. The working export format is date-only `YYYY-MM-DD` windows, and OpenUsage writes a temporary `~/.fireworks/auth.ini` for the subprocess instead of passing the API key on the command line.
+Fireworks documents `firectl billing export-metrics` as the official way to export billable usage. OpenUsage uses that path when available to compute rolling token totals without relying on a browser session. The working export format is date-only `YYYY-MM-DD` windows, and OpenUsage writes a temporary `.fireworks/auth.ini` under a separate export workspace for each subprocess instead of passing the API key on the command line. Each export owns its own working directory and CSV file; the app cleans up its temporary workspace when the export returns.
 
 Observed/expected quota fields:
 

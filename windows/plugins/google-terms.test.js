@@ -117,17 +117,19 @@ describe("public builds and Google's terms", () => {
     })
   }
 
-  for (const flag of [undefined, false, true]) {
-    it(`antigravity refuses extra accounts before reading history or Google login with legacy flag ${flag}`, async () => {
-      const { ctx, forbidden } = publicCtx(flag)
-      withHistory(ctx)
-      ctx.account = { instanceId: "antigravity:fixture", baseProviderId: "antigravity" }
-      const plugin = await loadPlugin("antigravity")
-      expect(() => plugin.probe(ctx)).toThrow(/Google's terms/)
-      expect(ctx.host.antigravityLogs.queryDaily).not.toHaveBeenCalled()
-      expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
-      expectNoGoogleAccess(forbidden)
-    })
+  for (const id of ["antigravity", "antigravity-cli"]) {
+    for (const flag of [undefined, false, true]) {
+      it(`${id} refuses extra accounts before reading history or Google login with legacy flag ${flag}`, async () => {
+        const { ctx, forbidden } = publicCtx(flag)
+        withHistory(ctx)
+        ctx.account = { instanceId: `${id}:fixture`, baseProviderId: id }
+        const plugin = await loadPlugin(id)
+        expect(() => plugin.probe(ctx)).toThrow(/Google's terms/)
+        expect(ctx.host.antigravityLogs.queryDaily).not.toHaveBeenCalled()
+        expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+        expectNoGoogleAccess(forbidden)
+      })
+    }
   }
 
   for (const id of ["gemini-apps", "antigravity-ide"]) {
