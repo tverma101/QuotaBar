@@ -85,12 +85,24 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum DesktopSettingsCommand {
+    /// List settings available from the CLI.
+    List,
+    /// Show a setting such as token-speed-model-limit.
+    Get { id: String },
+    /// Set token-speed-model-limit to 3, 4, 5, 10 or 20.
+    Set { id: String, value: String },
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Inspect or set additional local history folders.
     Scan { #[command(subcommand)] command: ScanCommand },
     /// Customize providers and metrics in the desktop app, using IDs from list and show.
     #[command(after_help = "list\nshow <provider-id>\nenable <provider-id>\ndisable <provider-id>\nmenu-bar <provider-id> <show|hide>\nmetric <metric-id> <show|hide|always|on-demand|pin|unpin>")]
     Customize { args: Vec<String> },
+    /// Inspect or change settings in the desktop app.
+    Settings { #[command(subcommand)] command: DesktopSettingsCommand },
     /// List providers and probe current usage (table)
     List {
         /// Plugin ids (e.g. cursor). If empty, lists all.
@@ -242,6 +254,16 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
             println!("{}", serde_json::to_string(&paths)?);
             return Ok(());
         }
+        if let Some(Commands::Settings { command }) = &cli.command {
+            let args = match command {
+                DesktopSettingsCommand::List => vec!["settings-list".to_owned()],
+                DesktopSettingsCommand::Get { id } => vec!["settings-get".to_owned(), id.clone()],
+                DesktopSettingsCommand::Set { id, value } => {
+                    vec!["settings-set".to_owned(), id.clone(), value.clone()]
+                }
+            };
+            return customize::run(&args);
+        }
         if let Some(Commands::Customize { args }) = &cli.command {
             return customize::run(args);
         }
@@ -327,7 +349,7 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
                     &resource_resolution,
                 )?;
             }
-            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Scan { .. }) => {
+            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Settings { .. } | Commands::Scan { .. }) => {
                 unreachable!("handled before plugin load")
             }
             Some(Commands::Dashboard { ref plugin_ids }) => {

@@ -54,6 +54,19 @@ quotabar customize metric <metric-id> <show|hide|always|on-demand|pin|unpin>
 Windows calls the menu bar the system tray. **Always**, **On Demand**, and metric pins control the
 Modern Windows layout. Show and hide apply to provider dashboard metrics in both Windows layouts.
 
+### Windows Desktop Settings
+
+Run the installed Windows CLI alongside QuotaBar.exe. Changes take effect in the open dashboard.
+
+```powershell
+quotabar-cli.exe settings list
+quotabar-cli.exe settings get token-speed-model-limit
+quotabar-cli.exe settings set token-speed-model-limit 5
+```
+
+Token Speed shows 3 model rows by default. Use 3, 4, 5, 10, or 20. You can still expand each
+card to see every model. Resetting desktop settings restores the default.
+
 ### Names, Moves, and Layout Files on macOS
 
 These work on macOS only for now. Keep QuotaBar open; changes show right away, without a restart.
