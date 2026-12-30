@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#c6f135">
+  <title>QuotaBar — AI usage and limits in your menu bar</title>
+  <meta name="description" content="Track AI plan limits, reset times, and spend for Claude, Codex, OpenCode and more. Free, open-source desktop app for Windows, macOS, and Linux.">
+  <link rel="canonical" href="https://tverma101.github.io/QuotaBar/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="QuotaBar — How much AI is left?">
+  <meta property="og:description" content="Your AI plan limits, spend, and reset times in the menu bar or system tray.">
+  <meta property="og:url" content="https://tverma101.github.io/QuotaBar/">
+  <meta property="og:image" content="https://tverma101.github.io/QuotaBar/assets/preview.png">
+  <meta property="og:image:alt" content="QuotaBar showing a sample Claude session with 63% remaining.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="diagonal" viewBox="0 0 24 24">
+      <path d="M5 19 19 5M5 5h14v14"/>
+    </symbol>
+    <symbol id="down" viewBox="0 0 24 24">
+      <path d="M12 2v19m-9-9 9 9 9-9"/>
+    </symbol>
+    <symbol id="download" viewBox="0 0 24 24">
+      <path d="M12 2v14M5 9l7 7 7-7M3 16v5h18v-5"/>
+    </symbol>
+    <symbol id="moon" viewBox="0 0 24 24">
+      <path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/>
+    </symbol>
+    <symbol id="sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4.5"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4.2 4.2l2.9 2.9m9.8 9.8 2.9 2.9m-15.6 0 2.9-2.9m9.8-9.8 2.9-2.9"/>
+    </symbol>
+  </svg>
+  <header class="masthead">
+    <a class="brand" href="./" aria-label="QuotaBar home"><img src="assets/icon.svg" width="32" height="32" alt="">QuotaBar</a>
+    <nav aria-label="Main">
+      <a class="nav-more" href="#tour">Tour</a>
+      <a class="nav-more" href="https://github.com/tverma101/QuotaBar/blob/main/docs/README.md">Docs <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+      <a href="https://github.com/tverma101/QuotaBar">GitHub <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+      <button id="theme" type="button" aria-label="Dark theme" aria-pressed="false" hidden>
+        <svg class="icon moon" aria-hidden="true"><use href="#moon"/></svg>
+        <svg class="icon sun" aria-hidden="true"><use href="#sun"/></svg>
+      </button>
+      <a class="nav-get" href="#get">Get QuotaBar <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="intro">
+        <h1 id="headline">How much<br>AI is left?</h1>
+        <p>Check your AI limits, spend, and reset times right from your menu bar or system tray.</p>
+        <div class="action">
+          <a class="button" href="#get">Get QuotaBar <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+          <span>Free and open source<br>Windows, macOS, Linux</span>
+        </div>
+      </div>
+      <div class="demo" id="demo">
+        <div class="sample" role="group" aria-label="Sample usage">
+          <div class="sample-top">
+            <img id="sample-icon" src="assets/claude.svg" alt="" width="32" height="32">
+            <span id="sample-name">Claude</span>
+            <span class="sample-note">Sample data</span>
+          </div>
+          <div class="dial" aria-hidden="true">
+            <svg viewBox="0 0 320 178" class="meter">
+              <path class="track" pathLength="100" d="M23 160a137 137 0 0 1 274 0"/>
+              <path id="fill" pathLength="100" stroke-dasharray="63 100" d="M23 160a137 137 0 0 1 274 0"/>
+              <path class="edge" d="M3 160a157 157 0 0 1 314 0h-40a117 117 0 0 0-234 0Z"/>
+              <g id="ticks"></g>
+            </svg>
+            <span class="amount"><strong id="remaining">63</strong><span>%</span></span>
+            <span class="left" id="scope">Session left</span>
+          </div>
+          <div class="totals">
+            <div><span>Resets in</span><strong id="reset">2h 11m</strong></div>
+            <div><span id="metric">Weekly left</span><strong id="other">82%</strong></div>
+          </div>
+          <p class="sr" role="status" id="readout">Claude sample. 63% of session left. Resets in 2h 11m. 82% of weekly limit left.</p>
+        </div>
+        <span class="hint" hidden>Try a provider <svg aria-hidden="true" class="icon"><use href="#down"/></svg></span>
+      </div>
+      <fieldset class="providers" hidden>
+        <legend class="sr">Preview a provider with sample data</legend>
+        <label><input type="radio" name="provider" value="claude" checked>
+          <span>Claude</span><img src="assets/claude.svg" alt="" width="64" height="64"></label>
+        <label><input type="radio" name="provider" value="codex">
+          <span>Codex</span><img src="assets/codex.svg" alt="" width="64" height="64"></label>
+        <label><input type="radio" name="provider" value="opencode-go">
+          <span>OpenCode</span><img src="assets/opencode-go.svg" alt="" width="52" height="64"></label>
+        <label><input type="radio" name="provider" value="copilot">
+          <span>Copilot</span><img src="assets/copilot.svg" alt="" width="64" height="64"></label>
+        <label><input type="radio" name="provider" value="devin">
+          <span>Devin</span><img src="assets/devin.svg" alt="" width="60" height="64"></label>
+        <label><input type="radio" name="provider" value="zai">
+          <span>Z.ai</span><img src="assets/zai.svg" alt="" width="64" height="64"></label>
+      </fieldset>
+    </section>
+
+    <section class="install" id="get" aria-labelledby="get-title">
+      <div class="section-head"><h2 id="get-title">Get QuotaBar.</h2>
+        <a class="inline" href="https://github.com/tverma101/QuotaBar/releases">All releases <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+      </div>
+      <div class="platforms">
+        <article class="windows">
+          <h3>Windows</h3>
+          <p>Run the installer on Windows 11 x64. Open QuotaBar from Start, then look for the gauge in your system tray.</p>
+          <a class="button" href="https://github.com/tverma101/QuotaBar/releases/download/v0.7.10-beta.6/QuotaBar_0.7.10-beta.6_x64-setup.exe">
+            Download for Windows <svg class="icon" aria-hidden="true"><use href="#download"/></svg></a>
+          <p class="note">v0.7.10-beta.6 · 11.8 MB · <a href="https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6">Notes and checksum</a></p>
+          <p class="note">The installer has no publisher signature. Windows may show a SmartScreen warning.</p>
+        </article>
+        <article class="mac">
+          <h3>macOS</h3>
+          <p>Build the menu bar app on macOS 15 or later with Xcode 26 and stable Rust.</p>
+          <a class="button" href="https://github.com/tverma101/QuotaBar#build-from-source">Build for macOS <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+          <p class="note">Source build · <a href="https://github.com/tverma101/QuotaBar/blob/main/docs/development/testing.md">Signing and testing</a></p>
+        </article>
+        <article class="linux">
+          <h3>Linux</h3>
+          <p>Build the Debian package on Ubuntu 24.04 or a compatible system. The tray needs AppIndicator support.</p>
+          <a class="button" href="https://github.com/tverma101/QuotaBar/blob/main/docs/development/linux.md#install-the-desktop-app">Build for Linux <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+          <p class="note">Source build · <a href="https://github.com/tverma101/QuotaBar/blob/main/docs/development/linux.md#build-and-test-the-cli-and-runtime">CLI instructions</a></p>
+        </article>
+      </div>
+    </section>
+
+    <section class="tour" id="tour" aria-labelledby="tour-title">
+      <div class="screens">
+        <img class="mac-screen" src="assets/macos.png" width="320" height="922" loading="lazy" alt="macOS dashboard with local spend by provider and a Customize shortcut">
+        <img class="win-screen" src="assets/windows.png" width="320" height="836" loading="lazy" alt="Windows dashboard with Claude and Codex usage meters and reset times">
+      </div>
+      <div class="explain">
+        <h2 id="tour-title">One small gauge.</h2>
+        <p>Sign in to your coding tools as usual. Open QuotaBar and choose the providers you want in <strong>Customize</strong>.</p>
+        <details open>
+          <summary>What can I track?</summary>
+          <p>Watch session and weekly limits, see when they reset, and review daily tokens and estimated spend. Each provider reports different data.</p>
+          <a class="inline" href="https://github.com/tverma101/QuotaBar#providers">See providers <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+        </details>
+        <details>
+          <summary>Where does the data come from?</summary>
+          <p>QuotaBar reads local usage history and contacts supported providers for your account limits. Some tools need an API key. The examples above use sample data.</p>
+          <a class="inline" href="https://github.com/tverma101/QuotaBar/blob/main/docs/privacy.md">Privacy and data <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+        </details>
+        <details>
+          <summary>How do updates work?</summary>
+          <p>On Windows, QuotaBar downloads signed updates in the background. Choose <strong>Update Now</strong> or turn on <strong>Always Update</strong> to install when the dashboard is hidden. On macOS and Linux, rebuild from source.</p>
+          <a class="inline" href="https://github.com/tverma101/QuotaBar/blob/main/windows/README.md">Windows guide <svg class="icon" aria-hidden="true"><use href="#diagonal"/></svg></a>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a class="brand" href="./"><img src="assets/icon.svg" alt="" width="28" height="28">QuotaBar</a>
+    <a href="https://github.com/tverma101/QuotaBar/blob/main/docs/README.md">Docs</a>
+    <a href="https://github.com/tverma101/QuotaBar/issues">Report an issue</a>
+    <a href="https://github.com/tverma101/QuotaBar/blob/main/LICENSE">MIT license</a>
+    <a href="https://github.com/tverma101/QuotaBar/blob/main/UPSTREAM.md">Project origins</a>
+  </footer>
+</body>
+</html>
