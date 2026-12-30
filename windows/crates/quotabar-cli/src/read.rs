@@ -8,7 +8,15 @@ use std::collections::BTreeMap;
 
 pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
     let paths = super::resolve_install_paths()?;
-    let mut snapshots = read_cache(&paths.app_data).context("Could not read the app usage cache")?;
+    let mut snapshots = match read_cache(&paths.app_data) {
+        Ok(snapshots) => snapshots,
+        // A forced refresh replaces every value, so a damaged cache must not block it.
+        Err(error) if force => {
+            eprintln!("quotabar-cli: Ignoring the unreadable usage cache: {error}");
+            Default::default()
+        }
+        Err(error) => return Err(error).context("Could not read the app usage cache. Try again with --force"),
+    };
     let selection = PluginSelection::read(&paths.app_data).context("Could not read app settings")?;
     let mut plugins = plugin_engine::discover_plugin_dirs(&paths.app_data, paths.resource_dir.as_deref());
     if plugins.is_empty() {

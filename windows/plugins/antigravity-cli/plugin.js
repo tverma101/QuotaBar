@@ -2,6 +2,8 @@
   const PROVIDER_ID = "antigravity-cli"
   const LOCAL_HISTORY_MESSAGE =
     "No Antigravity CLI usage found yet. QuotaBar counts tokens from Antigravity's local conversation history."
+  const PUBLIC_ACCOUNT_MESSAGE =
+    "Extra Antigravity CLI accounts need Antigravity's Google sign-in, which Google's terms do not allow third-party apps to use."
 
   // --- Local conversation spend (native history scanner) ---
 
@@ -127,8 +129,11 @@
     return result
   }
 
-  // Only the conversation history written by the user's Antigravity CLI is read.
+  // Public history is machine-local. Extra account instances must never read or
+  // duplicate another login's history.
   function probe(ctx) {
+    var account = ctx.account
+    if (account && account.instanceId !== account.baseProviderId) throw PUBLIC_ACCOUNT_MESSAGE
     var local = attachLocalSpend(ctx, { lines: [] })
     if (!local.lines.length) throw LOCAL_HISTORY_MESSAGE
     return local

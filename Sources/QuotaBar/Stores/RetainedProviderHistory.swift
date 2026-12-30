@@ -1,6 +1,6 @@
 import Foundation
 
-/// Saved usage from a source or account that no longer has a card in the runtime catalog.
+/// Saved usage from a source or account without a dashboard card.
 struct RetainedProviderHistory: Equatable {
     let provider: Provider
     let identityKey: String?

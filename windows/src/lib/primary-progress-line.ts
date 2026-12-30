@@ -38,16 +38,23 @@ export function resolvePrimaryProgressLine(args: {
   pluginSettings: PluginSettings
   instanceId: string
   preferWeeklyLimit?: boolean
+  /** Modern lists visible metrics in dashboard order, so list order does not name the main meter. */
+  configuredOrderIsLayout?: boolean
 }): ProgressLine | null {
-  const { meta, data, pluginSettings, instanceId, preferWeeklyLimit = false } = args
+  const {
+    meta, data, pluginSettings, instanceId, preferWeeklyLimit = false, configuredOrderIsLayout = false,
+  } = args
 
   const configuredLabels = resolveConfiguredTrayLineLabels(pluginSettings, instanceId)
   if (configuredLabels !== undefined) {
-    const first = configuredLabels[0]
-    if (!first) return null
-    return (
-      data.lines.find((l): l is ProgressLine => isProgressLine(l) && l.label === first) ?? null
-    )
+    if (configuredLabels.length === 0) return null
+    if (!configuredOrderIsLayout) {
+      // Optional meters are absent from some responses; use the next one that was reported.
+      for (const label of configuredLabels) {
+        const line = data.lines.find((l): l is ProgressLine => isProgressLine(l) && l.label === label)
+        if (line) return line
+      }
+    }
   }
 
   const weeklyLabel = preferWeeklyLimit

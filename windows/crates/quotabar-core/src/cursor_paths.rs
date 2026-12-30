@@ -67,23 +67,31 @@ fn platform_roots() -> Vec<PathBuf> {
 }
 
 /// `state.vscdb` for one install only (stable **or** nightly — never merged).
+/// The legacy global override is Stable-only; Nightly must resolve its own installation.
 pub fn resolve_cursor_state_db_for(install: CursorInstall) -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("CURSOR_STATE_DB") {
-        let custom = custom.trim();
-        if !custom.is_empty() {
-            let p = expand_home(custom);
-            if p.is_file() {
-                return Some(p);
-            }
+    let custom = if install == CursorInstall::Stable {
+        std::env::var("CURSOR_STATE_DB").ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| expand_home(&value))
+    } else {
+        None
+    };
+    resolve_cursor_state_db_in_roots(install, custom.as_deref(), &platform_roots())
+}
+
+fn resolve_cursor_state_db_in_roots(
+    install: CursorInstall,
+    stable_override: Option<&Path>,
+    roots: &[PathBuf],
+) -> Option<PathBuf> {
+    if install == CursorInstall::Stable {
+        if let Some(path) = stable_override.filter(|p| p.is_file()) {
+            return Some(path.to_path_buf());
         }
     }
-    for root in platform_roots() {
-        let p = root.join(install.app_dir_name()).join(STATE_DB_SUFFIX);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    roots.iter()
+        .map(|root| root.join(install.app_dir_name()).join(STATE_DB_SUFFIX))
+        .find(|path| path.is_file())
 }
 
 pub fn resolve_cursor_state_db_for_plugin_id(plugin_id: &str) -> Option<PathBuf> {
@@ -177,6 +185,25 @@ mod tests {
         if stable.is_some() && nightly.is_some() {
             assert_ne!(stable, nightly);
         }
+    }
+
+    #[test]
+    fn stable_override_never_aliases_nightly() {
+        let root = tempfile::tempdir().expect("create test root");
+        let stable = root.path().join("Cursor").join(STATE_DB_SUFFIX);
+        let nightly = root.path().join("Cursor Nightly").join(STATE_DB_SUFFIX);
+        let custom = root.path().join("custom-stable.vscdb");
+        std::fs::create_dir_all(stable.parent().unwrap()).unwrap();
+        std::fs::write(&stable, b"fixture stable").unwrap();
+        std::fs::write(&custom, b"fixture override").unwrap();
+        let roots = [root.path().to_path_buf()];
+        assert_eq!(resolve_cursor_state_db_in_roots(CursorInstall::Stable, Some(&custom), &roots), Some(custom.clone()));
+        assert_eq!(resolve_cursor_state_db_in_roots(CursorInstall::Nightly, Some(&custom), &roots), None);
+        std::fs::create_dir_all(nightly.parent().unwrap()).unwrap();
+        std::fs::write(&nightly, b"fixture nightly").unwrap();
+        assert_eq!(resolve_cursor_state_db_in_roots(CursorInstall::Nightly, Some(&custom), &roots), Some(nightly));
+        let missing = root.path().join("missing.vscdb");
+        assert_eq!(resolve_cursor_state_db_in_roots(CursorInstall::Stable, Some(&missing), &roots), Some(stable));
     }
 
     #[test]

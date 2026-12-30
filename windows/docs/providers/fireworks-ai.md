@@ -7,7 +7,7 @@
 - **Product:** [Fireworks AI](https://fireworks.ai/)
 - **Auth:** Fireworks API key
 - **Primary API:** `https://api.fireworks.ai/v1`
-- **Key setup:** macOS Keychain first, `FIREWORKS_API_KEY` fallback
+- **Key setup:** saved provider-account key first; the base card can also use the OS credential store or `FIREWORKS_API_KEY`
 
 OpenUsage uses Fireworks' official account + quota endpoints plus Fireworks' official billing-export path when available. It does not depend on a browser login.
 
@@ -57,7 +57,7 @@ OpenUsage currently reads:
 
 ### 3) Export billing metrics
 
-Fireworks documents `firectl billing export-metrics` as the official way to export billable usage. OpenUsage uses that path when available to compute rolling token totals without relying on a browser session. The working export format is date-only `YYYY-MM-DD` windows, and OpenUsage writes a temporary `~/.fireworks/auth.ini` for the subprocess instead of passing the API key on the command line.
+Fireworks documents `firectl billing export-metrics` as the official way to export billable usage. OpenUsage uses that path when available to compute rolling token totals without relying on a browser session. The working export format is date-only `YYYY-MM-DD` windows, and OpenUsage writes a temporary `.fireworks/auth.ini` under a separate export workspace for each subprocess instead of passing the API key on the command line. Each export owns its own working directory and CSV file; the app cleans up its temporary workspace when the export returns.
 
 Observed/expected quota fields:
 
@@ -69,6 +69,8 @@ Observed/expected quota fields:
 - `updateTime`
 
 ## Credential Setup
+
+Use **Set credentials** to save a key for an individual Fireworks AI card. Additional configured cards require their own saved key and will not borrow the base card’s OS credential-store or environment key. The following machine-wide alternatives apply only to the base card.
 
 ### Recommended: macOS Keychain
 
@@ -94,7 +96,7 @@ Restart OpenUsage after changing shell env. The host caches env values for the a
 
 ## Notes
 
-- Fireworks' official docs document aggregate usage export through `firectl billing export-metrics`, but not a public documented browser-free history endpoint for the dashboard chart itself. OpenUsage therefore prefers the official billing-export path for cumulative token totals, falls back to live account token counters when present, and otherwise falls back to spend/budget only.
+- Fireworks' official docs document aggregate usage export through `firectl billing export-metrics`, but not a public documented browser-free history endpoint for the dashboard chart itself. OpenUsage therefore prefers the official billing-export path for cumulative token totals, falls back to live account token counters when present, and otherwise falls back to spend/budget only. A malformed or numerically unrepresentable export uses those same fallbacks rather than reporting a measured zero.
 - Live validation on this account showed that Fireworks exposes monthly spend and request-rate quotas, but not prompt/generated token-per-second quotas. OpenUsage therefore does not ship speculative prompt/generated rate bars for Fireworks.
 - Fireworks docs describe monthly spend limits and tier caps. OpenUsage labels the live spend number as `Month spend` to avoid implying a settled invoice total or a rolling 30-day window.
 - If no key is configured, OpenUsage shows a direct setup hint instead of a generic failure.

@@ -130,8 +130,8 @@ enum MetricLine: Hashable, Sendable, Codable {
     ///
     /// `unknownModels` carries the names of models this period's spend used that the pricing sources
     /// don't know. Their cost is left out while any priced subtotal remains visible; the row shows a
-    /// warning triangle listing them on hover. `modelBreakdown` carries the period-scoped ranked model
-    /// list for spend rows; it is internal UI data, not part of the local HTTP API wire shape.
+    /// value tooltip listing them when no breakdown is available. `modelBreakdown` carries the
+    /// ranked model list for the period. It is internal UI data.
     case values(
         label: String,
         values: [MetricValue],

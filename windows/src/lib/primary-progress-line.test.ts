@@ -89,4 +89,30 @@ describe("resolvePrimaryProgressLine", () => {
     })
     expect(line).toBeNull()
   })
+
+  it("uses the next configured line when the first was not reported", () => {
+    const line = resolvePrimaryProgressLine({
+      meta: baseMeta,
+      data: baseData,
+      pluginSettings: { ...settings, trayLines: { cursor: ["Missing", "Total usage"] } },
+      instanceId: "cursor",
+    })
+    expect(line?.label).toBe("Total usage")
+  })
+
+  it("does not treat the Modern dashboard order as the main meter", () => {
+    const args = {
+      meta: baseMeta,
+      data: baseData,
+      instanceId: "cursor",
+      configuredOrderIsLayout: true,
+    }
+    const reordered = resolvePrimaryProgressLine({
+      ...args,
+      pluginSettings: { ...settings, trayLines: { cursor: ["Weekly limit", "Total usage", "Credits"] } },
+    })
+    expect(reordered?.label).toBe(
+      resolvePrimaryProgressLine({ ...args, pluginSettings: settings })?.label,
+    )
+  })
 })

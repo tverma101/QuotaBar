@@ -22,6 +22,8 @@ enum HistoryTimelineRange: String, CaseIterable {
     case quarter = "90 Days"
     case all = "All Time"
 
+    static let key = "quotabar.history.timelineRange"
+
     var days: Int? {
         switch self {
         case .month: 30

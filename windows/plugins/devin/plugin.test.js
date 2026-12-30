@@ -72,6 +72,43 @@ describe("devin plugin", () => {
     vi.resetModules()
   })
 
+  it.each([null, "  "])("does not borrow CLI or app credentials for an extra Devin account with %j", async key => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "devin:work", baseProviderId: "devin" }
+    ctx.util.providerApiKey = vi.fn(() => key)
+    ctx.host.devin = { history: vi.fn(() => JSON.stringify([{ date: "2026-02-02", totalTokens: 10, totalCost: null }])) }
+    ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
+    mockAppAuth(ctx)
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.fs.firstExisting = vi.fn(ctx.host.fs.firstExisting)
+    ctx.host.fs.firstExistingAppSupport = vi.fn(ctx.host.fs.firstExistingAppSupport)
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(makeQuotaResponse()) })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Devin API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.firstExisting).not.toHaveBeenCalled()
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+    expect(ctx.host.devin.history).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("honors explicit Devin account auth without borrowing CLI or editor credentials", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "devin:work", baseProviderId: "devin" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(makeQuotaResponse()) })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(l => l.label === "Weekly quota")).toBeTruthy()
+    expect(JSON.parse(ctx.host.http.request.mock.calls[0][0].bodyText).metadata.apiKey).toBe("fixture-saved-key")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+  })
+
   it("shows local token history when signed out and ingests days outside the card window", async () => {
     const ctx = makeCtx()
     ctx.nowIso = new Date(2026, 11, 13, 12).toISOString()
@@ -105,6 +142,7 @@ describe("devin plugin", () => {
 
   it("loads CLI credentials first and renders quota lines", async () => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "devin", baseProviderId: "devin" }
     ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
     ctx.host.http.request.mockReturnValue({
       status: 200,
@@ -553,8 +591,24 @@ describe("devin plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Devin quota data unavailable. Try again later.")
   })
 
+  it("prefers the Windows roaming CLI credentials over a legacy local copy", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const roaming = "D:/Redirected Roaming/devin/credentials.toml"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(relative => relative === "devin/credentials.toml" ? roaming : null)
+    ctx.host.fs.writeText(roaming, makeCredentialsToml({ apiKey: "roaming-credential" }))
+    ctx.host.fs.writeText("~/AppData/Local/devin/credentials.toml", makeCredentialsToml({ apiKey: "legacy-credential" }))
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(makeQuotaResponse()) })
+
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+
+    expect(JSON.parse(ctx.host.http.request.mock.calls[0][0].bodyText).metadata.apiKey).toBe("roaming-credential")
+  })
+
   it("uses the actual Windows local-data path and drops stale optional resets", async () => {
     const ctx = makeCtx()
+    ctx.app.platform = "windows"
     ctx.host.env.get.mockImplementation(name => name === "LOCALAPPDATA" ? "C:/Redirected" : null)
     ctx.host.fs.writeText("C:/Redirected/devin/credentials.toml", makeCredentialsToml())
     ctx.host.http.request.mockReturnValue({
@@ -629,5 +683,22 @@ describe("devin plugin", () => {
     const urls = ctx.host.http.request.mock.calls.map((call) => String(call[0].url))
     expect(urls.every((url) => url.includes("exa.seat_management_pb.SeatManagementService"))).toBe(true)
     expect(urls.some((url) => url.includes("127.0.0.1"))).toBe(false)
+  })
+
+  it("reads legacy Windows cognition credentials.toml under LOCALAPPDATA", async () => {
+    const ctx = makeCtx()
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "LOCALAPPDATA" ? "D:\\LocalData" : null
+    )
+    ctx.host.fs.writeText("D:\\LocalData/cognition/credentials.toml", makeCredentialsToml({ apiKey: "devin-legacy-win" }))
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify(makeQuotaResponse()),
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("Max")
+    expect(JSON.parse(ctx.host.http.request.mock.calls[0][0].bodyText).metadata.apiKey).toBe("devin-legacy-win")
   })
 })

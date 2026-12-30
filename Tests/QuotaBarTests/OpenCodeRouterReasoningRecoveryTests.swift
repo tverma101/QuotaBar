@@ -7,7 +7,7 @@ final class OpenCodeRouterReasoningRecoveryTests: XCTestCase {
     func testReasoningOnlyMeasurementDoesNotFreezeIndependentNativeHistory() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let ledger = directory.appendingPathComponent("usage-events.jsonl")
         try (line + "\n").write(to: ledger, atomically: true, encoding: .utf8)
         let now = OpenUsageISO8601.date(from: "2026-10-21T16:00:00Z")!

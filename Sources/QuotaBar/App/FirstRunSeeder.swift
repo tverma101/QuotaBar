@@ -5,7 +5,7 @@ import Foundation
 /// to decide which cards to enable.
 @MainActor
 enum FirstRunSeeder {
-    /// Established providers plus Freebuff, which the owner explicitly chose as a default-on card.
+    /// The established providers a fresh install starts with; every other provider is opt-in.
     static let fallbackProviderIDs = ProviderEnablementPersistence.initiallyEnabledProviderIDs
 
     /// Returns `nil` when no seeding happened. Fresh installs are initialized synchronously so no

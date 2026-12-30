@@ -26,6 +26,7 @@ export function AccountFormSlot({ accounts, pluginId }: { accounts: ProviderAcco
                           onChange={accounts.changeForm}
                           onCancel={accounts.closeForm}
                           onSubmit={() => void accounts.submit()}
+                          onClearCredentials={() => void accounts.clearCredentials()}
                           busy={accounts.saving}
                           error={accounts.error}
                           devMockCredentialHint={

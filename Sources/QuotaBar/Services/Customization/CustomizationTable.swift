@@ -3,6 +3,7 @@ import Foundation
 extension ProviderCustomizationCLI.Response {
     /// The `--table` view: the same answer as the JSON, laid out for reading.
     var table: String {
+        if layoutValid == true { return "Layout is valid. Nothing was changed." }
         if let settings {
             return Self.columns([["SETTING", "VALUE", "OPTIONS"]]
                 + settings.map { [$0.name, $0.value, $0.options.joined(separator: " | ")] })

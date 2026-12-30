@@ -8,6 +8,7 @@
   const REFRESH_BUFFER_SEC = 5 * 60
 
   function readNumber(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null
     const n = Number(value)
     return Number.isFinite(n) ? n : null
   }
@@ -41,16 +42,21 @@
 
   function loadCredentials(ctx) {
     const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
-    if (credential && (credential.accessToken || credential.refreshToken)) {
+    const accessToken = typeof credential?.accessToken === "string" ? credential.accessToken.trim() : ""
+    const refreshToken = typeof credential?.refreshToken === "string" ? credential.refreshToken.trim() : ""
+    if (accessToken || refreshToken) {
       ctx.host.log.info("credentials loaded from provider account")
       return {
-        access_token: credential.accessToken || null,
-        refresh_token: credential.refreshToken || null,
+        access_token: accessToken || null,
+        refresh_token: refreshToken || null,
         expires_at:
           typeof credential.expiresAt === "number"
             ? Math.floor(credential.expiresAt / 1000)
             : null,
       }
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "kimi") {
+      throw "No saved Kimi credentials for this account."
     }
     const configured = String(ctx.host.env.get("KIMI_CODE_HOME") || "").trim().replace(/[\\/]+$/, "")
     const homes = configured ? [configured] : DEFAULT_HOMES

@@ -224,7 +224,7 @@ public enum ScanWorkerCommand {
                     // store treats a missing key as "no fence", so nil would leave a stale stamped
                     // entry unfenced while the sentinel keeps the read-side protection.
                     providerIdentityKeys[providerID] = providerID == "antigravity"
-                        ? AntigravityAuthStore.unresolvedCacheIdentityKey
+                        ? AntigravityMetric.unresolvedCacheIdentityKey
                         : await assembly.providerIdentityKey(for: providerID)
                 }
                 let enablement = ProviderEnablementStore(defaults: defaults)

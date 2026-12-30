@@ -50,7 +50,19 @@
     "Writerside",
   ]
 
-  function platformBaseDirs(platform) {
+  function readEnvDir(ctx, name) {
+    if (!ctx || !ctx.host || !ctx.host.env || typeof ctx.host.env.get !== "function") {
+      return null
+    }
+    var value = ctx.host.env.get(name)
+    if (typeof value !== "string") return null
+    var trimmed = value.trim()
+    if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) return null
+    return trimmed.replace(/[\\/]+$/, "")
+  }
+
+  function platformBaseDirs(ctx) {
+    var platform = ctx && ctx.app ? ctx.app.platform : null
     if (platform === "macos") {
       return ["~/Library/Application Support/JetBrains"]
     }
@@ -58,7 +70,11 @@
       return ["~/.config/JetBrains"]
     }
     if (platform === "windows") {
-      return ["~/AppData/Roaming/JetBrains"]
+      var dirs = []
+      var appData = readEnvDir(ctx, "APPDATA")
+      if (appData) dirs.push(appData + "/JetBrains")
+      dirs.push("~/AppData/Roaming/JetBrains")
+      return dirs
     }
     return [
       "~/Library/Application Support/JetBrains",
@@ -67,7 +83,8 @@
     ]
   }
 
-  function platformLogDirs(platform) {
+  function platformLogDirs(ctx) {
+    var platform = ctx && ctx.app ? ctx.app.platform : null
     if (platform === "macos") {
       return ["~/Library/Logs/JetBrains"]
     }
@@ -75,7 +92,11 @@
       return ["~/.cache/JetBrains"]
     }
     if (platform === "windows") {
-      return ["~/AppData/Local/JetBrains"]
+      var dirs = []
+      var localAppData = readEnvDir(ctx, "LOCALAPPDATA")
+      if (localAppData) dirs.push(localAppData + "/JetBrains")
+      dirs.push("~/AppData/Local/JetBrains")
+      return dirs
     }
     return [
       "~/Library/Logs/JetBrains",
@@ -112,13 +133,49 @@
       var entries = ctx.host.fs.listDir(path)
       return Array.isArray(entries) ? entries : []
     } catch (e) {
-      ctx.host.log.warn("listDir failed for " + path + ": " + String(e))
+      ctx.host.log.warn("JetBrains directory listing failed")
       return []
     }
   }
 
-  function buildQuotaPaths(ctx) {
-    var bases = platformBaseDirs(ctx.app.platform)
+  function preferredWindowsQuotaBase(ctx) {
+    if (
+      ctx.app.platform !== "windows" ||
+      !ctx.host.fs ||
+      typeof ctx.host.fs.firstExistingAppSupport !== "function"
+    ) {
+      return null
+    }
+    try {
+      // The native helper tries the real Windows Roaming known folder first,
+      // then compatibility locations. Only accept an absolute Windows path;
+      // keep legacy home-relative discovery, and ignore foreign compatibility roots.
+      var found = ctx.host.fs.firstExistingAppSupport("JetBrains")
+      if (typeof found !== "string" || !/^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(found)) {
+        return null
+      }
+      return found.replace(/[\\/]+$/, "")
+    } catch (e) {
+      ctx.host.log.warn("JetBrains Roaming folder resolution failed")
+      return null
+    }
+  }
+
+  function windowsPathKey(path) {
+    // Windows drive letters are case-independent, but directory components
+    // can be case-sensitive. Compare spelling conservatively.
+    return path.replace(/\\/g, "/").replace(/\/+$/, "").replace(/^[a-z]:/, function (drive) {
+      return drive.toUpperCase()
+    })
+  }
+
+  function isLegacyQuotaBase(ctx, base) {
+    var home = ctx.host.fs.homeDir
+    return typeof home === "string" && home &&
+      windowsPathKey(base) === windowsPathKey(home) + "/AppData/Roaming/JetBrains"
+  }
+
+  function buildQuotaPaths(ctx, bases) {
     var paths = []
     var seen = Object.create(null)
     for (var b = 0; b < bases.length; b += 1) {
@@ -139,7 +196,7 @@
   }
 
   function buildIdeaLogPaths(ctx) {
-    var bases = platformLogDirs(ctx.app.platform)
+    var bases = platformLogDirs(ctx)
     var paths = []
     var seen = Object.create(null)
     for (var b = 0; b < bases.length; b += 1) {
@@ -209,49 +266,51 @@
     return null
   }
 
+  function quotaNumber(value) {
+    // Quota amounts may be numeric strings, but booleans, arrays, objects
+    // and whitespace are not measurements (Number() would invent values).
+    if (typeof value !== "number" &&
+        (typeof value !== "string" || !value.trim())) return null
+    return toNumber(value)
+  }
+
+  function sumQuotaAmounts(tariff, topUp, field) {
+    // A malformed present container cannot be counted as an absent quota.
+    if ((tariff != null && (typeof tariff !== "object" || Array.isArray(tariff))) ||
+        (topUp != null && (typeof topUp !== "object" || Array.isArray(topUp)))) return null
+    var tariffRaw = tariff ? tariff[field] : null
+    var topUpRaw = topUp ? topUp[field] : null
+    var tariffAmount = quotaNumber(tariffRaw)
+    var topUpAmount = quotaNumber(topUpRaw)
+    // Missing fields are compatible with older quota schemas. A malformed
+    // present field is not a zero-valued contribution to a complete total.
+    if ((tariffRaw != null && tariffAmount === null) ||
+        (topUpRaw != null && topUpAmount === null) ||
+        (tariffAmount === null && topUpAmount === null)) return null
+    var sum = (tariffAmount !== null ? tariffAmount : 0) +
+      (topUpAmount !== null ? topUpAmount : 0)
+    return Number.isFinite(sum) ? sum : null
+  }
+
   function normalizeQuota(quotaInfo) {
     if (!quotaInfo || typeof quotaInfo !== "object") return null
 
-    var maximum = toNumber(quotaInfo.maximum)
-    if (maximum === null) maximum = toNumber(quotaInfo.creditsMaximum)
+    var maximum = quotaNumber(quotaInfo.maximum)
+    if (maximum === null) maximum = quotaNumber(quotaInfo.creditsMaximum)
 
-    var used = toNumber(quotaInfo.current)
-    if (used === null) used = toNumber(quotaInfo.creditsUsed)
+    var used = quotaNumber(quotaInfo.current)
+    if (used === null) used = quotaNumber(quotaInfo.creditsUsed)
 
-    var remaining = toNumber(quotaInfo.available)
-    if (remaining === null) remaining = toNumber(quotaInfo.creditsAvailable)
-    if (remaining === null) remaining = toNumber(quotaInfo.balanceLeft)
+    var remaining = quotaNumber(quotaInfo.available)
+    if (remaining === null) remaining = quotaNumber(quotaInfo.creditsAvailable)
+    if (remaining === null) remaining = quotaNumber(quotaInfo.balanceLeft)
 
-    var tariff = quotaInfo.tariffQuota && typeof quotaInfo.tariffQuota === "object"
-      ? quotaInfo.tariffQuota
-      : null
-    var topUp = quotaInfo.topUpQuota && typeof quotaInfo.topUpQuota === "object"
-      ? quotaInfo.topUpQuota
-      : null
+    var tariff = quotaInfo.tariffQuota
+    var topUp = quotaInfo.topUpQuota
 
-    if (maximum === null) {
-      var tariffMaximum = tariff ? toNumber(tariff.maximum) : null
-      var topUpMaximum = topUp ? toNumber(topUp.maximum) : null
-      if (tariffMaximum !== null || topUpMaximum !== null) {
-        maximum = (tariffMaximum !== null ? tariffMaximum : 0) + (topUpMaximum !== null ? topUpMaximum : 0)
-      }
-    }
-
-    if (used === null) {
-      var tariffUsed = tariff ? toNumber(tariff.current) : null
-      var topUpUsed = topUp ? toNumber(topUp.current) : null
-      if (tariffUsed !== null || topUpUsed !== null) {
-        used = (tariffUsed !== null ? tariffUsed : 0) + (topUpUsed !== null ? topUpUsed : 0)
-      }
-    }
-
-    if (remaining === null) {
-      var tariffRemaining = tariff ? toNumber(tariff.available) : null
-      var topUpRemaining = topUp ? toNumber(topUp.available) : null
-      if (tariffRemaining !== null || topUpRemaining !== null) {
-        remaining = (tariffRemaining !== null ? tariffRemaining : 0) + (topUpRemaining !== null ? topUpRemaining : 0)
-      }
-    }
+    if (maximum === null) maximum = sumQuotaAmounts(tariff, topUp, "maximum")
+    if (used === null) used = sumQuotaAmounts(tariff, topUp, "current")
+    if (remaining === null) remaining = sumQuotaAmounts(tariff, topUp, "available")
 
     if (used === null && maximum !== null && remaining !== null) {
       used = maximum - remaining
@@ -293,9 +352,38 @@
       if (!quota) return null
       return { path: path, quota: quota, nextRefill: nextRefill, tier: 5 }
     } catch (e) {
-      ctx.host.log.warn("failed reading quota state " + path + ": " + String(e))
+      ctx.host.log.warn("JetBrains quota XML read failed")
       return null
     }
+  }
+
+  function readXmlSources(ctx, bases) {
+    var paths = buildQuotaPaths(ctx, bases)
+    var states = []
+    for (var i = 0; i < paths.length; i += 1) {
+      var state = readQuotaState(ctx, paths[i])
+      if (state) states.push(state)
+    }
+    return { paths: paths, states: states }
+  }
+
+  function probeXmlSources(ctx) {
+    var preferredBase = preferredWindowsQuotaBase(ctx)
+    if (preferredBase) {
+      var preferred = readXmlSources(ctx, [preferredBase])
+      // If the known-folder root has usable quota, an obsolete copy under
+      // the historical home path must not compete on billing-window end.
+      // A real zero is a usable state. Avoid a second scan of the same root.
+      if (preferred.states.length > 0 || isLegacyQuotaBase(ctx, preferredBase)) {
+        return preferred
+      }
+      var fallbackBases = platformBaseDirs(ctx).filter(function (base) {
+        return windowsPathKey(base) !== windowsPathKey(preferredBase)
+      })
+      var legacy = readXmlSources(ctx, fallbackBases)
+      return { paths: preferred.paths.concat(legacy.paths), states: legacy.states }
+    }
+    return readXmlSources(ctx, platformBaseDirs(ctx))
   }
 
   // Tier 1: Live JetBrains IDE Local JSON-RPC Bridge (~/.junie/instances/*.json)
@@ -353,8 +441,8 @@
           nextRefill: nextRefill,
           tier: 1,
         })
-      } catch (e) {
-        ctx.host.log.debug("IDE RPC probe skipped for " + instancePath + ": " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains IDE RPC probe failed")
       }
     }
 
@@ -431,8 +519,8 @@
         if (at === null) at = coerceEpochMs(ctx, row.createdAt)
         if (at !== null) times[row.sessionId] = at
       }
-    } catch (e) {
-      ctx.host.log.debug("failed reading junie session index: " + String(e))
+    } catch {
+      ctx.host.log.warn("JetBrains Junie session index read failed")
     }
     return times
   }
@@ -495,8 +583,8 @@
             break
           }
         }
-      } catch (e) {
-        ctx.host.log.debug("failed reading junie session " + eventsPath + ": " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains Junie session read failed")
       }
     }
 
@@ -543,8 +631,8 @@
         tier: 4,
         observedAtMs: latestObservedAt,
       }
-    } catch (e) {
-      ctx.host.log.debug("failed reading idea.log " + logPath + ": " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains IDE log read failed")
       return null
     }
   }
@@ -591,8 +679,8 @@
             }
           }
         }
-      } catch (e) {
-        ctx.host.log.debug("failed reading junie secure_credentials.json: " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains Junie credentials read failed")
       }
     }
 
@@ -681,8 +769,8 @@
           }
         }
       }
-    } catch (e) {
-      ctx.host.log.debug("junie token refresh failed: " + String(e))
+    } catch {
+      ctx.host.log.warn("JetBrains Junie token refresh failed")
     }
     return null
   }
@@ -784,8 +872,8 @@
         nextRefill: fallbackQuotaState ? fallbackQuotaState.nextRefill : null,
         tier: 2,
       }
-    } catch (e) {
-      ctx.host.log.debug("junie cloud balance probe failed: " + String(e))
+    } catch {
+      ctx.host.log.warn("JetBrains Junie cloud balance probe failed")
       return null
     }
   }
@@ -927,16 +1015,17 @@
   }
 
   function probe(ctx) {
+    const account = ctx.account
+    if (account && account.instanceId !== account.baseProviderId) {
+      throw "Extra JetBrains AI Assistant accounts are not supported yet. QuotaBar reads this PC's local JetBrains login."
+    }
     // 1. Check live running JetBrains IDEs via Junie local JSON-RPC bridge first
     var rpcStates = probeLiveIdeRpc(ctx)
 
     // 2. Gather local XML, session, and idea.log states
-    var paths = buildQuotaPaths(ctx)
-    var xmlStates = []
-    for (var i = 0; i < paths.length; i += 1) {
-      var xmlState = readQuotaState(ctx, paths[i])
-      if (xmlState) xmlStates.push(xmlState)
-    }
+    var xmlSources = probeXmlSources(ctx)
+    var paths = xmlSources.paths
+    var xmlStates = xmlSources.states
 
     var sessionStates = probeJunieSessions(ctx)
     var logStates = probeIdeaLogs(ctx)
@@ -1035,7 +1124,16 @@
       )
     }
 
-    ctx.host.log.info("quota loaded from " + chosen.path)
+    // Report only the source category; resolved paths can expose profile,
+    // company or share names, and paths are unnecessary in diagnostics.
+    var sourceLabels = {
+      1: "IDE RPC",
+      2: "Junie cloud",
+      3: "Junie session",
+      4: "IDE log",
+      5: "IDE quota XML",
+    }
+    ctx.host.log.info("quota loaded from " + (sourceLabels[chosen.tier] || "unknown source"))
 
     var result = { lines: lines }
     if (quota.plan) result.plan = quota.plan

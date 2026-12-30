@@ -113,11 +113,17 @@ final class CapyProviderTests: XCTestCase {
     }
 
     func testABackgroundScanStaysWithinTheSharedCPULimit() throws {
+        func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
         try write((0..<150).map { reply("\($0)") }, to: "blob/3/00/0", as: .blob)
-        for copy in 1..<30 {
+        // Calibrate the corpus size from one unthrottled read so both debug and -O builds spend
+        // enough CPU (>0.07s) to consume the pacer's initial allowance without burning multiple seconds.
+        let sampleStart = threadCPU()
+        _ = try CapyLocalHistory.events(in: storage("blob/3/00/0"))
+        let singleBlobCPU = max(threadCPU() - sampleStart, 0.001)
+        let blobCount = min(120, max(12, Int(ceil(0.16 / singleBlobCPU))))
+        for copy in 1..<blobCount {
             try FileManager.default.copyItem(at: storage("blob/3/00/0"), to: storage("blob/3/00/\(copy)"))
         }
-        func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
         let cpu = threadCPU(), start = ContinuousClock.now
         let receipts = ProviderRefreshContext.$scope.withValue(.panelAccounting) {
             ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) { history.receipts(now: Self.evening).0 }

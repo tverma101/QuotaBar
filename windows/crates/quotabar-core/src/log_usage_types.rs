@@ -564,6 +564,7 @@ mod tests {
             models: BTreeMap::from([(
                 "m".into(),
                 ModelDayUsage {
+                    cost_incomplete: false,
                     input_tokens: 0,
                     output_tokens: 15,
                     cache_creation_tokens: 0,
@@ -585,6 +586,7 @@ mod tests {
             models: BTreeMap::from([(
                 "m".into(),
                 ModelDayUsage {
+                    cost_incomplete: false,
                     input_tokens: 0,
                     output_tokens: 30,
                     cache_creation_tokens: 0,
@@ -683,38 +685,88 @@ pub struct TokenBreakdown {
 }
 
 impl TokenBreakdown {
-    pub fn total_tokens(&self) -> i32 {
-        self.input + self.cache_write5m + self.cache_write1h + self.cache_read + self.output
+    pub fn total_tokens(&self) -> i64 {
+        [self.input, self.cache_write5m, self.cache_write1h, self.cache_read, self.output]
+            .into_iter()
+            .map(i64::from)
+            .sum()
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelDayUsage {
-    pub input_tokens: i32,
-    pub output_tokens: i32,
-    pub cache_creation_tokens: i32,
-    pub cache_read_tokens: i32,
-    pub total_tokens: i32,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub total_tokens: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_cost: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cost_incomplete: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyUsageRow {
     pub date: String,
-    pub input_tokens: i32,
-    pub output_tokens: i32,
-    pub cache_creation_tokens: i32,
-    pub cache_read_tokens: i32,
-    pub total_tokens: i32,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub total_tokens: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, ModelDayUsage>,
+}
+
+impl ModelDayUsage {
+    pub fn from_tokens(tokens: &TokenBreakdown, cost: Option<f64>) -> Self {
+        Self {
+            input_tokens: i64::from(tokens.input),
+            output_tokens: i64::from(tokens.output),
+            cache_creation_tokens: i64::from(tokens.cache_write5m) + i64::from(tokens.cache_write1h),
+            cache_read_tokens: i64::from(tokens.cache_read),
+            total_tokens: tokens.total_tokens(),
+            total_cost: cost,
+            cost_incomplete: false,
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.cost_incomplete |= other.cost_incomplete
+            || (self.total_tokens > 0 && self.total_cost.is_none())
+            || (other.total_tokens > 0 && other.total_cost.is_none());
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_creation_tokens += other.cache_creation_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.total_tokens += other.total_tokens;
+        self.total_cost = sum_opt_f64(self.total_cost, other.total_cost);
+    }
+}
+
+impl DailyUsageRow {
+    /// A day's totals can exceed the 32-bit bound on any one reply. A missing
+    /// price must never remove the reply from either the model or the day.
+    pub fn record(&mut self, model: &str, usage: ModelDayUsage) {
+        self.input_tokens += usage.input_tokens;
+        self.output_tokens += usage.output_tokens;
+        self.cache_creation_tokens += usage.cache_creation_tokens;
+        self.cache_read_tokens += usage.cache_read_tokens;
+        self.total_tokens += usage.total_tokens;
+        self.total_cost = sum_opt_f64(self.total_cost, usage.total_cost);
+        self.cost_usd = self.total_cost;
+        if let Some(previous) = self.models.get_mut(model) {
+            previous.merge(&usage);
+        } else {
+            self.models.insert(model.to_string(), usage);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -867,14 +919,7 @@ pub fn merge_daily_rows(a: Vec<DailyUsageRow>, b: Vec<DailyUsageRow>) -> Vec<Dai
             existing.cost_usd = sum_opt_f64(existing.cost_usd, row.cost_usd);
             for (model, usage) in row.models {
                 match existing.models.get_mut(&model) {
-                    Some(e) => {
-                        e.input_tokens += usage.input_tokens;
-                        e.output_tokens += usage.output_tokens;
-                        e.cache_creation_tokens += usage.cache_creation_tokens;
-                        e.cache_read_tokens += usage.cache_read_tokens;
-                        e.total_tokens += usage.total_tokens;
-                        e.total_cost = sum_opt_f64(e.total_cost, usage.total_cost);
-                    }
+                    Some(e) => e.merge(&usage),
                     None => {
                         existing.models.insert(model, usage);
                     }

@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// Keep the row's route disambiguation when the filter reduces the list to one
+/// model. The index still receives only the original provider and model IDs.
+struct HistoryModelSelection {
+    let filter: HistoryModelFilter
+    let automaticName: String
+}
+
 /// A card's models: one split bar for their token shares, then a line per model whose dot matches its
 /// piece of the bar. Long lists collapse behind a button.
 struct HistoryModelList: View {
@@ -7,32 +14,59 @@ struct HistoryModelList: View {
     let density: DensitySetting
     /// Leads each line; the other metric sits after it.
     let metric: TotalSpendMetric
+    var onModel: ((HistoryModelSelection) -> Void)?
 
+    @AppStorage(UsagePresentationSettings.historyModelLimitKey)
+    private var modelLimit = UsagePresentationSettings.historyModelLimit
+    @AppStorage(UsagePresentationSettings.fullModelIDsKey) private var showFullIDs = false
+    @AppStorage(ModelNameSetting.key) private var modelNameData = Data()
     @State private var showsAll = false
     private static let gap: CGFloat = 2
 
     var body: some View {
-        let shares = HistoryModelShares(rows: rows)
+        let limit = modelLimit.rawValue
+        let shares = HistoryModelShares(rows: rows, namedCount: limit)
+        let family = ProviderAccountID.family(of: rows.first?.providerID ?? "")
+        let preferred = ModelNameSetting.read(modelNameData, source: family)
+        let labels = showFullIDs ? [:] : UsageModelLabel.labels(for: rows.map(\.slug), preferred: preferred)
         VStack(alignment: .leading, spacing: 9) {
             if shares.pieces.count > 1 {
-                bar(shares.pieces)
+                bar(shares.pieces, namedCount: limit)
             }
-            ForEach(Array(rows.prefix(showsAll ? rows.count : HistoryModelShares.namedCount).enumerated()), id: \.element.id) { index, row in
-                line(row, color: shares.pieces.count > 1 ? Self.color(rank: index) : nil)
+            ForEach(Array(rows.prefix(showsAll ? rows.count : limit).enumerated()), id: \.element.id) { index, row in
+                let label = labels[row.slug] ?? row.slug
+                let color = shares.pieces.count > 1 ? Self.color(rank: index, namedCount: limit) : nil
+                if let onModel {
+                    Button {
+                        var defaults = preferred
+                        defaults[row.slug] = nil
+                        let automatic = UsageModelLabel.labels(for: rows.map(\.slug), preferred: defaults)
+                        onModel(HistoryModelSelection(
+                            filter: HistoryModelFilter(family: family, slug: row.slug),
+                            automaticName: automatic[row.slug] ?? row.slug
+                        ))
+                    } label: {
+                        line(row, label: label, color: color).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Filter history by this model")
+                } else {
+                    line(row, label: label, color: color)
+                }
             }
-            if rows.count > HistoryModelShares.namedCount {
+            if rows.count > limit {
                 expandButton
             }
         }
     }
 
-    private func bar(_ pieces: [HistoryModelShares.Piece]) -> some View {
+    private func bar(_ pieces: [HistoryModelShares.Piece], namedCount: Int) -> some View {
         GeometryReader { proxy in
             let usable = max(0, proxy.size.width - Self.gap * CGFloat(pieces.count - 1))
             HStack(spacing: Self.gap) {
                 ForEach(pieces) { piece in
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(Self.color(rank: piece.rank))
+                        .fill(Self.color(rank: piece.rank, namedCount: namedCount))
                         .frame(width: usable * piece.share)
                 }
             }
@@ -41,15 +75,16 @@ struct HistoryModelList: View {
         .accessibilityHidden(true)
     }
 
-    private func line(_ row: HistoryModelRow, color: Color?) -> some View {
-        HStack(spacing: 8) {
+    private func line(_ row: HistoryModelRow, label: String, color: Color?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let color {
                 Circle().fill(color).frame(width: 7, height: 7)
             }
-            Text(row.slug)
+            Text(label)
                 .font(.system(size: density.supportingPointSize))
-                .lineLimit(1)
+                .lineLimit(2)
                 .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             amount(row, metric)
                 .font(.system(size: density.supportingPointSize, weight: .semibold))
@@ -94,8 +129,8 @@ struct HistoryModelList: View {
     }
 
     /// Two blues, then greys; every model past the named ones shares the faintest grey.
-    private static func color(rank: Int) -> Color {
-        switch rank {
+    private static func color(rank: Int, namedCount: Int) -> Color {
+        switch rank < namedCount ? rank : 4 {
         case 0: Theme.activityMark
         case 1: Color(nsColor: .adaptive(light: 0x7DB5FF, dark: 0x7DB2FF))
         case 2: Color(nsColor: .adaptive(light: 0x7C8088, dark: 0x9A9FA8))
@@ -108,7 +143,6 @@ struct HistoryModelList: View {
 /// How a card's tokens split across its models: a piece for each of the first few rows, in row order,
 /// and one for everything after them.
 struct HistoryModelShares: Equatable {
-    static let namedCount = 4
     /// A tiny model next to a dominant one still shows a sliver.
     static let minimumShare = 0.015
 
@@ -122,10 +156,10 @@ struct HistoryModelShares: Equatable {
 
     let pieces: [Piece]
 
-    init(rows: [HistoryModelRow]) {
+    init(rows: [HistoryModelRow], namedCount: Int = UsagePresentationSettings.historyModelLimit.rawValue) {
         // Summed as doubles: a saturated count sits at `Int.max`.
-        var tokens = rows.prefix(Self.namedCount).map { Double($0.tokens) }
-        tokens.append(rows.dropFirst(Self.namedCount).reduce(0) { $0 + Double($1.tokens) })
+        var tokens = rows.prefix(namedCount).map { Double($0.tokens) }
+        tokens.append(rows.dropFirst(namedCount).reduce(0) { $0 + Double($1.tokens) })
         let total = tokens.reduce(0, +)
         let floored = tokens.enumerated().filter { $0.element > 0 }.map {
             (rank: $0.offset, share: max($0.element / total, Self.minimumShare))

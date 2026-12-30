@@ -38,6 +38,7 @@ fn request(home: &TempDir) -> ScanRequest {
         window: window(),
         request_id: None,
         include_points: true,
+        packed_points: false,
         enabled_sources: None,
         capy_calls: Vec::new(),
         background: false,
@@ -59,6 +60,23 @@ fn supplied_capy_calls_are_timed_by_model_and_period() {
     assert_eq!(capy.yesterday.tokens, 80.0);
     assert_eq!(capy.point_models, ["a", "b"]);
     assert!(capy.writing.is_empty(), "too few calls to estimate");
+    request.enabled_sources = Some(Vec::new());
+    assert_eq!(
+        scan_report(&request, &CancelToken::new())
+            .unwrap()
+            .capy
+            .today
+            .samples,
+        0
+    );
+    request.enabled_sources = Some(vec!["capy".to_owned()]);
+    assert_eq!(
+        scan_report(&request, &CancelToken::new())
+            .unwrap()
+            .capy
+            .today,
+        capy.today
+    );
 }
 
 #[test]
@@ -836,6 +854,58 @@ fn opencode_legacy_store_without_v2_tables_is_unsupported() {
 }
 
 #[test]
+fn opencode_speed_uses_all_configured_history_profiles() {
+    let home = TempDir::new().unwrap();
+    let primary = home.path().join(".local/share/opencode");
+    let extra = home.path().join("extra");
+    fs::create_dir_all(&primary).unwrap();
+    fs::create_dir_all(&extra).unwrap();
+    let stable = primary.join("opencode.db");
+    let preview = extra.join("opencode-next.db");
+    fs::write(&stable, "").unwrap();
+    fs::write(&preview, "").unwrap();
+    let profile = extra.to_string_lossy();
+    let databases = opencode::databases(home.path(), &|name| {
+        (name == "QUOTABAR_OPENCODE_HISTORY_DIRS").then(|| format!(" {profile},\n{profile} "))
+    })
+    .unwrap();
+    assert_eq!(
+        databases,
+        [
+            stable.canonicalize().unwrap(),
+            preview.canonicalize().unwrap()
+        ]
+    );
+}
+
+#[test]
+fn opencode_speed_distinguishes_missing_and_unreadable_history() {
+    let home = TempDir::new().unwrap();
+    let mut request = request(&home);
+    request.enabled_sources = Some(vec!["opencode".to_owned()]);
+    let cancel = CancelToken::new();
+    assert!(scan_report(&request, &cancel)
+        .unwrap()
+        .opencode
+        .issue
+        .is_none());
+
+    let directory = home.path().join(".local/share/opencode");
+    fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    fs::write(directory, "").unwrap();
+    assert_eq!(
+        scan_report(&request, &cancel).unwrap().opencode.issue,
+        Some(ReadIssue::Unavailable)
+    );
+    request.enabled_sources = Some(Vec::new());
+    assert!(scan_report(&request, &cancel)
+        .unwrap()
+        .opencode
+        .issue
+        .is_none());
+}
+
+#[test]
 fn points_are_left_out_unless_requested() {
     let home = TempDir::new().unwrap();
     let path = home.path().join(".pi/agent/sessions/s.jsonl");
@@ -857,6 +927,55 @@ fn points_are_left_out_unless_requested() {
 }
 
 #[test]
+fn packed_points_carry_the_same_values_as_the_arrays() {
+    use base64::Engine as _;
+    let window = window();
+    let mut reading = Reading::default();
+    for (offset, output_tokens) in [(10, 200), (20, i64::from(u32::MAX) + 5)] {
+        reading.add(
+            &Sample {
+                finished_ms: window.today_ms + offset,
+                duration_ms: 2_000,
+                output_tokens,
+                model: Some("a".into()),
+                prompt: None,
+            },
+            window,
+        );
+    }
+    let plain = serde_json::to_value(&reading).unwrap();
+    assert!(
+        plain.get("packedPoints").is_none(),
+        "arrays stay the default"
+    );
+
+    reading.pack_points();
+    let packed = serde_json::to_value(&reading).unwrap();
+    assert_eq!(packed["points"], json!([]));
+    assert_eq!(packed["pointModels"], json!(["a"]));
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(packed["packedPoints"].as_str().unwrap())
+        .unwrap();
+    let mut expected = Vec::new();
+    for (offset, tokens) in [(10, 200), (20, i64::from(u32::MAX) + 5)] {
+        expected.extend((window.today_ms + offset).to_le_bytes());
+        expected.extend(2_000u32.to_le_bytes());
+        expected.extend(tokens.to_le_bytes());
+        expected.extend(0u32.to_le_bytes());
+        expected.extend(2_000u32.to_le_bytes());
+    }
+    assert_eq!(bytes, expected);
+    assert_eq!(bytes.len(), 2 * 28);
+    assert_eq!(plain["points"][1][2], json!(i64::from(u32::MAX) + 5));
+    assert_eq!(plain["today"], packed["today"]);
+    assert_eq!(plain["week"], packed["week"]);
+    assert_eq!(
+        plain["today"]["tokens"].as_f64(),
+        Some((i64::from(u32::MAX) + 205) as f64)
+    );
+}
+
+#[test]
 fn enabled_sources_skips_disabled_sources() {
     let home = TempDir::new().unwrap();
     let path = home.path().join(".pi/agent/sessions/s.jsonl");
@@ -872,6 +991,402 @@ fn enabled_sources_skips_disabled_sources() {
     request.enabled_sources = Some(vec!["claude".to_owned()]);
     let report = scan_report(&request, &CancelToken::new()).unwrap();
     assert_eq!(report.pi.today.samples, 0);
+}
+
+fn devin_message(
+    request_id: &str,
+    created_at: Option<&str>,
+    started_at: Option<&str>,
+    model: &str,
+    total_ms: i64,
+    output_tokens: i64,
+    input_tokens: i64,
+    cache_read_tokens: i64,
+) -> Value {
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("request_id".into(), json!(request_id));
+    if let Some(created_at) = created_at {
+        metadata.insert("created_at".into(), json!(created_at));
+    }
+    if let Some(started_at) = started_at {
+        metadata.insert("started_generation_at".into(), json!(started_at));
+    }
+    metadata.insert("generation_model".into(), json!(model));
+    metadata.insert(
+        "metrics".into(),
+        json!({
+            "total_time_ms": total_ms,
+            "output_tokens": output_tokens,
+            "input_tokens": input_tokens,
+            "cache_read_tokens": cache_read_tokens,
+        }),
+    );
+    json!({ "role": "assistant", "metadata": Value::Object(metadata) })
+}
+
+fn create_devin_db(home: &TempDir, rows: &[(i64, Value)]) -> std::path::PathBuf {
+    let path = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE message_nodes (
+                row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                chat_message TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+    for (created_secs, message) in rows {
+        connection
+            .execute(
+                "INSERT INTO message_nodes (session_id, created_at, chat_message) VALUES ('s', ?1, ?2)",
+                rusqlite::params![created_secs, message.to_string()],
+            )
+            .unwrap();
+    }
+    path
+}
+
+#[test]
+fn devin_reads_recorded_response_timing_and_dedupes_copies() {
+    let home = TempDir::new().unwrap();
+    let created = timestamp(NOW - 1_000);
+    let started = timestamp(NOW - 5_000);
+    let rows = [
+        (
+            (NOW - 1_000) / 1000,
+            devin_message(
+                "req-1",
+                Some(&created),
+                None,
+                "swe-2-1-max",
+                2_000,
+                100,
+                1_000,
+                200,
+            ),
+        ),
+        // A duplicate copy of the same request counts once.
+        (
+            (NOW - 1_000) / 1000,
+            devin_message(
+                "req-1",
+                Some(&created),
+                None,
+                "swe-2-1-max",
+                2_000,
+                100,
+                1_000,
+                200,
+            ),
+        ),
+        (
+            (NOW - 2_000) / 1000,
+            devin_message(
+                "req-2",
+                Some(&timestamp(NOW - 2_000)),
+                None,
+                "swe-2-1-max",
+                4_000,
+                200,
+                2_000,
+                0,
+            ),
+        ),
+        // Missing finish time falls back to the start plus the recorded duration.
+        (
+            (NOW - 5_000) / 1000,
+            devin_message(
+                "req-3",
+                None,
+                Some(&started),
+                "swe-2-1-max",
+                1_000,
+                50,
+                500,
+                0,
+            ),
+        ),
+        // Too long, no output, and a non-assistant row are left out.
+        (
+            (NOW - 1_000) / 1000,
+            devin_message(
+                "req-long",
+                Some(&created),
+                None,
+                "swe-2-1-max",
+                400_000,
+                100,
+                1_000,
+                0,
+            ),
+        ),
+        (
+            (NOW - 1_000) / 1000,
+            devin_message(
+                "req-empty",
+                Some(&created),
+                None,
+                "swe-2-1-max",
+                2_000,
+                0,
+                1_000,
+                0,
+            ),
+        ),
+        (
+            (NOW - 1_000) / 1000,
+            json!({ "role": "user", "metadata": { "created_at": created } }),
+        ),
+    ];
+    create_devin_db(&home, &rows);
+
+    let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(report.devin.issue, None);
+    assert_eq!(
+        report.devin.today,
+        Totals {
+            tokens: 350.0,
+            seconds: 7.0,
+            samples: 3
+        }
+    );
+    assert_eq!(report.devin.models.today["swe-2-1-max"].samples, 3);
+    assert_eq!(report.devin.point_models, vec!["swe-2-1-max".to_owned()]);
+    assert!(report.devin.writing.is_empty(), "too few calls to estimate");
+    assert_eq!(report.devin.databases.as_ref().map(|db| db.parsed), Some(1));
+
+    let warm = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(warm.devin.today, report.devin.today);
+    assert_eq!(
+        warm.devin.databases.as_ref().map(|db| db.cache_hits),
+        Some(1)
+    );
+}
+
+#[test]
+fn enabled_sources_skips_devin_when_disabled() {
+    let home = TempDir::new().unwrap();
+    let created = timestamp(NOW - 1_000);
+    create_devin_db(
+        &home,
+        &[(
+            (NOW - 1_000) / 1000,
+            devin_message(
+                "req-1",
+                Some(&created),
+                None,
+                "swe-2-1-max",
+                2_000,
+                100,
+                1_000,
+                0,
+            ),
+        )],
+    );
+    let mut request = request(&home);
+    request.enabled_sources = Some(vec!["claude".to_owned()]);
+    let report = scan_report(&request, &CancelToken::new()).unwrap();
+    assert_eq!(report.devin.today.samples, 0);
+
+    request.enabled_sources = Some(vec!["devin".to_owned()]);
+    let report = scan_report(&request, &CancelToken::new()).unwrap();
+    assert_eq!(report.devin.today.samples, 1);
+    assert_eq!(report.claude.today.samples, 0);
+}
+
+fn factory_line(header: &str, ts_ms: i64, context: Value) -> String {
+    format!(
+        "[{}] INFO: {} | Context: {}\n",
+        timestamp(ts_ms),
+        header,
+        context
+    )
+}
+
+#[test]
+fn factory_pairs_request_metrics_with_streamed_output_tokens() {
+    let home = TempDir::new().unwrap();
+    let logs = home.path().join(".factory/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let finish = NOW - 1_000;
+    let mut lines = String::new();
+    // A title-generation call has timing but no agent streaming result and is skipped.
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_time_to_first_token]",
+        finish - 500,
+        json!({
+            "value": 0.1,
+            "modelId": "title-model",
+            "messageCallType": "session-title-generation",
+            "tags": {"sessionId": "s", "modelId": "title-model"}
+        }),
+    ));
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_request_duration]",
+        finish,
+        json!({
+            "value": 0.2,
+            "modelId": "title-model",
+            "messageCallType": "session-title-generation",
+            "tags": {"sessionId": "s", "modelId": "title-model"}
+        }),
+    ));
+    // A normal response: 2.0 s request, 0.5 s to first token, 150 output tokens -> 100 tok/s.
+    // The duplicate copy shares its response id and counts once.
+    for _ in 0..2 {
+        lines.push_str(&factory_line(
+            "[metrics_log_chat_client_time_to_first_token]",
+            finish - 1_500,
+            json!({
+                "value": 0.5,
+                "modelId": "model",
+                "tags": {"sessionId": "s", "modelId": "model"}
+            }),
+        ));
+        lines.push_str(&factory_line(
+            "[metrics_log_chat_client_request_duration]",
+            finish,
+            json!({
+                "value": 2.0,
+                "modelId": "model",
+                "tags": {"sessionId": "s", "modelId": "model"}
+            }),
+        ));
+        lines.push_str(&factory_line(
+            "[Agent] Streaming result",
+            finish,
+            json!({
+                "outputTokens": 150,
+                "reason": "tool-calls",
+                "upstreamResponseId": "factory-reply",
+                "tags": {"sessionId": "s", "modelId": "model"}
+            }),
+        ));
+    }
+    // A compaction call is skipped.
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_time_to_first_token]",
+        finish - 100,
+        json!({
+            "value": 0.1,
+            "modelId": "model",
+            "messageCallType": "compaction",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_request_duration]",
+        finish,
+        json!({
+            "value": 0.2,
+            "modelId": "model",
+            "messageCallType": "compaction",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    // A response whose writing time is under 200 ms is left out.
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_time_to_first_token]",
+        finish - 50,
+        json!({
+            "value": 0.95,
+            "modelId": "model",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_request_duration]",
+        finish,
+        json!({
+            "value": 1.0,
+            "modelId": "model",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    lines.push_str(&factory_line(
+        "[Agent] Streaming result",
+        finish,
+        json!({
+            "outputTokens": 50,
+            "reason": "tool-calls",
+            "upstreamResponseId": "factory-short",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    fs::write(logs.join("droid-log-single.log"), lines).unwrap();
+
+    let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(report.factory.issue, None);
+    assert_eq!(
+        report.factory.today,
+        Totals {
+            tokens: 150.0,
+            seconds: 1.5,
+            samples: 1
+        }
+    );
+    assert_eq!(report.factory.models.today["model"].samples, 1);
+    assert_eq!(
+        report.factory.files.as_ref().map(|files| files.parsed),
+        Some(1)
+    );
+
+    let warm = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(warm.factory.today, report.factory.today);
+    assert_eq!(
+        warm.factory.files.as_ref().map(|files| files.cache_hits),
+        Some(1)
+    );
+}
+
+#[test]
+fn enabled_sources_skips_factory_when_disabled() {
+    let home = TempDir::new().unwrap();
+    let logs = home.path().join(".factory/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let finish = NOW - 1_000;
+    let mut lines = String::new();
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_time_to_first_token]",
+        finish - 1_500,
+        json!({
+            "value": 0.5,
+            "modelId": "model",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    lines.push_str(&factory_line(
+        "[metrics_log_chat_client_request_duration]",
+        finish,
+        json!({
+            "value": 2.0,
+            "modelId": "model",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    lines.push_str(&factory_line(
+        "[Agent] Streaming result",
+        finish,
+        json!({
+            "outputTokens": 150,
+            "reason": "tool-calls",
+            "upstreamResponseId": "factory-reply",
+            "tags": {"sessionId": "s", "modelId": "model"}
+        }),
+    ));
+    fs::write(logs.join("droid-log-single.log"), lines).unwrap();
+    let mut request = request(&home);
+    request.enabled_sources = Some(vec!["claude".to_owned()]);
+    let report = scan_report(&request, &CancelToken::new()).unwrap();
+    assert_eq!(report.factory.today.samples, 0);
+
+    request.enabled_sources = Some(vec!["factory".to_owned()]);
+    let report = scan_report(&request, &CancelToken::new()).unwrap();
+    assert_eq!(report.factory.today.samples, 1);
+    assert_eq!(report.claude.today.samples, 0);
 }
 
 fn claude_response(id: &str, model: &str, start_ms: i64, tokens: i64) -> Vec<Value> {

@@ -5,6 +5,7 @@ import { useDisplayOptions } from "@/components/settings/use-display-options"
 import { TrayReadoutDialog } from "@/components/tray-readout-dialog"
 import type { SettingsPageProps } from "@/pages/settings"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
+import { TraySnoozeSettings } from "@/components/settings/modern/tray-snooze-settings"
 
 export function TrayPage({
   plugins, menubarIconStyle, onMenubarIconStyleChange, preferMenubarWeeklyLimit, onPreferMenubarWeeklyLimitChange,
@@ -38,6 +39,7 @@ export function TrayPage({
         <SettingsSwitchRow label="Hide All Codex Accounts" checked={hideCodex} onChange={setHideCodex} />
         <SettingsSwitchRow label="Top Insight in Tooltip" checked={showTrayInsight} onChange={(value) => void onTrayInsightChange(value)} />
       </SettingsGroup>
+      <TraySnoozeSettings />
       <TrayReadoutDialog
         dialog={tray.dialog}
         plugins={plugins}

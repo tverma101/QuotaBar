@@ -4,6 +4,9 @@ extension ProviderCustomizationCLI {
     @MainActor
     static func apply(_ request: Request, to stores: CustomizationStores) throws -> Response {
         let layout = stores.layout
+        if layout.isCoalescedEditOpen, ["metric", "move", "reset", "undo", "import"].contains(request.action) {
+            throw Failure("Finish the drag in QuotaBar, then retry this layout command.")
+        }
         let names = stores.names
         let arguments = request.arguments
         var response = Response(menuBarUsageShown: layout.showsMenuBarUsage,
@@ -18,6 +21,9 @@ extension ProviderCustomizationCLI {
             return try settings(arguments, in: stores)
         case "export":
             return Response(document: CustomizationDocument(stores))
+        case "check-import":
+            guard let document = request.document else { throw Failure("Provide a layout file.") }
+            return Response(layoutValid: true, notes: try document.apply(to: stores, checkingOnly: true))
         case "import":
             guard let document = request.document else { throw Failure("Provide a layout file.") }
             response.notes = try document.apply(to: stores)
@@ -144,9 +150,9 @@ extension ProviderCustomizationCLI {
     @MainActor
     private static func settings(_ arguments: [String], in stores: CustomizationStores) throws -> Response {
         var settings = CustomizationSetting.all(stores)
-        if arguments[0] == "set" {
+        if arguments[0] != "list" {
             let setting = try CustomizationSetting.find(arguments[1], in: settings)
-            try setting.prepare(arguments[2])()
+            if arguments[0] == "set" { try setting.prepare(arguments[2])() }
             settings = [setting]
         }
         return Response(settings: settings.map {

@@ -84,7 +84,7 @@ Local changes that matter when syncing shared code:
    blocks Google OAuth, Cloud Code and gemini.google.com requests, Antigravity Keychain and language
    server access, and Google cookies, and skips the `antigravity-ide` and `gemini-apps` plugins. When
    syncing upstream Antigravity or Gemini changes, preserve the fail-closed gate
-   (`GoogleTermsPolicy`, `AntigravityQuotaAccess`, `google_terms.rs`).
+   (`GoogleTermsPolicy`, `google_terms.rs`).
 
 ## Selective sync — 2026-10-21
 

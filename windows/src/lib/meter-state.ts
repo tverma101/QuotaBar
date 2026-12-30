@@ -110,6 +110,13 @@ export function meterWarningText(state: MeterState): string | null {
   return null
 }
 
+export function healthyPaceText(data: WidgetData, nowMs: number): string | null {
+  const window = paceWindow(data, nowMs)
+  if (!window || data.used == null || !data.limit) return null
+  const projected = Math.max(0, data.used) * window.periodMs / window.elapsedMs
+  return `~${Math.round(100 * (1 - projected / data.limit))}% left at reset`
+}
+
 /** Meter fill share, framed by the Used/Left display mode like the macOS bar. */
 export function meterFillFraction(data: WidgetData, displayMode: DisplayMode): number {
   if (!data.bounded || data.used == null || data.limit == null || data.limit <= 0) return 0
@@ -119,15 +126,17 @@ export function meterFillFraction(data: WidgetData, displayMode: DisplayMode): n
 
 /**
  * Even-pace tick (0…1) on the bar: the elapsed share of the reset window, framed
- * like the fill. Only warning and critical pace states show it.
+ * like the fill. Healthy states show it when requested.
  */
 export function paceTickFraction(
   data: WidgetData,
   state: MeterState,
   displayMode: DisplayMode,
   nowMs: number = Date.now(),
+  alwaysShowPacing = false,
 ): number | null {
-  if (state.kind !== "closeToLimit" && state.kind !== "runningOut") return null
+  if (state.kind !== "closeToLimit" && state.kind !== "runningOut" &&
+      !(alwaysShowPacing && state.kind === "healthy")) return null
   const window = paceWindow(data, nowMs)
   if (!window) return null
   const elapsedShare = Math.min(Math.max(window.elapsedMs / window.periodMs, 0), 1)

@@ -130,11 +130,13 @@ struct UsageSparkline: View {
 }
 
 /// What the Usage Trend bars measure.
-enum UsageTrendUnit: String {
+enum UsageTrendUnit: String, CaseIterable {
     case tokens
     case cost
 
     static let key = "usageTrendUnit"
+
+    var label: String { self == .tokens ? "Tokens" : "Daily Cost" }
 }
 
 /// A two-glyph mono switch (`#` tokens / `$` cost) sized to sit beside the row title.
@@ -144,8 +146,8 @@ private struct UsageTrendUnitSwitch: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            segment("#", .tokens, label: "Tokens")
-            segment("$", .cost, label: "Daily Cost")
+            segment("#", .tokens, label: UsageTrendUnit.tokens.label)
+            segment("$", .cost, label: UsageTrendUnit.cost.label)
         }
         .padding(1.5)
         .background(panelStyle.shape(cornerRadius: 999).fill(panelStyle.isSquare ? Theme.traySurface : Theme.insetFill))

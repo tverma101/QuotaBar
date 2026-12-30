@@ -9,16 +9,9 @@ artifact_dir="${4:?Expected the downloaded CI artifact directory}"
 feed_dir="${5:?Expected the update-feed checkout}"
 feed="$feed_dir/windows/latest.json"
 
-node "$scripts/update-feed.mjs" --check-update-version "$version" --current "$feed"
-if git -C "$feed_dir" ls-remote --exit-code --refs origin "refs/tags/v$version"; then
-    echo "::error::Version $version already has a tag. Publish it through the release workflow."
-    exit 1
-else
-    status=$?
-    if [[ "$status" != 2 ]]; then
-        exit "$status"
-    fi
-fi
+# Keep this check after downloading the tested installer: another release could
+# have published the feed or added the tag after the first preflight.
+bash "$scripts/check-quick-update.sh" "$version" "$feed" "$feed_dir"
 
 installers=()
 signatures=()

@@ -61,8 +61,6 @@ struct GenerationSpeedAnalytics: Sendable {
         models.first { $0.id == id } ?? models.first
     }
 
-    var hasResponses: Bool { totals.samples > 0 }
-
     private static func median(_ replies: [GenerationSpeedCurve.Reply], minimumSamples: Int) -> Double? {
         replies.count >= minimumSamples ? GenerationSpeedCurve.typicalRate(replies) : nil
     }
@@ -109,6 +107,8 @@ struct GenerationSpeedAnalytics: Sendable {
         let points = reading.points ?? []
         let pointModels = reading.pointModels ?? []
         let estimated = Set((reading.writing ?? [:]).keys)
+        let modelEstimated = pointModels.map { estimated.contains($0) }
+        let fallbackEstimated = estimated.contains("")
         var replies: [String: [GenerationSpeedCurve.Reply]] = [:]
         var allReplies: [GenerationSpeedCurve.Reply] = []
         var pointTotals: [String: GenerationSpeedTotals] = [:]
@@ -118,8 +118,9 @@ struct GenerationSpeedAnalytics: Sendable {
         allReplies.reserveCapacity(points.count)
         for point in points where point.outputTokens > 0 && point.durationMs > 0 {
             let finished = point.finishedAt
-            let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
-            let isEstimated = estimated.contains(name)
+            let validModel = pointModels.indices.contains(point.model)
+            let name = validModel ? pointModels[point.model] : ""
+            let isEstimated = validModel ? modelEstimated[point.model] : fallbackEstimated
             if range.contains(finished) {
                 let reply = GenerationSpeedCurve.Reply(
                     finishedAt: finished,
@@ -129,7 +130,8 @@ struct GenerationSpeedAnalytics: Sendable {
                 )
                 allReplies.append(reply)
                 replies[name, default: []].append(reply)
-                pointTotals[name, default: .init()].add(point.totals)
+                // Fixed periods already have exact per-model totals from the scanner.
+                if bucket == nil { pointTotals[name, default: .init()].add(point.totals) }
                 if isEstimated { writing[name, default: .init()].add(point.writing) }
             } else if previousRange?.contains(finished) == true {
                 previous.add(point.totals)
@@ -161,7 +163,8 @@ struct GenerationSpeedAnalytics: Sendable {
         } else {
             // A range with no matching bucket is folded from its own timed responses.
             totals = pointTotals.values.reduce(into: GenerationSpeedTotals()) { $0.add($1) }
-            models = pointTotals.map { model($0.key, totals: $0.value, displayName: reading.modelDisplayNames?[$0.key]) }
+            let names = UsageModelLabel.labels(for: pointTotals.keys, preferred: reading.modelDisplayNames)
+            models = pointTotals.map { model($0.key, totals: $0.value, displayName: names[$0.key]) }
                 .sorted { left, right in
                     if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
                     if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
@@ -179,9 +182,10 @@ struct GenerationSpeedAnalytics: Sendable {
 
 extension GenerationSpeedReport.Section {
     /// The dashboard provider mark for a built-in source; tools without one use a terminal glyph.
-    var iconProviderID: String? {
+    var iconSource: IconSource? {
+        if let linkedProvider { return linkedProvider.icon }
         guard case .standard(let source) = id, source != .zcode else { return nil }
-        return source.dashboardProviderID
+        return source.dashboardProviderID.map(IconSource.providerMark)
     }
 
     /// Whether a speed taken from the whole recorded time counts waiting as well as writing.
@@ -193,7 +197,8 @@ extension GenerationSpeedReport.Section {
     var timing: String {
         switch id {
         case .standard(let source): source.timing
-        case .custom: "Timed from the timings the tool reported."
+        case .custom: "Timed from the first output token to completion using local receipts."
+        case .provider: "No local generation timing is available."
         }
     }
 }

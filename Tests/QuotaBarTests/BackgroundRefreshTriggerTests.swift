@@ -48,7 +48,7 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
         )
         XCTAssertEqual(counter.count, 1, "one distributed post must produce exactly one local wake")
         // Then nothing else: a self-feeding trigger would keep incrementing here forever.
-        pumpRunLoop(for: 0.25)
+        pumpRunLoop(for: 0.08)
         XCTAssertEqual(
             counter.count,
             1,
@@ -70,13 +70,13 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             localCenter: localCenter,
             distributedCenter: DistributedNotificationCenter(),
             observedDistributedName: name,
-            debounceNanoseconds: 200_000_000
+            debounceNanoseconds: 60_000_000
         )
         trigger.start()
         defer { trigger.stop() }
         trigger.waitUntilIdleForTesting()
 
-        // Ten posts well inside the 200ms debounce window → one wake.
+        // Ten posts well inside the 60ms debounce window → one wake.
         for _ in 0..<10 {
             DistributedNotificationCenter().postNotificationName(
                 name,
@@ -90,7 +90,7 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             "burst must produce a wake"
         )
         XCTAssertEqual(counter.count, 1, "burst must coalesce into exactly one wake")
-        pumpRunLoop(for: 0.35)
+        pumpRunLoop(for: 0.12)
         XCTAssertEqual(
             counter.count,
             1,
@@ -124,7 +124,7 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             object: nil,
             deliverImmediately: true
         )
-        pumpRunLoop(for: 0.25)
+        pumpRunLoop(for: 0.08)
         XCTAssertEqual(counter.count, 0, "a stopped trigger must be deaf")
     }
 
@@ -144,7 +144,7 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             localCenter: localCenter,
             distributedCenter: DistributedNotificationCenter(),
             observedDistributedName: name,
-            debounceNanoseconds: 300_000_000
+            debounceNanoseconds: 100_000_000
         )
         trigger.start()
         trigger.waitUntilIdleForTesting()
@@ -158,11 +158,11 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             pumpRunLoop(until: { trigger.hasPendingDebounceForTesting }, timeout: 1.0),
             "the distributed post must arm the debounced wake"
         )
-        // Stop while the 300ms debounce is still pending (the wake work item is armed).
+        // Stop while the 100ms debounce is still pending (the wake work item is armed).
         trigger.stop()
         trigger.waitUntilIdleForTesting()
         // Wait past the original debounce deadline.
-        pumpRunLoop(for: 0.4)
+        pumpRunLoop(for: 0.14)
         XCTAssertEqual(counter.count, 0, "stop must cancel a pending debounced wake")
     }
 

@@ -2,8 +2,9 @@
 //! No tray icon — terminal-focused binary only.
 
 use anyhow::{Context, Result};
+use quotabar_core::limits_export::probe_error_message;
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
-use quotabar_core::plugin_engine::runtime;
+use quotabar_core::usage_snapshot::PluginSelection;
 use notify_rust::Notification;
 use std::collections::HashMap;
 use std::io::Write;
@@ -74,6 +75,9 @@ pub fn spawn_detached(args: SpawnArgs) -> Result<()> {
     // The child re-acquires the lock in `run` for its actual lifetime;
     // this probe only closes the common double-invocation case.
     drop(acquire_daemon_lock(&daemon_lock_path(&args.app_data))?);
+    // Fail before spawning if the log cannot be opened; the detached child
+    // discards stderr, so an error there would be invisible to the user.
+    append_log(args.log_file.as_deref(), "")?;
     let exe = std::env::current_exe().context("resolve current executable")?;
     let mut cmd = Command::new(exe);
     cmd.arg("daemon").arg("--child");
@@ -117,22 +121,20 @@ pub fn spawn_detached(args: SpawnArgs) -> Result<()> {
 
 pub fn run(args: RunArgs) -> Result<()> {
     let selected: Vec<&LoadedPlugin> = if args.plugin_ids.is_empty() {
-        args.plugins.iter().collect()
+        // Watch what the app shows. A provider turned off there must not alert here.
+        let selection = PluginSelection::read(&args.app_data).context("Could not read app settings")?;
+        let known: Vec<String> = args.plugins.iter().map(|p| p.manifest.id.clone()).collect();
+        let enabled = selection.matching_ids(&known, None);
+        args.plugins.iter().filter(|p| enabled.contains(&p.manifest.id)).collect()
     } else {
-        let mut out = Vec::new();
-        for id in &args.plugin_ids {
-            let p = args
-                .plugins
-                .iter()
-                .find(|x| x.manifest.id == *id)
-                .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
+        match crate::select_plugins(args.plugins.as_slice(), &args.plugin_ids) {
+            Ok(selected) => selected,
+            Err(id) => crate::exit_unknown_plugin(&id),
         }
-        out
     };
 
     if selected.is_empty() {
-        anyhow::bail!("No plugins to watch.");
+        anyhow::bail!("No enabled providers to watch. Turn one on in the app or name it on the command line.");
     }
 
     let _daemon_lock = acquire_daemon_lock(&daemon_lock_path(&args.app_data))?;
@@ -151,9 +153,25 @@ pub fn run(args: RunArgs) -> Result<()> {
     let sleep = Duration::from_secs(args.interval_sec.max(5));
 
     loop {
-        for plugin in &selected {
-            let out = runtime::run_probe(plugin, &args.app_data, &args.version);
-            let m = NormalizedMetricsMapper::from_output(&out);
+        let outputs = crate::batch_probe::run_probes_parallel(
+            &selected,
+            &args.app_data,
+            &args.version,
+            None,
+            |_, _, _, _| {},
+        );
+        let mut failed = 0usize;
+        for out in &outputs {
+            if let Some(message) = probe_error_message(out) {
+                failed += 1;
+                log::warn!("probe failed for {}: {message}", out.provider_id);
+                append_log(
+                    args.log_file.as_deref(),
+                    &format!("[WARN] probe failed for {}: {message}\n", out.provider_id),
+                )?;
+                continue;
+            }
+            let m = NormalizedMetricsMapper::from_output(out);
 
             if m.primary_percent + f64::EPSILON < args.threshold_percent {
                 continue;
@@ -203,12 +221,18 @@ pub fn run(args: RunArgs) -> Result<()> {
             }
         }
 
+        let summary = if failed == 0 {
+            "OK".to_string()
+        } else {
+            format!("with {failed} error(s)")
+        };
         append_log(
             args.log_file.as_deref(),
             &format!(
-                "[{}] polled {} plugins OK\n",
+                "[{}] polled {} plugins {}\n",
                 chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
-                selected.len()
+                selected.len(),
+                summary
             ),
         )?;
 
@@ -219,6 +243,23 @@ pub fn run(args: RunArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_log_creates_parent_dirs_and_rejects_directory_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "quotabar-daemon-log-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let log = dir.join("nested").join("daemon.log");
+        append_log(Some(&log), "line\n").expect("write log");
+        assert_eq!(std::fs::read_to_string(&log).expect("read log"), "line\n");
+        assert!(append_log(Some(&dir), "").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn daemon_lock_excludes_second_holder_and_releases_on_drop() {

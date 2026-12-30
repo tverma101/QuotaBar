@@ -2,7 +2,7 @@
 
 Tracks [Z.ai](https://z.ai) (Zhipu AI) usage quotas for GLM coding plans.
 
-On Windows, the Z.ai card can also show ZCode's local usage without a quota API key. QuotaBar reads the CLI SQLite file at `%USERPROFILE%\.zcode\cli\db\db.sqlite` and checks `%APPDATA%\ZCode\session\Local Storage\leveldb` for the desktop app's cached build grant. It doesn't write to either location. The parsed result stays in memory and is reused on later refreshes until those files (including the database WAL file), the pricing catalogue, or the local timezone offset changes; a read failure is retried on the next refresh rather than cached. Expired grants disappear; usage with no known model price still counts toward token totals.
+On Windows, the Z.ai card can also show ZCode's local usage without a quota API key. QuotaBar reads the CLI SQLite file at `%USERPROFILE%\.zcode\cli\db\db.sqlite` and checks `%APPDATA%\ZCode\session\Local Storage\leveldb` for the desktop app's cached build grant. It doesn't write to either location. The parsed result stays in memory and is reused on later refreshes until those files (including the database WAL file), the pricing catalogue, or the local timezone offset changes; a read failure is retried on the next refresh rather than cached. Expired grants disappear; usage with no known model price still counts toward token totals. Local ZCode history belongs to the base Z.ai card only. Additional configured accounts must use their own saved API key; they do not fall back to the machine's key or local history.
 
 > These API endpoints are not documented in Z.ai's public API reference. They are used internally by the subscription
 > management UI and work with both OAuth tokens and API keys.
@@ -11,11 +11,16 @@ On Windows, the Z.ai card can also show ZCode's local usage without a quota API 
 
 - **Protocol:** REST (plain JSON)
 - **Base URL:** `https://api.z.ai/`
-- **Auth:** saved account API key, then `~/.config/openusage/zai.json` or `~/.config/zai/key.json`, then `ZAI_API_KEY` or `GLM_API_KEY`
+- **Auth:** saved account API key, then `~/.config/quotabar/zai.json` (or legacy `zai.json` / `key.json` config files, including `%APPDATA%` on Windows), then `ZAI_API_KEY` or `GLM_API_KEY`
 - **Session utilization:** percentage (0-100)
 - **Weekly utilization:** percentage (0-100)
 - **Web searches:** count-based (used / limit)
 - **Reset periods:** session and weekly from the quota response; monthly for web searches
+
+Configuration files accept an opaque plaintext key or a JSON object with a nonblank string `apiKey`, `api_key`, or `key`.
+Standalone JSON values (such as a number, boolean, array, or quoted string) are not treated as keys; for a key that looks like
+a JSON primitive, use the JSON object form, the saved account key, or an environment variable instead. On Windows, each
+filename is checked in redirected Roaming configuration before its historical location, without changing filename priority.
 
 ## Setup
 

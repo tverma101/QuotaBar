@@ -12,7 +12,7 @@ struct HistoryTimelineChartSegment: Identifiable {
     let xEnd: Date
     let yStart: Double
     let yEnd: Double
-    let color: Color
+    var color: Color
 }
 
 /// Everything the History chart draws for one folded timeline under one metric: scale domain,
@@ -25,6 +25,17 @@ struct HistoryTimelineChartModel {
     let ticks: [Date]
     let tickLabels: [Date: String]
     let segments: [HistoryTimelineChartSegment]
+
+    /// Pass one vectorized plot to Charts. The unpinned case shares the cached
+    /// array, including when the pointer moves between columns.
+    func segments(highlighting bucket: Date?) -> [HistoryTimelineChartSegment] {
+        guard let bucket else { return segments }
+        return segments.map { segment in
+            var result = segment
+            if segment.bucketID != bucket { result.color = segment.color.opacity(0.35) }
+            return result
+        }
+    }
 
     static func make(timeline: HistoryTokenTimeline, order: [String], palette: [String: Color],
                      metric: TotalSpendMetric, calendar: Calendar) -> HistoryTimelineChartModel {

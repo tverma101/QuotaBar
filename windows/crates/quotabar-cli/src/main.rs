@@ -4,6 +4,7 @@
 mod batch_probe;
 mod cli_width;
 mod config;
+mod custom_provider;
 mod customize;
 mod cursor_token_usage;
 mod daemon;
@@ -85,12 +86,29 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum DesktopSettingsCommand {
+    /// List settings available from the CLI.
+    List,
+    /// Show a setting such as token-speed-model-limit.
+    Get { id: String },
+    /// Set token-speed-model-limit to 3, 4, 5, 10 or 20.
+    Set { id: String, value: String },
+}
+
+#[derive(Subcommand)]
 enum Commands {
+    /// Register custom providers and record measured responses for Token Speed.
+    Provider {
+        #[command(subcommand)]
+        command: custom_provider::ProviderCommand,
+    },
     /// Inspect or set additional local history folders.
     Scan { #[command(subcommand)] command: ScanCommand },
     /// Customize providers and metrics in the desktop app, using IDs from list and show.
     #[command(after_help = "list\nshow <provider-id>\nenable <provider-id>\ndisable <provider-id>\nmenu-bar <provider-id> <show|hide>\nmetric <metric-id> <show|hide|always|on-demand|pin|unpin>")]
     Customize { args: Vec<String> },
+    /// Inspect or change settings in the desktop app.
+    Settings { #[command(subcommand)] command: DesktopSettingsCommand },
     /// List providers and probe current usage (table)
     List {
         /// Plugin ids (e.g. cursor). If empty, lists all.
@@ -195,6 +213,30 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
     rows.sort_by(|a, b| a.id.cmp(&b.id));
 }
 
+/// Resolve provider ids to loaded plugins in the order the user named them.
+/// Returns the first id that names no loaded plugin.
+fn select_plugins<'a>(
+    plugins: &'a [LoadedPlugin],
+    plugin_ids: &[String],
+) -> std::result::Result<Vec<&'a LoadedPlugin>, String> {
+    if plugin_ids.is_empty() {
+        return Ok(plugins.iter().collect());
+    }
+    let mut out = Vec::with_capacity(plugin_ids.len());
+    for id in plugin_ids {
+        match plugins.iter().find(|plugin| plugin.manifest.id == *id) {
+            Some(plugin) => out.push(plugin),
+            None => return Err(id.clone()),
+        }
+    }
+    Ok(out)
+}
+
+fn exit_unknown_plugin(id: &str) -> ! {
+    eprintln!("quotabar-cli: Unknown plugin id: {id}");
+    std::process::exit(2);
+}
+
     /// SIGINT/SIGTERM flag for batch commands (`list` / `probe` / live `export`) — checked between probes.
     fn register_batch_interrupt_flag() -> Result<Arc<AtomicBool>> {
         use signal_hook::consts::signal::SIGINT;
@@ -242,8 +284,21 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
             println!("{}", serde_json::to_string(&paths)?);
             return Ok(());
         }
+        if let Some(Commands::Settings { command }) = &cli.command {
+            let args = match command {
+                DesktopSettingsCommand::List => vec!["settings-list".to_owned()],
+                DesktopSettingsCommand::Get { id } => vec!["settings-get".to_owned(), id.clone()],
+                DesktopSettingsCommand::Set { id, value } => {
+                    vec!["settings-set".to_owned(), id.clone(), value.clone()]
+                }
+            };
+            return customize::run(&args);
+        }
         if let Some(Commands::Customize { args }) = &cli.command {
             return customize::run(args);
+        }
+        if let Some(Commands::Provider { command }) = cli.command.as_ref() {
+            return custom_provider::run(command);
         }
         if let Some(Commands::Read { provider, force, diagnose }) = &cli.command {
             apply_cli_log_policy(cli.verbose);
@@ -289,7 +344,10 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
         let version = env!("CARGO_PKG_VERSION").to_string();
         let (_plugin_dir, mut plugins) =
             plugin_engine::initialize_plugins(&app_data, resource_dir.as_deref());
-        if plugins.is_empty() {
+        // Without a resource directory, embedded plugins are the only bundled
+        // source, so refresh them after a CLI update even when older copies
+        // already exist in app_data. Keep the empty-install fallback too.
+        if resource_dir.is_none() || plugins.is_empty() {
             if let Err(e) = embedded_plugins::materialize_into_app_data(&app_data) {
                 log::warn!("embedded plugins: could not unpack to {}: {e}", app_data.display());
             } else {
@@ -327,7 +385,7 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
                     &resource_resolution,
                 )?;
             }
-            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Scan { .. }) => {
+            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Settings { .. } | Commands::Scan { .. } | Commands::Provider { .. }) => {
                 unreachable!("handled before plugin load")
             }
             Some(Commands::Dashboard { ref plugin_ids }) => {
@@ -413,6 +471,9 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
                         cu_paths::plugins_empty_diagnostic(&resource_resolution)
                     );
                 }
+                if let Err(id) = select_plugins(plugins.as_slice(), plugin_ids) {
+                    exit_unknown_plugin(&id);
+                }
                 daemon::spawn_detached(daemon::SpawnArgs {
                     app_data: app_data.clone(),
                     interval_sec,
@@ -477,11 +538,10 @@ fn run_dashboard_cmd(
     } else {
         let mut out = Vec::new();
         for id in plugin_ids {
-            let idx = plugins
-                .iter()
-                .position(|x| x.manifest.id == *id)
-                .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(idx);
+            match plugins.iter().position(|x| x.manifest.id == *id) {
+                Some(idx) => out.push(idx),
+                None => exit_unknown_plugin(id),
+            }
         }
         out
     };
@@ -495,11 +555,12 @@ fn run_dashboard_cmd(
     }
 
     if cli.json {
-        let mut outputs: Vec<PluginOutput> = Vec::new();
-        for &idx in &selected_indices {
-            let out = batch_probe::run_probe_with_timeout(&plugins[idx], app_data, version, None);
-            outputs.push(out);
-        }
+        let selected: Vec<&LoadedPlugin> = selected_indices
+            .iter()
+            .map(|&idx| &plugins[idx])
+            .collect();
+        let outputs =
+            batch_probe::run_probes_parallel(&selected, app_data, version, None, |_, _, _, _| {});
         println!("{}", serde_json::to_string_pretty(&outputs)?);
     } else {
         let tui_debug = cli.verbose || std::env::var_os("QUOTABAR_TUI_DEBUG").is_some();
@@ -532,18 +593,9 @@ fn run_list_cmd(
 ) -> Result<()> {
     apply_cli_log_policy(cli.verbose);
 
-    let mut selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-        plugins.iter().collect()
-    } else {
-        let mut out = Vec::new();
-        for id in plugin_ids {
-            let p = plugins
-                .iter()
-                .find(|x| x.manifest.id == *id)
-                .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
-        }
-        out
+    let mut selected = match select_plugins(plugins.as_slice(), plugin_ids) {
+        Ok(selected) => selected,
+        Err(id) => exit_unknown_plugin(&id),
     };
 
     if plugin_ids.is_empty() {
@@ -571,20 +623,27 @@ fn run_list_cmd(
     let n = selected.len();
     let tmax = batch_probe::probe_timeout_secs();
     eprintln!(
-        "quotabar-cli: probing {n} provider(s)…  (up to {tmax}s each — QUOTABAR_PROBE_TIMEOUT_SEC; Ctrl+C between probes; not the TUI — `q` does nothing.)"
+        "quotabar-cli: probing {n} provider(s)…  (up to {tmax}s each — QUOTABAR_PROBE_TIMEOUT_SEC; Ctrl+C exits; not the TUI — `q` does nothing.)"
     );
 
-    let mut rows: Vec<ListUsageRow> = Vec::new();
-    for (i, p) in selected.into_iter().enumerate() {
-        exit_if_batch_interrupted(&interrupt);
-        eprintln!(
-            "quotabar-cli:   [{}/{}] {}…",
-            i + 1,
-            n,
-            p.manifest.id
-        );
-        let out = batch_probe::run_probe_with_timeout(p, app_data, version, Some(&interrupt));
-        let m = NormalizedMetricsMapper::from_output(&out);
+    let outputs = batch_probe::run_probes_parallel(
+        &selected,
+        app_data,
+        version,
+        Some(&interrupt),
+        |done, total, plugin, _| {
+            eprintln!("quotabar-cli:   [{done}/{total}] {} done", plugin.manifest.id);
+        },
+    );
+
+    let mut rows: Vec<ListUsageRow> = Vec::with_capacity(selected.len());
+    for (p, out) in selected.iter().zip(&outputs) {
+        let m = NormalizedMetricsMapper::from_output(out);
+        // Surface probe failures on stderr and do not present them as 0% usage.
+        let probe_error = quotabar_core::limits_export::probe_error_message(out);
+        if let Some(message) = probe_error {
+            eprintln!("quotabar-cli: {}: {message}", p.manifest.id);
+        }
 
         let mut input_s = m
             .input_tokens
@@ -612,7 +671,11 @@ fn run_list_cmd(
         rows.push(ListUsageRow {
             id: p.manifest.id.clone(),
             name: p.manifest.name.clone(),
-            primary: format!("{:.0}%", m.primary_percent),
+            primary: if probe_error.is_some() {
+                "error".into()
+            } else {
+                format!("{:.0}%", m.primary_percent)
+            },
             quota: m
                 .list_quota_summary
                 .clone()
@@ -683,18 +746,9 @@ fn run_probe_cmd(
 ) -> Result<()> {
     apply_cli_log_policy(verbose);
 
-    let selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-        plugins.iter().collect()
-    } else {
-        let mut out = Vec::new();
-        for id in plugin_ids {
-            let p = plugins
-                .iter()
-                .find(|x| x.manifest.id == *id)
-                .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
-        }
-        out
+    let selected = match select_plugins(plugins.as_slice(), plugin_ids) {
+        Ok(selected) => selected,
+        Err(id) => exit_unknown_plugin(&id),
     };
 
     if selected.is_empty() {
@@ -709,22 +763,18 @@ fn run_probe_cmd(
     let n = selected.len();
     let tmax = batch_probe::probe_timeout_secs();
     eprintln!(
-        "quotabar-cli: probing {n} provider(s)…  (up to {tmax}s each — QUOTABAR_PROBE_TIMEOUT_SEC; Ctrl+C between probes; not the TUI — `q` does nothing.)"
+        "quotabar-cli: probing {n} provider(s)…  (up to {tmax}s each — QUOTABAR_PROBE_TIMEOUT_SEC; Ctrl+C exits; not the TUI — `q` does nothing.)"
     );
 
-    let mut outputs: Vec<PluginOutput> = Vec::new();
-    for (i, plugin) in selected.into_iter().enumerate() {
-        exit_if_batch_interrupted(&interrupt);
-        eprintln!(
-            "quotabar-cli:   [{}/{}] {}…",
-            i + 1,
-            n,
-            plugin.manifest.id
-        );
-        log::info!("Probing {}", plugin.manifest.id);
-        let out = batch_probe::run_probe_with_timeout(plugin, app_data, version, Some(&interrupt));
-        outputs.push(out);
-    }
+    let outputs = batch_probe::run_probes_parallel(
+        &selected,
+        app_data,
+        version,
+        Some(&interrupt),
+        |done, total, plugin, _| {
+            eprintln!("quotabar-cli:   [{done}/{total}] {} done", plugin.manifest.id);
+        },
+    );
 
     if human {
         print_banner(plain);
@@ -749,18 +799,9 @@ fn run_limits_cmd(
     let _ = plain;
     apply_cli_log_policy(verbose);
 
-    let selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-        plugins.iter().collect()
-    } else {
-        let mut out = Vec::new();
-        for id in plugin_ids {
-            let p = plugins
-                .iter()
-                .find(|x| x.manifest.id == *id)
-                .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
-        }
-        out
+    let selected = match select_plugins(plugins.as_slice(), plugin_ids) {
+        Ok(selected) => selected,
+        Err(id) => exit_unknown_plugin(&id),
     };
 
     if selected.is_empty() {
@@ -778,18 +819,15 @@ fn run_limits_cmd(
         "quotabar-cli: probing {n} provider(s) for limits…  (up to {tmax}s each — QUOTABAR_PROBE_TIMEOUT_SEC)"
     );
 
-    let mut outputs: Vec<PluginOutput> = Vec::new();
-    for (i, plugin) in selected.into_iter().enumerate() {
-        exit_if_batch_interrupted(&interrupt);
-        eprintln!(
-            "quotabar-cli:   [{}/{}] {}…",
-            i + 1,
-            n,
-            plugin.manifest.id
-        );
-        let out = batch_probe::run_probe_with_timeout(plugin, app_data, version, Some(&interrupt));
-        outputs.push(out);
-    }
+    let outputs = batch_probe::run_probes_parallel(
+        &selected,
+        app_data,
+        version,
+        Some(&interrupt),
+        |done, total, plugin, _| {
+            eprintln!("quotabar-cli:   [{done}/{total}] {} done", plugin.manifest.id);
+        },
+    );
 
     let doc = quotabar_core::limits_export::limits_from_plugin_outputs(&outputs);
     println!("{}", serde_json::to_string_pretty(&doc)?);
@@ -811,18 +849,9 @@ fn run_export_cmd(
     let mut records = if let Some(ref path) = from_file {
         history::read_jsonl(path)?
     } else {
-        let selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-            plugins.iter().collect()
-        } else {
-            let mut out = Vec::new();
-            for id in &plugin_ids {
-                let p = plugins
-                    .iter()
-                    .find(|x| x.manifest.id == *id)
-                    .with_context(|| format!("Unknown plugin id: {id}"))?;
-                out.push(p);
-            }
-            out
+        let selected = match select_plugins(plugins.as_slice(), &plugin_ids) {
+            Ok(selected) => selected,
+            Err(id) => exit_unknown_plugin(&id),
         };
         if selected.is_empty() {
             eprintln!(
@@ -835,22 +864,22 @@ fn run_export_cmd(
         let n = selected.len();
         let tmax = batch_probe::probe_timeout_secs();
         eprintln!(
-            "quotabar-cli: exporting live probe for {n} provider(s)…  (up to {tmax}s each — QUOTABAR_PROBE_TIMEOUT_SEC; Ctrl+C between probes.)"
+            "quotabar-cli: exporting live probe for {n} provider(s)…  (up to {tmax}s each — QUOTABAR_PROBE_TIMEOUT_SEC; Ctrl+C exits.)"
         );
-        let mut recs = Vec::new();
-        for (i, plugin) in selected.into_iter().enumerate() {
-            exit_if_batch_interrupted(&interrupt);
-            eprintln!(
-                "quotabar-cli:   [{}/{}] {}…",
-                i + 1,
-                n,
-                plugin.manifest.id
-            );
-            let out =
-                batch_probe::run_probe_with_timeout(plugin, app_data, version, Some(&interrupt));
-            recs.push(history::record_from_output(&out, Utc::now()));
-        }
-        recs
+        let outputs = batch_probe::run_probes_parallel(
+            &selected,
+            app_data,
+            version,
+            Some(&interrupt),
+            |done, total, plugin, _| {
+                eprintln!("quotabar-cli:   [{done}/{total}] {} done", plugin.manifest.id);
+            },
+        );
+        let now = Utc::now();
+        outputs
+            .iter()
+            .map(|out| history::record_from_output(out, now))
+            .collect()
     };
 
     if !plugin_ids.is_empty() && from_file.is_some() {

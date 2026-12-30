@@ -41,6 +41,9 @@ sha1 = "0.10"
 ruzstd = "0.9.1"
 # Codex Router rotates usage into concatenated gzip JSONL members.
 flate2 = "1"
+# Runtime for the async reqwest client, so an in-flight request future can be dropped when its
+# cancel token fires. The blocking reqwest client cannot abort a request before its timeout.
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 # macOS uses the system TLS stack (Security.framework) so the static library does not carry a second
 # certificate store; other platforms use rustls, matching the Windows app's existing reqwest build.
@@ -56,6 +59,8 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 same-file = "1.0.6"
+# Already in the Windows graph. Read persisted profile paths without starting a shell.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
 
 [features]
 # Exposes `http::mock` to downstream crates' tests (the Windows app, the C ABI).

@@ -436,7 +436,7 @@ final class ClaudeProviderTests: XCTestCase {
         let home = try ClaudeLogFixture.makeHome(files: ["project/session.jsonl":
             #"{"timestamp":"2026-02-20T12:00:00Z","message":{"usage":{"input_tokens":-1,"output_tokens":2}}}"#
         ])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let provider = ClaudeSwiftReferenceProvider(
             authStore: configuredAuthStore(files: FakeFiles([
                 "/tmp/claude/.credentials.json": #"{"claudeAiOauth":{"accessToken":"token","scopes":["user:profile"]}}"#

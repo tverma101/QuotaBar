@@ -47,6 +47,30 @@ describe("deepseek plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("DeepSeek API key missing")
   })
 
+  it.each([null, "  "])("does not borrow base API key for an extra DeepSeek account with %j", async key => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "deepseek:work", baseProviderId: "deepseek" }
+    ctx.util.providerApiKey = vi.fn(() => key)
+    setEnv(ctx, { DEEPSEEK_API_KEY: "fixture-machine-key", DEEPSEEK_INITIAL_BALANCE: "10" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload()) })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved DeepSeek API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("uses saved DeepSeek key and preserves the initial-balance setting", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "deepseek:work", baseProviderId: "deepseek" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    setEnv(ctx, { DEEPSEEK_API_KEY: "fixture-machine-key", DEEPSEEK_INITIAL_BALANCE: "10" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload()) })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines[0].limit).toBe(10)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-saved-key")
+    expect(ctx.host.env.get).not.toHaveBeenCalledWith("DEEPSEEK_API_KEY")
+  })
+
   it("throws when initial balance is missing", async () => {
     const ctx = makeCtx()
     setEnv(ctx, { DEEPSEEK_API_KEY: "sk-test" })
@@ -63,6 +87,7 @@ describe("deepseek plugin", () => {
 
   it("returns progress line with dollar format", async () => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "deepseek", baseProviderId: "deepseek" }
     setEnv(ctx, { DEEPSEEK_API_KEY: "sk-test", DEEPSEEK_INITIAL_BALANCE: "10" })
 
     const payload = successPayload()

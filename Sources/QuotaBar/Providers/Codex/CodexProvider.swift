@@ -303,10 +303,15 @@ final class CodexSwiftReferenceProvider: ProviderRuntime {
         let response = try await fetchUsageWithRetry(accessToken: accessToken, authState: &authState)
         try Task.checkCancellation()
         let currentToken = authState.auth.tokens?.accessToken ?? accessToken
-        let resetCredits = try await fetchResetCreditsBestEffort(
-            accessToken: currentToken,
-            accountID: authState.auth.tokens?.accountID
-        )
+        let resetCredits: HTTPResponse?
+        if CodexUsageMapper.shouldFetchResetCredits(response) {
+            resetCredits = try await fetchResetCreditsBestEffort(
+                accessToken: currentToken,
+                accountID: authState.auth.tokens?.accountID
+            )
+        } else {
+            resetCredits = nil
+        }
         try Task.checkCancellation()
         var mapped = try CodexUsageMapper.mapUsageResponse(response, resetCredits: resetCredits, now: now())
 

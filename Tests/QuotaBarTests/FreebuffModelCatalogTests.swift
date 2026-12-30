@@ -68,5 +68,19 @@ final class FreebuffModelCatalogTests: XCTestCase {
         let restored = FreebuffModelCatalog(cacheURL: url)
         let entries = await restored.current()
         XCTAssertEqual(entries["m-known"]?.displayName, "Model 1")
+        let preferred = await restored.currentOrBundled()
+        XCTAssertEqual(preferred, entries)
+    }
+
+    func testFreshInstallsUseTheBundledCatalog() async {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let catalog = FreebuffModelCatalog(cacheURL: url)
+        var identities = FreebuffModelIdentity(entries: await catalog.currentOrBundled(), pricing: .empty)
+        XCTAssertEqual(identities.resolve("deepseek/deepseek-v4-flash", pricing: .empty).displayName,
+                       "DeepSeek V4.1 Flash")
+        XCTAssertEqual(identities.resolve("m-8db1ccbba6", pricing: .empty).displayName, "DeepSeek V4.1 Flash")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        let disabled = await FreebuffModelCatalog(cacheURL: nil).currentOrBundled()
+        XCTAssertTrue(disabled.isEmpty)
     }
 }

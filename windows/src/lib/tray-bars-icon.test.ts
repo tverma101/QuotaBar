@@ -292,7 +292,8 @@ describe("tray-bars-icon", () => {
       ],
     })
 
-    expect(svg).toContain('fill="#000000"')
+    // Black on a dark taskbar would vanish, so it falls back to the foreground.
+    expect(svg).not.toContain('fill="#000000"')
     expect(svg).toContain('fill="#DE7356"')
   })
 

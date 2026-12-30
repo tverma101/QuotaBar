@@ -20,11 +20,57 @@ describe("kimi plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
   })
 
+  it.each([null, {}, { accessToken: "  ", refreshToken: " " }])("does not borrow base credentials for an extra Kimi account with %j", async credential => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "kimi:work", baseProviderId: "kimi" }
+    ctx.util.readProviderCredential = vi.fn(() => credential)
+    ctx.host.fs.writeText("~/.kimi-code/credentials/kimi-code.json", JSON.stringify({ access_token: "fixture-machine-key", expires_at: Date.now()/1000 + 86400 }))
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.fs.readText = vi.fn(ctx.host.fs.readText)
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify({ usage: { limit: "100", used: "10" } }) })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Kimi credentials for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("uses a saved Kimi account without machine auth discovery", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "kimi:work", baseProviderId: "kimi" }
+    ctx.util.readProviderCredential = vi.fn(() => ({ accessToken: "fixture-saved-key", expiresAt: Date.now()+86400000 }))
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify({ usage: { limit: "100", used: "10" } }) })
+    expect((await loadPlugin()).probe(ctx).lines.length).toBeGreaterThan(0)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-saved-key")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+  })
+
+  it("preserves saved Kimi refresh-only auth without using the CLI file", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "kimi:work", baseProviderId: "kimi" }
+    ctx.util.readProviderCredential = vi.fn(() => ({ refreshToken: "fixture-saved-refresh" }))
+    ctx.util.writeProviderCredential = vi.fn(() => true)
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.http.request.mockImplementation(opts => String(opts.url).includes("/api/oauth/token")
+      ? {status: 200, bodyText: JSON.stringify({ access_token: "fixture-rotated", refresh_token: "fixture-rotated-refresh", expires_in: 3600 })}
+      : {status: 200, bodyText: JSON.stringify({ usage: { limit: "100", used: "10" } })})
+    expect((await loadPlugin()).probe(ctx).lines.length).toBeGreaterThan(0)
+    expect(ctx.host.http.request.mock.calls[1][0].headers.Authorization).toBe("Bearer fixture-rotated")
+    expect(ctx.util.writeProviderCredential).toHaveBeenCalledWith(expect.objectContaining({ accessToken: "fixture-rotated", refreshToken: "fixture-rotated-refresh" }))
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+  })
+
   it.each([
     ["the Kimi Code folder over the retired CLI's", {}, "~/.kimi-code/credentials/kimi-code.json"],
     ["KIMI_CODE_HOME", { KIMI_CODE_HOME: "D:\\kimi\\" }, "D:\\kimi/credentials/kimi-code.json"],
   ])("reads the login from %s and saves the renewed token there", async (_name, env, path) => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "kimi", baseProviderId: "kimi" }
     const stale = JSON.stringify({ access_token: "stale", refresh_token: "stale", expires_at: 1 })
     ctx.host.env.get.mockImplementation((name) => env[name] ?? null)
     ctx.host.fs.writeText(CRED_PATH, stale)
@@ -349,6 +395,31 @@ describe("kimi plugin", () => {
 
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
+  })
+
+  it.each([
+    [{limit:100,used:null,remaining:25},75],
+    [{limit:100,used:"",remaining:25},75],
+    [{limit:100,used:"  ",remaining:25},75],
+    [{limit:100,used:false,remaining:25},75],
+    [{limit:100,used:true,remaining:25},75],
+    [{limit:100,used:[],remaining:25},75],
+    [{limit:100,used:{},remaining:25},75],
+    [{limit:100,remaining:null},null],
+    [{limit:100,remaining:""},null],
+    [{limit:100,remaining:false},null],
+    [{limit:100,remaining:[]},null],
+    [{limit:100,used:0,remaining:25},0],
+    [{limit:"100",used:"0",remaining:"25"},0],
+    [{limit:100,remaining:0},100],
+    [{limit:100,remaining:"100"},0],
+  ])("distinguishes malformed fields from measured quota %#", async (detail, expected) => {
+    const ctx = makeCtx()
+    ctx.host.fs.writeText(CRED_PATH, JSON.stringify({ access_token:"fixture", refresh_token:"fixture", expires_at:Math.floor(Date.now()/1000)+3600 }))
+    ctx.host.http.request.mockReturnValue({status:200, bodyText:JSON.stringify({ limits:[{window:{duration:300,timeUnit:"TIME_UNIT_MINUTE"},detail}] })})
+    const { lines } = (await loadPlugin()).probe(ctx)
+    if (expected === null) expect(lines).toEqual([{type:"badge",label:"Status",text:"No usage data",color:"#a3a3a3"}])
+    else expect(lines.find(line => line.label === "Session")).toMatchObject({used:expected,limit:100})
   })
 
   it("returns badge when no valid quota is available", async () => {

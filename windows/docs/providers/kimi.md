@@ -10,6 +10,10 @@
 - **Client ID:** `17e5f671-d194-4dfb-9706-5516cb48c098`
 - **Token store:** `~/.kimi-code/credentials/kimi-code.json`, or `$KIMI_CODE_HOME/credentials/kimi-code.json` when that is set
 
+## Authentication
+
+A saved QuotaBar account uses its own access or refresh credential. Only the base Kimi card without a saved credential discovers the local CLI sign-in. Additional configured accounts must have their own saved credential and never borrow the machine's CLI login.
+
 ## Endpoints
 
 ### GET /usages
@@ -99,3 +103,5 @@ refresh_token=<refresh_token>
 - The plugin refreshes tokens when near expiry (5-minute buffer).
 - If refresh is rejected (401/403), user must run `kimi login` again.
 - `limits[0].window.duration=300` and `TIME_UNIT_MINUTE` maps to the 5-hour session window.
+
+Missing or nonnumeric quota values are treated as unavailable; a valid remaining amount still supplies the used quota, and a measured zero remains zero.

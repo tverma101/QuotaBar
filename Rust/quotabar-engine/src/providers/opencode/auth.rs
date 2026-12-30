@@ -102,7 +102,7 @@ pub fn database_files(data_directory: &Path) -> Result<Vec<PathBuf>, AuthError> 
 }
 
 /// Keep one entry per database even if multiple profile directories link to it.
-pub(super) fn history_databases(
+pub(crate) fn history_databases(
     primary: &Path,
     additional: &[PathBuf],
 ) -> Result<Vec<PathBuf>, AuthError> {

@@ -30,8 +30,7 @@ Requests and replies are JSON:
 ```
 
 Asynchronous calls run on an engine-owned thread (`qb_engine_call_async`), so a slow network or disk
-read never blocks Swift concurrency. Cancelling the Swift task cancels the engine request by ID. A
-few synchronous calls remain — credential status and in-process SQLite — and return immediately or
+read never blocks Swift concurrency. Cancelling the Swift task cancels the engine request by ID; a cancelled Rust HTTP request drops its in-flight reqwest future before the request timeout, starts no retry, and closes an incomplete HTTP/1.1 connection (an HTTP/2 request stream is aborted without necessarily closing the multiplexed connection). A few synchronous calls remain — credential status and in-process SQLite — and return immediately or
 run on a scanner's background actor; none performs network I/O. The reply's snapshot JSON is
 byte-compatible with the Swift `ProviderSnapshot` / `MetricLine` `Codable` shape, so the UI decodes
 it with the same models it already renders.
@@ -85,6 +84,12 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
   read. Its timing and model records are read in one SQLite transaction. Custom provider receipts
   share a local SQLite store across app and CLI. Receipts are unique within a provider
   subscription, and indexed by completion time for the Token Speed scan.
+- The macOS app asks for Token Speed points in a packed form (`packedPoints`): one base64 string per
+  source instead of a JSON array per reply. Each 28-byte little-endian point carries finish (i64),
+  duration (u32), output tokens (i64), model index (u32), and writing time (u32), in that order.
+  Swift also accepts legacy arrays; Windows keeps the arrays. Every Token Speed cache,
+  including the Muse and Grok Build scanners, is dropped by `unloadTimingCaches` once the screen has been idle for ten
+  minutes, and by `unloadCaches` when macOS reports memory pressure. The rows stay in the scan store.
 
 Shared engine infrastructure:
 
@@ -153,6 +158,8 @@ The Windows workspace has its own lockfile for its installer and CLI.
 `script/build_rust_core.sh` builds `quotabar-core` (and therefore `quotabar-engine`) with `--locked`
 and places the public archive in `Rust/quotabar-core/target/release/`. The app build script, test script, and CI
 call the Rust build automatically. Create the archive first when running SwiftPM directly.
+Local builds use the faster code generation settings from regular CI. With `--test`, the core tests
+reuse the build's target directory and optimization settings. Shipping builds use `RELEASE=1`.
 
 `QUOTABAR_RUST_UNIVERSAL=1` builds arm64 + x86_64 and lipo-combines them. `QUOTABAR_RUST_TARGET`
 builds a specific triple for cross-compilation checks.
@@ -169,8 +176,8 @@ SystemConfiguration, CoreFoundation, and iconv, as declared in `Package.swift`.
 ## Testing
 
 ```sh
-cargo test --release --manifest-path Rust/quotabar-engine/Cargo.toml
-cargo test --release --manifest-path Rust/quotabar-core/Cargo.toml
+bash script/build_rust_core.sh --test
+cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib
 swift test --filter RustEngineBridgeTests
 ```
 
@@ -233,5 +240,4 @@ A provider moves when its auth store, HTTP client, mapper, and local scanners ca
 the engine and covered by tests. Keep the JSON ABI additive: new methods do not change the C layout.
 Engine failures are returned as typed error snapshots. Provider catalog tests cover the production
 runtime in each build. Keep hosted access explicit when adding provider capabilities. Freebuff's
-public macOS runtime reads saved measurements, and the standalone owner build adds the local
-read-only session adapter.
+macOS runtime reads saved measurements.

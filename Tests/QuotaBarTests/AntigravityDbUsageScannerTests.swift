@@ -761,19 +761,14 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let fixture = try makeDatabaseDirectory()
         let timestamp = UInt64(now.timeIntervalSince1970)
         let metadata = antigravityStepMetadata(timestamp: timestamp).map { String(format: "%02x", $0) }.joined()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = [fixture.paths[0], "CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); " +
-            "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM rows WHERE n<129) " +
-            "INSERT INTO steps SELECT n, X'\(metadata)' FROM rows;"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, String(decoding: data, as: UTF8.self))
-        let index = try AntigravityStepTimestampIndex.load(path: fixture.paths[0], sqlite: NativeSQLiteAccessor())
+        let sqlite = NativeSQLiteAccessor()
+        try sqlite.execute(
+            path: fixture.paths[0],
+            sql: "CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); " +
+                "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM rows WHERE n<129) " +
+                "INSERT INTO steps SELECT n, X'\(metadata)' FROM rows;"
+        )
+        let index = try AntigravityStepTimestampIndex.load(path: fixture.paths[0], sqlite: sqlite)
         let generation = antigravityGenerationBlob(model: "gemini-3.6-flash", input: 10, output: 2, timestamp: nil)
         XCTAssertEqual(index.timestamp(for: generation), Int64(timestamp))
     }
@@ -922,7 +917,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             ]],
             transientStepMetadataProbePaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let scan = await scanner.scan(now: now, pricing: pricing)
         let result = try XCTUnwrap(scan)
@@ -942,7 +939,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             transientStepMetadataTimeoutPaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
 
@@ -960,7 +959,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             transientBatchTimeoutPaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
 
@@ -977,7 +978,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             failingStepMetadataOpenPaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
 
@@ -1014,7 +1017,8 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let fixture = try makeDatabaseDirectory()
         let scanner = AntigravityDbUsageScanner(
             sqlite: AntigravityFakeSQLite(failingPaths: [fixture.paths[0]]),
-            conversationsDirectory: { fixture.url.path }
+            conversationsDirectory: { fixture.url.path },
+            retryDelay: .zero
         )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
@@ -1176,7 +1180,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             touchPathAfterContentFingerprintQuery: 1
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scan(now: now, pricing: pricing)
         let scan = try XCTUnwrap(result)
@@ -1816,7 +1822,8 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let scanner = AntigravityDbUsageScanner(
             sqlite: sqlite,
             conversationsDirectory: { fixture.url.path },
-            readFailureWarning: { _ in _ = recorder.next() }
+            readFailureWarning: { _ in _ = recorder.next() },
+            retryDelay: .zero
         )
 
         let firstResult = await scanner.scan(now: now, pricing: pricing)
@@ -1912,25 +1919,13 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
 
     func testProductionBatchSQLRunsAgainstRealSQLiteAndMarksTheLastPage() throws {
         let fixture = try makeDatabaseDirectory()
-        let sqlitePath = "/usr/bin/sqlite3"
-        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: sqlitePath))
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: sqlitePath)
-        process.arguments = [
-            fixture.paths[0],
-            "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
+        let accessor = NativeSQLiteAccessor()
+        try accessor.execute(
+            path: fixture.paths[0],
+            sql: "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
                 "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM rows WHERE n < 1099) " +
                 "INSERT INTO gen_metadata(idx, data) SELECT n, X'01' FROM rows;"
-        ]
-        let processOutput = Pipe()
-        process.standardOutput = processOutput
-        process.standardError = processOutput
-        try process.run()
-        let processData = processOutput.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, String(decoding: processData, as: UTF8.self))
-
-        let accessor = NativeSQLiteAccessor()
+        )
         let firstPayload = try XCTUnwrap(accessor.queryValue(
             path: fixture.paths[0],
             sql: AntigravityDbUsageScanner.dataSQL(after: -1)
@@ -1951,26 +1946,16 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
 
     func testProductionBatchSQLBudgetsGenerationAndStepMetadataTogether() throws {
         let fixture = try makeDatabaseDirectory()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = [
-            fixture.paths[0],
-            "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
+        let accessor = NativeSQLiteAccessor()
+        try accessor.execute(
+            path: fixture.paths[0],
+            sql: "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
                 "CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); " +
                 "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM rows WHERE n < 1023) " +
                 "INSERT INTO gen_metadata(idx, data) SELECT n, zeroblob(8192) FROM rows; " +
                 "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM rows WHERE n < 1023) " +
                 "INSERT INTO steps(idx, metadata) SELECT n, zeroblob(8192) FROM rows;"
-        ]
-        let processOutput = Pipe()
-        process.standardOutput = processOutput
-        process.standardError = processOutput
-        try process.run()
-        let processData = processOutput.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, String(decoding: processData, as: UTF8.self))
-
-        let accessor = NativeSQLiteAccessor()
+        )
         let firstPayload = try XCTUnwrap(accessor.queryValue(
             path: fixture.paths[0],
             sql: AntigravityDbUsageScanner.dataSQL(after: -1, includeStepMetadata: true)
@@ -2037,29 +2022,16 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         ]])
         let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
 
-        let routing = RoutingHTTPClient { request in
-            if request.url.path.contains("retrieveUserQuotaSummary") {
-                let response = #"{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.8}]}]}"#
-                return HTTPResponse(statusCode: 200, headers: [:], body: Data(response.utf8))
-            }
-            return HTTPResponse(statusCode: 404, headers: [:], body: Data())
-        }
-
-        let credentials = #"{"token":{"access_token":"ya29.test","refresh_token":"1//test","expiry":"2099-01-01T00:00:00Z"}}"#
-        let wrappedCredentials = "go-keyring-base64:" + Data(credentials.utf8).base64EncodedString()
         let provider = AntigravityProvider(
-            authStore: AntigravityAuthStore(keychain: FakeKeychain(wrappedCredentials), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
-            discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
             dbUsageScanner: scanner,
             now: { fixedNow },
-            pricing: { fixedPricing },
-            quotaAccess: .ownerBuild
+            pricing: { fixedPricing }
         )
 
         let snapshot = await provider.refresh()
         XCTAssertNil(snapshot.errorCategory)
-        XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Today", "Last 30 Days", "Usage Trend"])
+        XCTAssertNil(snapshot.warning)
+        XCTAssertEqual(snapshot.lines.map(\.label), ["Today", "Last 30 Days", "Usage Trend"])
         let todayKey = DailyUsageAccumulator.dayKey(from: fixedNow)
         let olderDayKey = DailyUsageAccumulator.dayKey(from: olderDate)
         XCTAssertEqual(snapshot.usageHistory?.series.daily.first { $0.date == todayKey }?.totalTokens, 1_500_000)
@@ -2073,48 +2045,12 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let total = TotalSpendAggregator.total(
             for: .today,
             providers: [provider.provider],
-            snapshots: [provider.provider.id: snapshot]
+            snapshots: [provider.provider.id: snapshot], now: fixedNow
         )
         XCTAssertEqual(total.slices.map(\.provider.id), ["antigravity"])
         XCTAssertEqual(total.totalUSD, 3, accuracy: 0.000_001)
         XCTAssertEqual(total.totalTokens, 1_500_000)
         XCTAssertTrue(total.isEstimated)
-    }
-
-    @MainActor
-    func testPublicBuildShowsConversationSpendWithoutAnyLiveQuotaSource() async throws {
-        let fixture = try makeDatabaseDirectory()
-        let fixedNow = now
-        let fixedPricing = pricing
-        let timestamp = UInt64(fixedNow.timeIntervalSince1970) - 3_600
-        let blob = antigravityGenerationBlob(
-            model: "gemini-3.6-flash",
-            input: 1_000_000,
-            output: 500_000,
-            timestamp: timestamp
-        )
-        let sqlite = AntigravityFakeSQLite(rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]])
-        let http = FakeHTTPClient(response: HTTPResponse(statusCode: 200, headers: [:], body: Data()))
-        let credentials = #"{"token":{"access_token":"ya29.test","refresh_token":"1//test","expiry":"2099-01-01T00:00:00Z"}}"#
-        let keychain = FakeKeychain("go-keyring-base64:" + Data(credentials.utf8).base64EncodedString())
-        let provider = AntigravityProvider(
-            authStore: AntigravityAuthStore(keychain: keychain, files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: http, http: http),
-            discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path }),
-            now: { fixedNow },
-            pricing: { fixedPricing },
-            quotaAccess: .localHistoryOnly
-        )
-
-        let snapshot = await provider.refresh()
-
-        XCTAssertNil(snapshot.errorCategory)
-        XCTAssertNil(snapshot.warning)
-        XCTAssertEqual(snapshot.lines.map(\.label), ["Today", "Last 30 Days", "Usage Trend"])
-        let todayKey = DailyUsageAccumulator.dayKey(from: fixedNow)
-        XCTAssertEqual(snapshot.usageHistory?.series.daily.first { $0.date == todayKey }?.totalTokens, 1_500_000)
-        XCTAssertTrue(http.requests.isEmpty, "public builds never call Google, Antigravity, or loopback endpoints")
     }
 
     @MainActor
@@ -2132,118 +2068,30 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let scan = try XCTUnwrap(partialScan)
         XCTAssertFalse(scan.unmeasuredUsageDays?.isEmpty ?? true,
                        "An oversized-only scan must remain marked as incomplete on a cache hit")
-        let routing = RoutingHTTPClient { request in
-            if request.url.path.contains("retrieveUserQuotaSummary") {
-                let response = #"{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.8}]}]}"#
-                return HTTPResponse(statusCode: 200, headers: [:], body: Data(response.utf8))
-            }
-            return HTTPResponse(statusCode: 404, headers: [:], body: Data())
-        }
-        let credentials = #"{"token":{"access_token":"ya29.test","refresh_token":"1//test","expiry":"2099-01-01T00:00:00Z"}}"#
-        let wrappedCredentials = "go-keyring-base64:" + Data(credentials.utf8).base64EncodedString()
         let provider = AntigravityProvider(
-            authStore: AntigravityAuthStore(keychain: FakeKeychain(wrappedCredentials), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
-            discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
             dbUsageScanner: scanner,
             now: { fixedNow },
-            pricing: { fixedPricing },
-            quotaAccess: .ownerBuild
+            pricing: { fixedPricing }
         )
 
         let snapshot = await provider.refresh()
 
-        XCTAssertEqual(snapshot.line(label: "Session")?.label, "Session")
         XCTAssertNil(snapshot.usageHistory, "An oversized-only scan must not replace last-good history with empty rows")
         XCTAssertTrue(snapshot.historyWarning?.contains("lower bounds") == true)
         XCTAssertFalse(snapshot.lines.contains { ["Today", "Yesterday", "Last 30 Days", "Usage Trend"].contains($0.label) })
     }
 
     @MainActor
-    func testProviderKeepsLocalHistoryWhenCloudQuotaFails() async throws {
-        let fixture = try makeDatabaseDirectory()
-        let fixedNow = now
-        let fixedPricing = pricing
-        let timestamp = UInt64(fixedNow.timeIntervalSince1970) - 3_600
-        let blob = antigravityGenerationBlob(
-            model: "gemini-3.6-flash",
-            input: 1_000,
-            output: 500,
-            timestamp: timestamp
-        )
-        let sqlite = AntigravityFakeSQLite(rowsByPath: [fixture.paths[0]: [
-            .init(index: 0, blob: blob)
-        ]])
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
-        let routing = RoutingHTTPClient { _ in HTTPResponse(statusCode: 503, headers: [:], body: Data()) }
-        let credentials = #"{"token":{"access_token":"ya29.test","refresh_token":"1//test","expiry":"2099-01-01T00:00:00Z"}}"#
-        let wrappedCredentials = "go-keyring-base64:" + Data(credentials.utf8).base64EncodedString()
-        let provider = AntigravityProvider(
-            authStore: AntigravityAuthStore(keychain: FakeKeychain(wrappedCredentials), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
-            discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: scanner,
-            now: { fixedNow },
-            pricing: { fixedPricing },
-            quotaAccess: .ownerBuild
-        )
+    func testUnreadableConversationStoresProduceAHistoryWarningWithoutPriorCache() async {
+        let provider = AntigravityProvider(dbUsageScanner: AntigravityDbUsageScanner(conversationDiscovery: {
+            .init(directories: [], failures: ["/private/antigravity/conversations": "permission denied"])
+        }))
 
         let snapshot = await provider.refresh()
 
-        XCTAssertEqual(snapshot.errorCategory, .network)
-        XCTAssertEqual(snapshot.lines.filter(\.isError).count, snapshot.lines.count)
-        XCTAssertEqual(snapshot.usageHistory?.series.daily.first?.totalTokens, 1_500)
-    }
-
-    @MainActor
-    func testMenuBarRefreshClearsQuotaPoolOmittedBySuccessfulSummary() async {
-        let fixedNow = now
-        let fixedPricing = pricing
-        let routing = RoutingHTTPClient { request in
-            guard request.url.path.hasSuffix("retrieveUserQuotaSummary") else {
-                return HTTPResponse(statusCode: 404, headers: [:], body: Data())
-            }
-            let response = #"{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.8}]}]}"#
-            return HTTPResponse(statusCode: 200, headers: [:], body: Data(response.utf8))
-        }
-        let credentials = #"{"token":{"access_token":"ya29.test","refresh_token":"1//test","expiry":"2099-01-01T00:00:00Z"}}"#
-        let wrappedCredentials = "go-keyring-base64:" + Data(credentials.utf8).base64EncodedString()
-        let provider = AntigravityProvider(
-            authStore: AntigravityAuthStore(keychain: FakeKeychain(wrappedCredentials), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
-            discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            now: { fixedNow },
-            pricing: { fixedPricing },
-            quotaAccess: .ownerBuild
-        )
-        let previous = ProviderSnapshot(
-            providerID: "antigravity",
-            displayName: "Antigravity",
-            plan: "Pro",
-            lines: [
-                .progress(label: "Session", used: 30, limit: 100, format: .percent),
-                .progress(label: "Weekly", used: 70, limit: 100, format: .percent),
-            ]
-        )
-
-        let fresh = await ProviderRefreshContext.$scope.withValue(.menuBar) {
-            await provider.refresh()
-        }
-        let merged = fresh.mergingMenuBarUpdate(over: previous)
-        let quotaLabels: (ProviderSnapshot) -> [String] = { snapshot in
-            snapshot.lines.compactMap { line in
-                guard case .progress = line else { return nil }
-                return line.label
-            }
-        }
-
-        XCTAssertNil(fresh.errorCategory)
-        XCTAssertEqual(quotaLabels(fresh), ["Session"])
-        XCTAssertEqual(fresh.replacesPriorQuotaProgress, true)
-        XCTAssertNil(fresh.clearsPriorMenuBarQuotaState)
-        XCTAssertEqual(quotaLabels(merged), ["Session"], "An omitted pool must not retain its previous quota value")
-        XCTAssertEqual(merged.plan, "Pro", "Quota replacement must preserve independently fetched plan state")
-        XCTAssertNil(merged.clearsPriorMenuBarQuotaState)
+        XCTAssertNil(snapshot.usageHistory)
+        XCTAssertTrue(snapshot.historyWarning?.contains("could not be updated") == true)
+        XCTAssertNil(snapshot.warning, "a history read warning must not overwrite quota warning state")
     }
 
     func testPersistedCacheReloadReplaysNewlyDatedUndatedGenerations() async throws {
@@ -2294,7 +2142,7 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             ))]
         ])
         let scanner = AntigravityDbUsageScanner(
-            sqlite: sqlite, conversationsDirectory: { fixture.url.path }
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
         )
         let initial = await scanner.scan(now: now, pricing: pricing)
         XCTAssertNil(initial?.unmeasuredUsageDays)
@@ -2398,6 +2246,7 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         )
         let scanner = AntigravityDbUsageScanner(
             sqlite: sqlite, conversationsDirectory: { fixture.url.path },
+            retryDelay: .zero,
             projectOversized: { _, _, _ in nil }
         )
         _ = await scanner.scan(now: now, pricing: pricing)

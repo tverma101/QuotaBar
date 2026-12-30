@@ -19,8 +19,8 @@
 //! from file revisions alone (`fast_fold`) before the incremental scan decodes any checkpoint
 //! row; anything the metadata cannot prove takes the full scan path.
 
-use super::aggregate::aggregate;
-use super::dedup::ClaudeEntryDeduplication;
+use super::aggregate::aggregate_entries;
+use super::dedup::Deduplication;
 use super::entry::ClaudeEntry;
 use super::fold_cache::FoldCache;
 use super::gateway::is_hosted_gateway_model;
@@ -41,6 +41,30 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub type ClaudeIncrementalScanner = IncrementalScanner<ClaudeLineParser>;
+
+fn shared_registry() -> &'static Mutex<HashMap<String, Arc<ClaudeIncrementalScanner>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<ClaudeIncrementalScanner>>>> =
+        OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+fn incremental_for_identity(identity: &str) -> Arc<ClaudeIncrementalScanner> {
+    let partition = format!("claude:{}", stable_fingerprint(identity));
+    let mut registry = lock(shared_registry());
+    crate::scan::make_room_for_registry(&mut registry, &partition, |scanner| {
+        Arc::strong_count(scanner) == 1
+    });
+    registry
+        .entry(partition.clone())
+        .or_insert_with(|| {
+            Arc::new(IncrementalScanner::new(
+                ClaudeLineParser::new(),
+                partition,
+                Some(ScanStore::shared()),
+            ))
+        })
+        .clone()
+}
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Injected session-ownership lookup (tests; Swift `ownershipLookup`).
 pub type OwnershipFn = Arc<dyn Fn(&DiscoveredFile) -> OwnershipLookup + Send + Sync>;
@@ -335,7 +359,7 @@ impl ClaudeLogScanner {
         if cancel.is_cancelled() {
             return ClaudeScanResult::Incomplete;
         }
-        let result = aggregate(&deduped, since, pricing);
+        let result = aggregate_entries(deduped, since, pricing);
         *lock(&self.aggregate_cache) = Some(FoldCache::new(key, now, result.clone()));
         if !cancel.is_cancelled() {
             if let Some(store) = self.fold_store {
@@ -434,26 +458,27 @@ impl ClaudeLogScanner {
                 }
             }
         }
-        let mut entries = dedup_source(&source);
+        let mut selected = dedup_source(&source);
         if cancel.is_cancelled() {
             return None;
         }
         if hosted_gateway_only {
-            entries.retain(|e| {
+            selected.retain(|e| {
                 e.model
                     .as_deref()
                     .is_some_and(|m| is_hosted_gateway_model(m.trim()))
             });
-            if entries.len() <= MAXIMUM_CACHED_GATEWAY_ENTRIES {
-                *lock(&self.gateway_cache) = Some(FoldCache::new(key, now, entries.clone()));
-                if let Some(store) = self.fold_store {
-                    let fold = StoredGatewayFold {
-                        max_latest: source_max_latest(&source),
-                        stored_at: now,
-                        entries: entries.clone(),
-                    };
-                    store.store_result(&store_key, &key, &codec::to_bytes(&fold));
-                }
+        }
+        let entries: Vec<_> = selected.into_iter().cloned().collect();
+        if hosted_gateway_only && entries.len() <= MAXIMUM_CACHED_GATEWAY_ENTRIES {
+            *lock(&self.gateway_cache) = Some(FoldCache::new(key, now, entries.clone()));
+            if let Some(store) = self.fold_store {
+                let fold = StoredGatewayFold {
+                    max_latest: source_max_latest(&source),
+                    stored_at: now,
+                    entries: entries.clone(),
+                };
+                store.store_result(&store_key, &key, &codec::to_bytes(&fold));
             }
         }
         Some(entries)
@@ -530,20 +555,7 @@ impl ClaudeLogScanner {
         if let Some(scanner) = &self.incremental {
             return scanner.clone();
         }
-        static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<ClaudeIncrementalScanner>>>> =
-            OnceLock::new();
-        let partition = format!("claude:{}", stable_fingerprint(identity));
-        let mut registry = lock(REGISTRY.get_or_init(Default::default));
-        registry
-            .entry(partition.clone())
-            .or_insert_with(|| {
-                Arc::new(IncrementalScanner::new(
-                    ClaudeLineParser::new(),
-                    partition,
-                    Some(ScanStore::shared()),
-                ))
-            })
-            .clone()
+        incremental_for_identity(identity)
     }
 
     /// The stat-only warm-restart proof for the persisted aggregate fold. Returns the fold only
@@ -767,11 +779,11 @@ impl ClaudeLogScanner {
 }
 
 /// Every contributing entry in file order, deduplicated across the whole source.
-fn dedup_source(source: &Source) -> Vec<ClaudeEntry> {
-    let mut deduplication = ClaudeEntryDeduplication::default();
+fn dedup_source(source: &Source) -> Vec<&ClaudeEntry> {
+    let mut deduplication = Deduplication::default();
     for file in &source.files {
         for entry in file.iter().filter(|e| e.contributes_usage()) {
-            deduplication.append(entry.clone());
+            deduplication.append(entry);
         }
     }
     deduplication.into_entries()
@@ -779,6 +791,20 @@ fn dedup_source(source: &Source) -> Vec<ClaudeEntry> {
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+
+    #[test]
+    fn active_scanner_retains_identity_under_registry_pressure() {
+        let held = incremental_for_identity("bound-held");
+        for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
+            let _ = incremental_for_identity(&format!("bound-{index}"));
+        }
+        assert!(Arc::ptr_eq(&held, &incremental_for_identity("bound-held")));
+    }
 }
 
 #[cfg(test)]

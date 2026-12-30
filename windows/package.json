@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "node scripts/build-frontend.cjs",
     "build:release": "./scripts/build-release.sh",
     "build:all-artifacts": "./scripts/build-all-artifacts.sh",
     "release:collect": "./scripts/collect-release-artifacts.sh",

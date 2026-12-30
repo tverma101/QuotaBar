@@ -22,19 +22,6 @@ pub struct LineParse {
     pub malformed: Option<&'static str>,
 }
 
-impl LineParse {
-    fn skipped() -> Self {
-        LineParse::default()
-    }
-
-    fn rejected(reason: &'static str) -> Self {
-        LineParse {
-            entries: Vec::new(),
-            malformed: Some(reason),
-        }
-    }
-}
-
 /// The incremental-scan parser: stateless (every line stands alone).
 pub struct ClaudeLineParser {
     usage_marker: memmem::Finder<'static>,
@@ -70,14 +57,13 @@ impl LineParser for ClaudeLineParser {
         line: &[u8],
         out: &mut Vec<ClaudeEntry>,
     ) -> Result<(), LineError> {
-        let parsed = parse_line(line);
-        match parsed.malformed {
-            Some(reason) => Err(LineError(reason)),
-            None => {
-                out.extend(parsed.entries);
-                Ok(())
-            }
+        let before = out.len();
+        if let Some(reason) = parse_line_into(line, out) {
+            // One malformed advisor rejects this line, including its otherwise valid parent.
+            out.truncate(before);
+            return Err(LineError(reason));
         }
+        Ok(())
     }
 
     fn contributing_timestamp(&self, item: &ClaudeEntry) -> Option<f64> {
@@ -89,14 +75,20 @@ impl LineParser for ClaudeLineParser {
 /// iterations become additional entries (under their own model), matching ccusage without recounting
 /// the ordinary message iterations that feed the parent total.
 pub fn parse_line(line: &[u8]) -> LineParse {
+    let mut entries = Vec::new();
+    let malformed = parse_line_into(line, &mut entries);
+    LineParse { entries, malformed }
+}
+
+fn parse_line_into(line: &[u8], entries: &mut Vec<ClaudeEntry>) -> Option<&'static str> {
     let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(line) else {
-        return LineParse::rejected("line is not a JSON object");
+        return Some("line is not a JSON object");
     };
     // Attachments and tool results can contain unrelated usage objects. Only the assistant
     // message's accounting belongs to this source; a byte marker alone cannot classify it.
     if let Some(kind) = object.get("type") {
         if kind.as_str() != Some("assistant") {
-            return LineParse::skipped();
+            return None;
         }
     }
     let message_usage = object
@@ -108,39 +100,32 @@ pub fn parse_line(line: &[u8]) -> LineParse {
         // rows may legitimately carry a usage key inside unrelated payloads.
         let claimed = object.get("type").and_then(Value::as_str) == Some("assistant")
             && object.contains_key("usage");
-        return if claimed {
-            LineParse::rejected("assistant usage record in an unfamiliar shape")
-        } else {
-            LineParse::skipped()
-        };
+        return claimed.then_some("assistant usage record in an unfamiliar shape");
     };
     let Value::Object(usage) = raw_usage else {
-        return LineParse::rejected("usage is not an object");
+        return Some("usage is not an object");
     };
     let Some(timestamp) = object
         .get("timestamp")
         .and_then(Value::as_str)
         .and_then(parse_iso8601)
     else {
-        return LineParse::rejected("missing or invalid timestamp");
+        return Some("missing or invalid timestamp");
     };
     if !is_valid_entry(&object, message) {
-        return LineParse::rejected("invalid version, id, sidechain or model field");
+        return Some("invalid version, id, sidechain or model field");
     }
     let mut malformed: Option<&'static str> = None;
     let Some(parsed_usage) = token_breakdown(usage, &mut malformed) else {
-        return LineParse {
-            entries: Vec::new(),
-            malformed,
-        };
+        return malformed;
     };
     let cost_usd = match object.get("costUSD") {
         None | Some(Value::Null) => None,
         Some(Value::Number(n)) => match n.as_f64() {
             Some(value) if value.is_finite() && (0.0..=1e12).contains(&value) => Some(value),
-            _ => return LineParse::rejected("costUSD out of range"),
+            _ => return Some("costUSD out of range"),
         },
-        Some(_) => return LineParse::rejected("costUSD is not a number"),
+        Some(_) => return Some("costUSD is not a number"),
     };
 
     let model: Option<Arc<str>> = message
@@ -158,7 +143,7 @@ pub fn parse_line(line: &[u8]) -> LineParse {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let mut entries = vec![ClaudeEntry {
+    entries.push(ClaudeEntry {
         timestamp,
         tokens: parsed_usage.0,
         message_id: message_id.clone(),
@@ -167,7 +152,7 @@ pub fn parse_line(line: &[u8]) -> LineParse {
         has_speed: parsed_usage.1,
         cost_usd,
         model,
-    }];
+    });
 
     match usage.get("iterations") {
         None | Some(Value::Null) => {}
@@ -215,7 +200,7 @@ pub fn parse_line(line: &[u8]) -> LineParse {
             malformed.get_or_insert("iterations is not an array");
         }
     }
-    LineParse { entries, malformed }
+    malformed
 }
 
 /// Swift `nonnegativeTokenCount`: a JSON number (never a bool), finite, in [0, 1e15] and integral.
@@ -338,13 +323,14 @@ pub fn is_valid_semver(value: &str) -> bool {
     }
     let mut release_parts = release.splitn(2, '-');
     let core = release_parts.next().unwrap_or("");
-    let core_parts: Vec<&str> = core.split('.').collect();
-    let core_ok = core_parts.len() == 3
-        && core_parts.iter().all(|part| {
+    let mut core_parts = core.split('.');
+    let core_ok = (0..3).all(|_| {
+        core_parts.next().is_some_and(|part| {
             !part.is_empty()
                 && part.bytes().all(|b| b.is_ascii_digit())
-                && (*part == "0" || !part.starts_with('0'))
-        });
+                && (part == "0" || !part.starts_with('0'))
+        })
+    }) && core_parts.next().is_none();
     if !core_ok {
         return false;
     }
@@ -367,4 +353,24 @@ fn is_valid_identifiers(value: &str, allow_numeric_leading_zero: bool) -> bool {
             || bytes.len() == 1
             || !(bytes.iter().all(u8::is_ascii_digit) && bytes[0] == b'0')
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_advisor_rolls_back_only_the_current_line() {
+        let valid = br#"{"timestamp":"2026-05-01T12:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":5}}}"#;
+        let malformed = br#"{"timestamp":"2026-05-01T12:00:00Z","message":{"usage":{"input_tokens":20,"output_tokens":5,"iterations":[{"type":"advisor_message","input_tokens":7}]}}}"#;
+        let parser = ClaudeLineParser::new();
+        let mut output = Vec::new();
+        parser.parse(&mut (), valid, &mut output).unwrap();
+
+        let partial = parse_line(malformed);
+        assert_eq!(partial.entries.len(), 1);
+        assert!(partial.malformed.is_some());
+        assert!(parser.parse(&mut (), malformed, &mut output).is_err());
+        assert_eq!(output, parse_line(valid).entries);
+    }
 }
