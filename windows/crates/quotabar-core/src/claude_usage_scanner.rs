@@ -508,18 +508,12 @@ fn should_replace(candidate: &ClaudeEntry, existing: &ClaudeEntry) -> bool {
     if candidate.is_sidechain != existing.is_sidechain {
         return existing.is_sidechain;
     }
-    let ct = total_tokens(&candidate.tokens);
-    let et = total_tokens(&existing.tokens);
+    let ct = candidate.tokens.total_tokens();
+    let et = existing.tokens.total_tokens();
     if ct != et {
         return ct > et;
     }
     candidate.has_speed && !existing.has_speed
-}
-
-fn total_tokens(tokens: &TokenBreakdown) -> i32 {
-    [tokens.input, tokens.cache_write5m, tokens.cache_write1h, tokens.cache_read, tokens.output]
-        .into_iter()
-        .fold(0, i32::saturating_add)
 }
 
 fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
@@ -541,43 +535,9 @@ fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: Date
 
         let row = by_day.entry(day).or_insert_with_key(|date| DailyUsageRow {
             date: date.clone(),
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_creation_tokens: 0,
-            cache_read_tokens: 0,
-            total_tokens: 0,
-            total_cost: None,
-            cost_usd: None,
-            models: BTreeMap::new(),
+            ..Default::default()
         });
-        let tokens = &entry.tokens;
-        let total = total_tokens(tokens);
-        let cache_creation = tokens.cache_write5m.saturating_add(tokens.cache_write1h);
-        row.input_tokens = row.input_tokens.saturating_add(tokens.input);
-        row.output_tokens = row.output_tokens.saturating_add(tokens.output);
-        row.cache_creation_tokens = row.cache_creation_tokens.saturating_add(cache_creation);
-        row.cache_read_tokens = row.cache_read_tokens.saturating_add(tokens.cache_read);
-        row.total_tokens = row.total_tokens.saturating_add(total);
-
-        let model = row.models.entry(model_name.unwrap_or("Unattributed").to_string()).or_insert(ModelDayUsage {
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_creation_tokens: 0,
-            cache_read_tokens: 0,
-            total_tokens: 0,
-            total_cost: None,
-        });
-        model.input_tokens = model.input_tokens.saturating_add(tokens.input);
-        model.output_tokens = model.output_tokens.saturating_add(tokens.output);
-        model.cache_creation_tokens = model.cache_creation_tokens.saturating_add(cache_creation);
-        model.cache_read_tokens = model.cache_read_tokens.saturating_add(tokens.cache_read);
-        model.total_tokens = model.total_tokens.saturating_add(total);
-        if let Some(cost) = cost {
-            let daily_cost = row.total_cost.unwrap_or_default() + cost;
-            row.total_cost = Some(daily_cost);
-            row.cost_usd = Some(daily_cost);
-            model.total_cost = Some(model.total_cost.unwrap_or_default() + cost);
-        }
+        row.record(model_name.unwrap_or("Unattributed"), ModelDayUsage::from_tokens(&entry.tokens, cost));
     }
 
     by_day.into_values().rev().collect()
@@ -798,6 +758,6 @@ mod tests {
         let today_key = today.format("%Y-%m-%d").to_string();
         let open_key = window_open.format("%Y-%m-%d").to_string();
         assert_eq!(dates, [today_key.as_str(), open_key.as_str()]);
-        assert_eq!(rows.iter().map(|row| row.total_tokens).sum::<i32>(), 32);
+        assert_eq!(rows.iter().map(|row| row.total_tokens).sum::<i64>(), 32);
     }
 }

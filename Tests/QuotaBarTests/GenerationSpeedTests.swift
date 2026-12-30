@@ -70,6 +70,24 @@ final class GenerationSpeedTests: XCTestCase {
     }()
     private let now = Date(timeIntervalSince1970: 1_795_262_400) // 2026-11-21T12:00:00Z
 
+    func testCollidingModelNamesRetainDistinctRoutesAcrossFixedAndCustomPeriods() {
+        let ids = ["a/fast", "b/fast", "provider/slow"]
+        let totals = GenerationSpeedTotals(tokens: 10, seconds: 1, samples: 1)
+        let points = ids.indices.map { index in
+            GenerationSpeedReading.Point(finishedMs: Int64(now.timeIntervalSince1970 * 1000) - 50,
+                                         durationMs: 1000, outputTokens: 10, model: index)
+        }
+        let reading = GenerationSpeedReading(
+            week: .init(tokens: 30, seconds: 3, samples: 3),
+            models: .init(week: Dictionary(uniqueKeysWithValues: ids.map { ($0, totals) })),
+            points: points, pointModels: ids
+        )
+        XCTAssertEqual(reading.models(for: .week).map(\.name), ["a/fast", "b/fast", "slow"])
+        let month = GenerationSpeedAnalytics(reading: reading, selection: .init(preset: .month), now: now, calendar: calendar)
+        XCTAssertEqual(month.models.map(\.name), ["a/fast", "b/fast", "slow"])
+        XCTAssertEqual(month.models.map(\.id), ids)
+    }
+
     func testModelNamesDropRoutingAndVendorPrefixes() {
         typealias Model = GenerationSpeedReading.Model
         XCTAssertEqual(Model.shortened("deepseek/deepseek-v4-flash"), "deepseek-v4-flash")
@@ -130,12 +148,15 @@ final class GenerationSpeedTests: XCTestCase {
             models: .init(week: ["m": .init(tokens: 10, seconds: 1, samples: 1)]),
             points: [point], pointModels: ["m"]
         )
-        let month = GenerationSpeedAnalytics(
-            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
-        )
+        let selection = SpendPeriodSettings.Selection(preset: .month)
+        let month = GenerationSpeedAnalytics(reading: reading, selection: selection, now: now, calendar: calendar)
         XCTAssertEqual(month.totals.samples, 1)
         XCTAssertEqual(month.totals.tokens, 100)
         XCTAssertEqual(month.models.map(\.id), ["m"])
+        XCTAssertTrue(selection.hasSamples(in: reading, now: now, calendar: calendar))
+        let bucketOnly = GenerationSpeedReading(week: reading.week)
+        XCTAssertFalse(selection.hasSamples(in: bucketOnly, now: now, calendar: calendar))
+        XCTAssertTrue(SpendPeriodSettings.Selection(preset: .week).hasSamples(in: bucketOnly, now: now, calendar: calendar))
         // The stock week view keeps using the scan's own bucket, which excludes the older point.
         let week = GenerationSpeedAnalytics(reading: reading, period: .week, now: now, calendar: calendar)
         XCTAssertEqual(week.totals.samples, 1)
@@ -466,6 +487,24 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO auto_run_decision_receipts VALUES (1, 't', '{"harnessId":"codebuff","model":"\(model)","finishedAt":\(finish),"durationMs":2000,"usage":{"outputTokens":160}}', \(finish));
             """)
 
+        let devin = home.appendingPathComponent(".local/share/devin/cli")
+        try FileManager.default.createDirectory(at: devin, withIntermediateDirectories: true)
+        try sqlite(devin.appendingPathComponent("sessions.db").path, """
+            CREATE TABLE message_nodes(row_id INTEGER PRIMARY KEY, created_at INTEGER, chat_message TEXT);
+            INSERT INTO message_nodes VALUES (1, \(finish / 1000),
+              '{"role":"assistant","metadata":{"request_id":"devin-reply","created_at":"\(completed)",
+                "generation_model":"\(model)","metrics":{"total_time_ms":2000,"output_tokens":200}}}');
+            """)
+
+        let factory = home.appendingPathComponent(".factory/logs")
+        try FileManager.default.createDirectory(at: factory, withIntermediateDirectories: true)
+        let factoryTags = #""tags":{"sessionId":"session","modelId":"\#(model)"}"#
+        try """
+            [\(started)] INFO: [metrics_log_chat_client_time_to_first_token] | Context: {"value":0.5,\(factoryTags)}
+            [\(completed)] INFO: [metrics_log_chat_client_request_duration] | Context: {"value":2.5,\(factoryTags)}
+            [\(completed)] INFO: [Agent] Streaming result | Context: {"outputTokens":260,"upstreamResponseId":"factory-reply",\(factoryTags)}
+            """.write(to: factory.appendingPathComponent("droid-log-single.log"), atomically: true, encoding: .utf8)
+
         let opencodeData = home.appendingPathComponent(".local/share/opencode")
         try FileManager.default.createDirectory(at: opencodeData, withIntermediateDirectories: true)
         try sqlite(opencodeData.appendingPathComponent("opencode.db").path, """
@@ -475,6 +514,19 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO session_v2 VALUES ('s', \(start - 10_000));
             INSERT INTO session_message VALUES ('m', 's', 'assistant', 1, \(start - 1_000), \(finish),
               '{"time":{"created":\(start - 1_000),"firstToken":\(start),"streamed":\(finish)},"model":{"id":"\(model)"},"tokens":{"output":150,"reasoning":30}}');
+            """)
+
+        let cursorStore = home.appendingPathComponent(".cursor/projects/p/sdk-agent-store/s")
+        try FileManager.default.createDirectory(at: cursorStore, withIntermediateDirectories: true)
+        let precise = ISO8601DateFormatter()
+        precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let cursorStart = precise.string(from: Date(timeIntervalSince1970: Double(start) / 1000))
+        let cursorFinish = precise.string(from: Date(timeIntervalSince1970: Double(finish) / 1000))
+        try sqlite(cursorStore.appendingPathComponent("index.db").path, """
+            CREATE TABLE runs(run_id TEXT, agent_id TEXT, model TEXT, usage_json TEXT, started_at TEXT,
+                              finished_at TEXT, cancelled_at TEXT, expired_at TEXT, updated_at TEXT);
+            INSERT INTO runs VALUES ('run', 'agent', '\(model)', '{"inputTokens":10,"outputTokens":100}',
+                                     '\(cursorStart)', '\(cursorFinish)', NULL, NULL, '\(cursorFinish)');
             """)
 
         let zcode = home.appendingPathComponent("zcode.sqlite").path
@@ -498,8 +550,8 @@ final class GenerationSpeedTests: XCTestCase {
         let warm = try await scanner.scan(now: now, calendar: calendar)
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
         let expected: [GenerationSpeedSource: Double] = [
-            .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .muse: 110,
-            .opencode: 90, .pi: 70, .zcode: 60, .capy: 120,
+            .claude: 30, .codex: 40, .cursor: 50, .antigravity: 50, .freebuff: 80, .muse: 110,
+            .opencode: 90, .pi: 70, .zcode: 60, .capy: 120, .devin: 100, .factory: 130,
         ]
         for source in GenerationSpeedSource.allCases {
             let reading = report[source]
@@ -552,6 +604,51 @@ final class GenerationSpeedTests: XCTestCase {
         let combined = try XCTUnwrap(custom["combined"] as? [String: Any])
         let combinedModels = try XCTUnwrap(combined["models"] as? [String: [[String: Any]]])
         XCTAssertEqual(combinedModels["today"]?.compactMap { $0["model"] as? String }, ["m1", "m2"])
+    }
+
+    func testFreebuffReceiptsUseTheCatalogNameWithoutRenamingOtherBundles() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = home.appendingPathComponent(".quotabar")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let legacy = "deepseek/deepseek-v4-flash"
+        let catalog = home.appendingPathComponent("models.json")
+        let data = try JSONSerialization.data(withJSONObject: [
+            "fetchedAt": 0,
+            "entries": [[
+                "key": "example-model",
+                "displayName": "DeepSeek V4.1 Flash Fast",
+                "legacyDigests": [FreebuffModelIdentity.legacyDigest(legacy)],
+            ]],
+        ])
+        try data.write(to: catalog)
+        let end = Int64(now.timeIntervalSince1970 * 1000)
+        try sqlite(folder.appendingPathComponent("provider-usage.sqlite3").path, """
+            CREATE TABLE providers(id TEXT, name TEXT);
+            CREATE TABLE subscriptions(provider_id TEXT, id TEXT);
+            CREATE TABLE receipts(provider_id TEXT, subscription_id TEXT, response_id TEXT,
+                                  model TEXT, first_output_ms INTEGER, finished_ms INTEGER, output_tokens INTEGER);
+            INSERT INTO providers VALUES ('freebuff-work', 'Hosted'), ('freebuff_box', 'Box'), ('other', 'Other');
+            INSERT INTO subscriptions VALUES ('freebuff-work', 'team'), ('freebuff_box', 'team'), ('other', 'team');
+            INSERT INTO receipts VALUES
+                ('freebuff-work', 'team', 'r1', '\(legacy)', \(end - 2_000), \(end), 160),
+                ('freebuff_box', 'team', 'r1', '\(legacy)', \(end - 2_000), \(end), 160),
+                ('other', 'team', 'r2', '\(legacy)', \(end - 2_000), \(end), 160);
+            """)
+        let report = try await GenerationSpeedScanner(
+            zcodePath: home.appendingPathComponent("absent.sqlite").path,
+            home: home, enabledSources: [], freebuffCatalogURL: catalog
+        ).scan(now: now, calendar: calendar)
+        let hosted = try XCTUnwrap(report.customProviders.first { $0.provider.id == "freebuff-work" })
+        let model = try XCTUnwrap(hosted.reading.models(for: .today).first)
+        XCTAssertEqual(model.name, "DeepSeek V4.1 Flash")
+        XCTAssertEqual(model.id, legacy)
+        XCTAssertEqual(model.totals.rate, 80)
+        XCTAssertEqual(hosted.subscriptionReadings["team"]?.models(for: .today).first?.name, model.name)
+        XCTAssertEqual(report.customProviders.first { $0.provider.id == "freebuff_box" }?
+            .reading.models(for: .today).first?.name, "DeepSeek V4.1 Flash")
+        XCTAssertEqual(report.customProviders.first { $0.provider.id == "other" }?
+            .reading.models(for: .today).first?.name, "deepseek-v4-flash")
     }
 
     private func writeEvents(_ events: [[String: Any]], to file: URL) throws {

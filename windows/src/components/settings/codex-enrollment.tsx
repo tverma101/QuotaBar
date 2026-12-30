@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { UserRoundPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { useHoldViewOnHide } from "@/stores/app-ui-store"
 
 export type RegisteredCodexAccount = { instanceId: string; label: string }
 
@@ -18,6 +19,8 @@ export function CodexEnrollment({
   const isSettings = presentation === "settings"
   const [operation, setOperation] = useState<"sign-in" | "existing" | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  useHoldViewOnHide(operation !== null || error !== null)
 
   async function enroll(mode: "sign-in" | "existing") {
     setOperation(mode)

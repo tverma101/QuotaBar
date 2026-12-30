@@ -23,7 +23,7 @@ QuotaBar checks `%APPDATA%\devin\cli` on Windows, as well as an explicit `XDG_DA
 
 ## Auth Sources
 
-An explicitly saved account is used on its own. Otherwise, the plugin checks auth in this order:
+An explicitly saved account is used on its own. Additional configured accounts require their own saved API key and never borrow the machine's CLI or app credentials. Only the base account without a saved key checks auth in this order:
 
 | Order | Source | Path / key |
 |---|---|---|
@@ -35,7 +35,7 @@ An explicitly saved account is used on its own. Otherwise, the plugin checks aut
 | OS | Path |
 |---|---|
 | Linux / macOS | `~/.local/share/devin/credentials.toml` |
-| Windows | `%LOCALAPPDATA%\devin\credentials.toml` |
+| Windows | `%APPDATA%\devin\credentials.toml`, then the legacy `devin` and `cognition` folders under `%LOCALAPPDATA%` |
 | Legacy (migration) | `~/.local/share/cognition/credentials.toml` |
 
 ### Devin Desktop app (`state.vscdb`)

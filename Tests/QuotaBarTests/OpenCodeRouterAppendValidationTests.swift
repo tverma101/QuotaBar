@@ -6,7 +6,7 @@ final class OpenCodeRouterAppendValidationTests: XCTestCase {
 
     func testOrdinaryAppendKeepsVerifiedPrefixUsableWithoutReparsing() throws {
         let fixture = try fixture()
-        defer { try? FileManager.default.trashItem(at: fixture.directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let reader = OpenCodeRouterLedger()
         let initial = try XCTUnwrap(reader.rowsWithSourceSnapshotIfComplete(atPath: fixture.ledger.path, since: .distantPast))
         let bytes = reader.statistics(path: fixture.ledger.path)?.bytesRead
@@ -22,7 +22,7 @@ final class OpenCodeRouterAppendValidationTests: XCTestCase {
     func testRewriteTruncationAndReplacementStillRejectSnapshots() throws {
         for mutation in ["rewrite", "truncate", "replace"] {
             let fixture = try fixture()
-            defer { try? FileManager.default.trashItem(at: fixture.directory, resultingItemURL: nil) }
+            defer { try? FileManager.default.removeItem(at: fixture.directory) }
             let source = try XCTUnwrap(OpenCodeRouterLedger().rowsWithSourceSnapshotIfComplete(
                 atPath: fixture.ledger.path, since: .distantPast
             )?.source)
@@ -44,7 +44,7 @@ final class OpenCodeRouterAppendValidationTests: XCTestCase {
 
     func testAppendDuringGatewayFoldPublishesPrefixAndConsumesTailNextPass() async throws {
         let fixture = try fixture()
-        defer { try? FileManager.default.trashItem(at: fixture.directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let data = Data(line.utf8)
         let ledger = fixture.ledger
         let now = OpenUsageISO8601.date(from: "2026-10-21T16:00:00Z")!
@@ -69,7 +69,7 @@ final class OpenCodeRouterAppendValidationTests: XCTestCase {
         // materialize(since:) can return for a full-history window.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let ledger = directory.appendingPathComponent("usage-events.jsonl")
         // Pad past the 1 MB compact threshold with rows the byte-scan rejects as non-OpenCode.
         let filler = #"{"at":"2026-10-21T12:00:00Z","model":"other/model","provider":"unrelated","status":200,"inputTokens":1,"outputTokens":1,"totalTokens":2}"# + "\n"

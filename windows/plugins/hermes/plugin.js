@@ -1,5 +1,6 @@
 (function () {
-  const counters = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens"]
+  // Hermes includes reasoning in output_tokens, so counting reasoning_tokens would double it.
+  const counters = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"]
   const sourceNote = "From your Hermes state database"
 
   function query(ctx, path, sql) {
@@ -82,9 +83,23 @@
     }))
   }
 
+  function stateDbPath(ctx) {
+    const home = (ctx.host.env.get("HERMES_HOME") || "").trim()
+    if (home) return home.replace(/[\\/]+$/, "") + "/state.db"
+    if (ctx.app.platform === "windows") {
+      const local = ctx.host.env.get("LOCALAPPDATA") || "~/AppData/Local"
+      const nativePath = local.replace(/[\\/]+$/, "") + "/hermes/state.db"
+      if (ctx.host.fs.exists(nativePath)) return nativePath
+    }
+    return "~/.hermes/state.db"
+  }
+
   function probe(ctx) {
-    const home = (ctx.host.env.get("HERMES_HOME") || "").trim() || "~/.hermes"
-    const path = home.replace(/[\\/]+$/, "") + "/state.db"
+    const account = ctx.account
+    if (account && account.instanceId !== account.baseProviderId) {
+      throw "Extra Hermes accounts need a separate Hermes login. QuotaBar reads only this PC's local Hermes history."
+    }
+    const path = stateDbPath(ctx)
     if (!ctx.host.fs.exists(path)) throw "Hermes not detected. Run Hermes Agent locally first."
     const now = new Date(ctx.nowIso || Date.now())
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -97,12 +112,21 @@
     const maximum = now.getTime() / 1000 + 300
     let daily, models
     try {
-      const detailed = query(ctx, path, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_model_usage'").length > 0
-      daily = query(ctx, path, aggregateSQL(cutoff.getTime() / 1000, maximum, false, false))
-      models = query(ctx, path, aggregateSQL(oldestPeriod.getTime() / 1000, maximum, detailed, true))
-      if ([...daily, ...models].some(row => row.invalid || !row.day ||
-          !Number.isSafeInteger(row.tokens) || row.tokens > 1e15 || !Number.isFinite(row.cost) || row.cost > 1e12)) {
-        throw new Error("invalid accounting row")
+      const sqlite = ctx.host.sqlite
+      const stamp = typeof sqlite.stamp === "function" ? sqlite.stamp(path) : ""
+      const key = "history:" + path + ":" + cutoff.getTime() + ":" + oldestPeriod.getTime() + ":" + now.getTimezoneOffset()
+      const saved = stamp ? sqlite.memoGet(key, stamp) : ""
+      if (saved) {
+        ({ daily, models } = JSON.parse(saved))
+      } else {
+        const detailed = query(ctx, path, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_model_usage'").length > 0
+        daily = query(ctx, path, aggregateSQL(cutoff.getTime() / 1000, maximum, false, false))
+        models = query(ctx, path, aggregateSQL(oldestPeriod.getTime() / 1000, maximum, detailed, true))
+        if ([...daily, ...models].some(row => row.invalid || !row.day ||
+            !Number.isSafeInteger(row.tokens) || row.tokens > 1e15 || !Number.isFinite(row.cost) || row.cost > 1e12)) {
+          throw new Error("invalid accounting row")
+        }
+        if (stamp && sqlite.stamp(path) === stamp) sqlite.memoSet(key, stamp, JSON.stringify({ daily, models }))
       }
     } catch (error) {
       ctx.host.log.warn("Hermes history read failed: " + String(error))

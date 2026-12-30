@@ -21,7 +21,7 @@ Claude card is visible, and is ignored when multiple cards are visible. Codex sy
 it did before.
 
 QuotaBar combines the valid files in memory and rebuilds Today, Yesterday, Last 30 Days, Usage Trend,
-unknown-model warnings, and model breakdowns. Merged history keeps up to 10 years of calendar days;
+unpriced model names, and model breakdowns. Merged history keeps up to 10 years of calendar days;
 the spend tiles and trend still show their 30-day window. A provider's own scan or ledger retention may
 be shorter. The same combined spend rows and history feed the dashboard, Total
 Spend, menu-bar pins, share cards, and the local HTTP API. Both `/v1/usage` and `/v1/limits` read the

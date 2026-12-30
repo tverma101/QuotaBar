@@ -1,0 +1,35 @@
+{
+  "settings": [
+    "theme", "panel-style", "shadow-color", "density", "time-format", "reduce-animations",
+    "show-usage-as", "reset-times", "always-show-pacing", "show-turned-off-providers",
+    "show-total-spend", "spend-focus", "first-period", "middle-period", "last-period"
+  ],
+  "providers": {
+    "claude": {
+      "session": "Session",
+      "weekly": "Weekly",
+      "fable": "Fable",
+      "sonnet": "Sonnet"
+    },
+    "codex": {
+      "session": "Session",
+      "weekly": "Weekly",
+      "spark": "Spark",
+      "sparkWeekly": "Spark Weekly"
+    },
+    "cursor": {
+      "usage": "Total usage",
+      "auto": "Cursor Models",
+      "api": "Other Models",
+      "grokBot": "Grok Bot usage",
+      "onDemand": "On-demand",
+      "requests": "Requests",
+      "credits": "Credits"
+    },
+    "devin": {
+      "daily": "Daily quota",
+      "weekly": "Weekly quota",
+      "extra": "Extra usage balance"
+    }
+  }
+}

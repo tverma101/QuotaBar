@@ -1,6 +1,7 @@
 //! Cursor credential resolution across Cursor's SQLite state DB and macOS Keychain (`CursorAuthStore.swift`).
 
 use super::grok_bot::{GrokBotBackend, LiveGrokBot, NoGrokBot};
+use super::safe_storage;
 use crate::context::RefreshContext;
 use crate::host::{
     self, auth_tag, diagnostic_gate, SecureAccount, SecureReadOutcome, SecureReadRequest,
@@ -52,6 +53,8 @@ pub enum CursorAuthSource {
     Keychain,
     /// Grok Bot.app's login. Read-only: QuotaBar never renews or rewrites it.
     GrokBot,
+    /// The desktop app's encrypted login. Read-only: only the desktop app can renew it.
+    EncryptedSqlite,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +187,9 @@ pub struct CursorAuthStore {
     sql: Arc<dyn SqlBackend>,
     keychain: Arc<dyn KeychainBackend>,
     grok_bot: Arc<dyn GrokBotBackend>,
+    /// Whether encrypted desktop logins can be decrypted on this platform.
+    decrypts_desktop: bool,
+    remembers_desktop_key: bool,
 }
 
 impl CursorAuthStore {
@@ -196,6 +202,8 @@ impl CursorAuthStore {
             sql: Arc::new(LiveSqlBackend { path: db_path }),
             keychain: Arc::new(HostKeychainBackend),
             grok_bot: Arc::new(LiveGrokBot::live()),
+            decrypts_desktop: cfg!(target_os = "macos"),
+            remembers_desktop_key: true,
         }
     }
 
@@ -204,6 +212,8 @@ impl CursorAuthStore {
             sql,
             keychain,
             grok_bot: Arc::new(NoGrokBot),
+            decrypts_desktop: true,
+            remembers_desktop_key: false,
         }
     }
 
@@ -236,11 +246,62 @@ impl CursorAuthStore {
         now: f64,
         force_keychain_refresh_read: bool,
     ) -> Result<Option<CursorAuthState>, CursorAuthError> {
+        self.load_auth_state_from(ctx, now, force_keychain_refresh_read, true)
+    }
+
+    /// The login to try after the desktop app's encrypted login was rejected.
+    pub fn load_fallback_auth_state(
+        &self,
+        ctx: Option<&RefreshContext>,
+        now: f64,
+    ) -> Result<Option<CursorAuthState>, CursorAuthError> {
+        self.load_auth_state_from(ctx, now, false, false)
+    }
+
+    fn load_auth_state_from(
+        &self,
+        ctx: Option<&RefreshContext>,
+        now: f64,
+        force_keychain_refresh_read: bool,
+        use_desktop: bool,
+    ) -> Result<Option<CursorAuthState>, CursorAuthError> {
         let sqlite_result = self.read_sqlite_snapshot();
         let sqlite_unreadable = sqlite_result.is_err();
-        let sqlite_state = sqlite_result.ok().flatten();
+        let mut sqlite_state = sqlite_result.ok().flatten();
 
         let membership = self.read_membership_type();
+        let mut desktop_issue = None;
+        let encrypted = match sqlite_state.take() {
+            Some(state) if state.source == CursorAuthSource::EncryptedSqlite => Some(state),
+            other => {
+                sqlite_state = other;
+                None
+            }
+        };
+        if let Some(stored) = encrypted {
+            desktop_issue = Some(CursorAuthError::SessionExpired);
+            if use_desktop && self.decrypts_desktop && !stored.access_token.is_empty() {
+                match safe_storage::read_access_token(
+                    &stored.access_token,
+                    self.keychain.as_ref(),
+                    ctx,
+                    self.remembers_desktop_key,
+                ) {
+                    Ok(Some(token)) if !is_token_expired(&token, now) => {
+                        return Ok(Some(CursorAuthState {
+                            access_token: token,
+                            refresh_token: None,
+                            membership_type: membership,
+                            source: CursorAuthSource::EncryptedSqlite,
+                        }));
+                    }
+                    Ok(Some(_)) => desktop_issue = Some(CursorAuthError::TokenExpired),
+                    Ok(None) => {}
+                    Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
+                    Err(err) => desktop_issue = Some(err),
+                }
+            }
+        }
         let sqlite_can_auth = sqlite_state.as_ref().is_some_and(|s| {
             (!s.access_token.is_empty() && !is_token_expired(&s.access_token, now))
                 || s.refresh_token.is_some()
@@ -257,7 +318,10 @@ impl CursorAuthStore {
         // Grok Bot.app holds the login people sign in with today. Use it whenever Cursor's own
         // database cannot authenticate. If it is blocked or stale, remember why: an expired CLI
         // login in Keychain must not hide the Grok Bot permission or renewal the user can act on.
-        let mut grok_bot_issue = None;
+        // A stale CLI login must not hide the desktop key the user can still allow.
+        let desktop_blocked = desktop_issue == Some(CursorAuthError::CredentialPermissionRequired)
+            && !force_keychain_refresh_read;
+        let mut grok_bot_issue = desktop_issue.clone();
         if !sqlite_can_auth {
             match self.grok_bot.read_access_token(ctx) {
                 Ok(Some(token)) if !is_token_expired(&token, now) => {
@@ -268,10 +332,19 @@ impl CursorAuthStore {
                         source: CursorAuthSource::GrokBot,
                     }));
                 }
-                Ok(Some(_)) => grok_bot_issue = Some(CursorAuthError::DesktopLoginStale),
+                Ok(Some(_)) => {
+                    grok_bot_issue = desktop_issue.or(Some(CursorAuthError::DesktopLoginStale))
+                }
                 Ok(None) => {}
                 Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
-                Err(err) => grok_bot_issue = Some(err),
+                Err(err) => {
+                    grok_bot_issue = Some(match desktop_issue {
+                        Some(CursorAuthError::CredentialPermissionRequired) => {
+                            CursorAuthError::CredentialPermissionRequired
+                        }
+                        _ => err,
+                    })
+                }
             }
         }
 
@@ -318,7 +391,7 @@ impl CursorAuthStore {
                 } else {
                     None
                 };
-                if is_token_expired(&kc_tok, now) && kc_refresh.is_none() {
+                if is_token_expired(&kc_tok, now) && (kc_refresh.is_none() || desktop_blocked) {
                     if let Some(issue) = grok_bot_issue {
                         return Err(issue);
                     }
@@ -396,7 +469,9 @@ impl CursorAuthStore {
                 }
             }
             // Grok Bot renews its own login; QuotaBar never writes it.
-            CursorAuthSource::GrokBot => return Err(CursorAuthError::SessionExpired),
+            CursorAuthSource::GrokBot | CursorAuthSource::EncryptedSqlite => {
+                return Err(CursorAuthError::SessionExpired)
+            }
         }
         Ok(())
     }
@@ -428,6 +503,13 @@ impl CursorAuthStore {
         }
         let access = read(ACCESS_TOKEN_KEY).ok()?;
         let refresh = read(REFRESH_TOKEN_KEY).ok()?;
+        if [&access, &refresh]
+            .into_iter()
+            .flatten()
+            .any(|token| safe_storage::is_encrypted(token))
+        {
+            return None;
+        }
         let can_authenticate = refresh.is_some()
             || access
                 .as_deref()
@@ -460,6 +542,20 @@ impl CursorAuthStore {
             .filter(|s| !s.is_empty());
         if access.is_none() && refresh_token.is_none() {
             return Ok(None);
+        }
+        if [&access, &refresh_token]
+            .into_iter()
+            .flatten()
+            .any(|token| safe_storage::is_encrypted(token))
+        {
+            return Ok(Some(CursorAuthState {
+                access_token: access
+                    .filter(|token| safe_storage::is_encrypted(token))
+                    .unwrap_or_default(),
+                refresh_token: None,
+                membership_type: None,
+                source: CursorAuthSource::EncryptedSqlite,
+            }));
         }
         Ok(Some(CursorAuthState {
             access_token: access.unwrap_or_default(),

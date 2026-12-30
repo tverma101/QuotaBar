@@ -5,11 +5,19 @@ mod transcripts;
 
 #[path = "generation_speed_burst.rs"]
 mod burst;
+#[path = "generation_speed_cursor.rs"]
+mod cursor;
 #[path = "generation_speed_custom.rs"]
 mod custom;
 
 #[path = "generation_speed_freebuff.rs"]
 mod freebuff;
+
+#[path = "generation_speed_devin.rs"]
+mod devin;
+
+#[path = "generation_speed_factory.rs"]
+mod factory;
 
 #[path = "generation_speed_streaming.rs"]
 mod streaming;
@@ -23,7 +31,8 @@ mod muse;
 #[path = "generation_speed_store.rs"]
 pub(crate) mod store;
 
-pub(crate) fn custom_usage(params: serde_json::Value) -> Result<serde_json::Value, String> {
+/// Register subscriptions and ingest completion receipts through the shared local store.
+pub fn custom_usage(params: serde_json::Value) -> Result<serde_json::Value, String> {
     let command = serde_json::from_value(params)
         .map_err(|_| "Invalid custom provider command or receipt fields.")?;
     custom::execute(command)
@@ -81,7 +90,7 @@ impl Drop for ActiveTimingScan<'_> {
 
 fn drop_cache_rows() -> bool {
     transcripts::clear_cache();
-    let released = muse::clear_cache();
+    let released = muse::clear_cache() & cursor::clear_cache();
     crate::providers::antigravity::timing::clear_cache();
     released
 }
@@ -281,6 +290,9 @@ struct Reading {
     point_model_index: HashMap<String, usize>,
     /// Models whose waiting time was estimated and left out of their points' writing time.
     writing: BTreeMap<String, streaming::Estimate>,
+    /// Resolved display names keyed by raw wire model ID, leaving recorded IDs and samples intact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_display_names: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -362,8 +374,11 @@ impl Reading {
 pub struct GenerationSpeedReport {
     claude: Reading,
     codex: Reading,
+    cursor: Reading,
     antigravity: Reading,
     freebuff: Reading,
+    devin: Reading,
+    factory: Reading,
     muse: Reading,
     opencode: Reading,
     pi: Reading,
@@ -388,7 +403,14 @@ pub fn scan_report(
         request
             .home
             .is_none()
-            .then(|| crate::host::env_var(name))
+            .then(|| {
+                let value = crate::host::env_var(name);
+                #[cfg(windows)]
+                let value = value
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| crate::windows_environment::persisted_path(name));
+                value
+            })
             .flatten()
     };
 
@@ -432,11 +454,15 @@ pub fn scan_report(
         .collect::<Vec<_>>();
     let pi_root = crate::providers::pi::sessions_directory(&home, &environment);
     let freebuff_roots = freebuff::project_roots(&home, &environment);
+    let factory_logs = factory::logs_directory(&home, &environment);
 
     let want_claude = request.should_scan("claude");
     let want_codex = request.should_scan("codex");
+    let want_cursor = request.should_scan("cursor");
     let want_antigravity = request.should_scan("antigravity");
     let want_freebuff = request.should_scan("freebuff");
+    let want_devin = request.should_scan("devin");
+    let want_factory = request.should_scan("factory");
     let want_muse = request.should_scan("muse");
     let want_opencode = request.should_scan("opencode");
     let want_pi = request.should_scan("pi");
@@ -444,80 +470,108 @@ pub fn scan_report(
 
     // Sources are independent stores, so enabled ones are read side by side: the screen waits for
     // the slowest active one rather than the sum of all of them, and disabled ones spawn no thread.
-    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, custom) =
-        std::thread::scope(|scope| {
-            let claude = want_claude.then(|| {
-                scope.spawn(|| {
-                    transcripts::scan(
-                        &claude_roots,
-                        transcripts::Source::Claude,
-                        window,
-                        cancel,
-                        saved,
-                    )
-                })
-            });
-            let codex = want_codex.then(|| {
-                scope.spawn(|| {
-                    transcripts::scan(
-                        &codex_roots,
-                        transcripts::Source::Codex,
-                        window,
-                        cancel,
-                        saved,
-                    )
-                })
-            });
-            let antigravity = want_antigravity
-                .then(|| scope.spawn(|| scan_antigravity(&home, window, cancel, saved)));
-            let freebuff = want_freebuff
-                .then(|| scope.spawn(|| freebuff::scan(&freebuff_roots, window, cancel)));
-            let muse = want_muse.then(|| {
-                scope.spawn(|| {
-                    muse::scan(&home, &environment, window, cancel, request.home.is_none())
-                })
-            });
-            let opencode = want_opencode.then(|| {
-                scope.spawn(|| match opencode::databases(&home, &environment) {
-                    Ok(databases) => opencode::scan(&databases, window, cancel, saved),
-                    Err(_) => Ok(Reading {
+    let (
+        claude,
+        codex,
+        cursor,
+        antigravity,
+        freebuff,
+        devin,
+        factory,
+        muse,
+        opencode,
+        pi,
+        zcode,
+        custom,
+    ) = std::thread::scope(|scope| {
+        let claude = want_claude.then(|| {
+            scope.spawn(|| {
+                transcripts::scan(
+                    &claude_roots,
+                    transcripts::Source::Claude,
+                    window,
+                    cancel,
+                    saved,
+                )
+            })
+        });
+        let codex = want_codex.then(|| {
+            scope.spawn(|| {
+                transcripts::scan(
+                    &codex_roots,
+                    transcripts::Source::Codex,
+                    window,
+                    cancel,
+                    saved,
+                )
+            })
+        });
+        let cursor = want_cursor
+            .then(|| scope.spawn(|| cursor::scan(&home, window, cancel, request.home.is_none())));
+        let antigravity = want_antigravity
+            .then(|| scope.spawn(|| scan_antigravity(&home, window, cancel, saved)));
+        let freebuff =
+            want_freebuff.then(|| scope.spawn(|| freebuff::scan(&freebuff_roots, window, cancel)));
+        let devin = want_devin
+            .then(|| scope.spawn(|| devin::scan(&home, &environment, window, cancel, saved)));
+        let factory = want_factory
+            .then(|| scope.spawn(|| factory::scan(&factory_logs, window, cancel, saved)));
+        let muse = want_muse.then(|| {
+            scope.spawn(|| muse::scan(&home, &environment, window, cancel, request.home.is_none()))
+        });
+        let opencode = want_opencode.then(|| {
+            scope.spawn(|| match opencode::databases(&home, &environment) {
+                Ok(databases) => opencode::scan(&databases, window, cancel, saved),
+                Err(error) => {
+                    crate::qlog!(
+                        Warn,
+                        "tps",
+                        "could not find OpenCode timing databases: {error:?}"
+                    );
+                    Ok(Reading {
                         issue: Some(ReadIssue::Unavailable),
                         ..Reading::default()
-                    }),
-                })
-            });
-            let pi = want_pi.then(|| {
-                scope.spawn(|| {
-                    transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel, saved)
-                })
-            });
-            let zcode = want_zcode.then(|| {
-                scope.spawn(|| scan_zcode(Path::new(&request.zcode_path), window, cancel))
-            });
-            let custom = custom::scan(&custom::location(&home), window, cancel);
-            let join = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>| match handle {
-                Some(handle) => handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                None => Ok(Reading::default()),
-            };
-            (
-                join(claude),
-                join(codex),
-                join(antigravity),
-                join(freebuff),
-                join(muse),
-                join(opencode),
-                join(pi),
-                join(zcode),
-                custom,
-            )
+                    })
+                }
+            })
         });
-    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode) = (
+        let pi = want_pi.then(|| {
+            scope.spawn(|| {
+                transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel, saved)
+            })
+        });
+        let zcode = want_zcode
+            .then(|| scope.spawn(|| scan_zcode(Path::new(&request.zcode_path), window, cancel)));
+        let custom = custom::scan(&custom::location(&home), window, cancel);
+        let join = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>| match handle {
+            Some(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            None => Ok(Reading::default()),
+        };
+        (
+            join(claude),
+            join(codex),
+            join(cursor),
+            join(antigravity),
+            join(freebuff),
+            join(devin),
+            join(factory),
+            join(muse),
+            join(opencode),
+            join(pi),
+            join(zcode),
+            custom,
+        )
+    });
+    let (claude, codex, cursor, antigravity, freebuff, devin, factory, muse, opencode, pi, zcode) = (
         claude?,
         codex?,
+        cursor?,
         antigravity?,
         freebuff?,
+        devin?,
+        factory?,
         muse?,
         opencode?,
         pi?,
@@ -541,8 +595,11 @@ pub fn scan_report(
     let mut report = GenerationSpeedReport {
         claude,
         codex,
+        cursor,
         antigravity,
         freebuff,
+        devin,
+        factory,
         muse,
         opencode,
         pi,
@@ -595,15 +652,56 @@ impl Reading {
         self.prompts = Vec::new();
         self.packed_points = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
     }
+
+    fn apply_model_display_names(&mut self, resolve: &mut impl FnMut(&str) -> Option<String>) {
+        let mut names = BTreeMap::new();
+        let ids = self
+            .models
+            .today
+            .keys()
+            .chain(self.models.yesterday.keys())
+            .chain(self.models.week.keys())
+            .chain(self.point_models.iter());
+        for id in ids {
+            if id.is_empty() || names.contains_key(id) {
+                continue;
+            }
+            let raw = id.strip_prefix('\t').unwrap_or(id);
+            if let Some(display) = resolve(raw).filter(|value| !value.is_empty()) {
+                names.insert(id.clone(), display);
+            }
+        }
+        self.model_display_names = (!names.is_empty()).then_some(names);
+    }
 }
 
 impl GenerationSpeedReport {
+    /// Applies display names to native Freebuff and custom `freebuff` / `freebuff-*` / `freebuff_*`
+    /// bundles while keeping every recorded model key and timing sample untouched.
+    pub fn apply_freebuff_display_names(
+        &mut self,
+        mut resolve: impl FnMut(&str) -> Option<String>,
+    ) {
+        self.freebuff.apply_model_display_names(&mut resolve);
+        for provider in &mut self.custom_providers {
+            let id = provider.provider_id();
+            if id == "freebuff" || id.starts_with("freebuff-") || id.starts_with("freebuff_") {
+                provider.for_each_reading_mut(|reading| {
+                    reading.apply_model_display_names(&mut resolve);
+                });
+            }
+        }
+    }
+
     fn for_each_reading(&mut self, change: fn(&mut Reading)) {
         for reading in [
             &mut self.claude,
             &mut self.codex,
+            &mut self.cursor,
             &mut self.antigravity,
             &mut self.freebuff,
+            &mut self.devin,
+            &mut self.factory,
             &mut self.muse,
             &mut self.opencode,
             &mut self.pi,

@@ -14,6 +14,7 @@ final class LocalUsageServer {
     private static let bindRetries = 5
 
     let port: UInt16
+    private let retryDelay: Duration
     private let state: @MainActor () -> LocalUsageAPI.State
     private let queue = DispatchQueue(label: "openusage.local-api")
     private var listener: NWListener?
@@ -24,8 +25,13 @@ final class LocalUsageServer {
         activeConnections.count
     }
 
-    init(port: UInt16 = LocalUsageServer.port, state: @escaping @MainActor () -> LocalUsageAPI.State) {
+    init(
+        port: UInt16 = LocalUsageServer.port,
+        retryDelay: Duration = .seconds(1),
+        state: @escaping @MainActor () -> LocalUsageAPI.State
+    ) {
         self.port = port
+        self.retryDelay = retryDelay
         self.state = state
     }
 
@@ -65,7 +71,9 @@ final class LocalUsageServer {
                 guard let self, let listener, self.listener === listener else { return }
                 self.listener = nil
                 self.retry = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(1))
+                    if let delay = self?.retryDelay, delay > .zero {
+                        try? await Task.sleep(for: delay)
+                    }
                     guard !Task.isCancelled, let self else { return }
                     self.retry = nil
                     self.listen(retriesLeft: retriesLeft - 1)

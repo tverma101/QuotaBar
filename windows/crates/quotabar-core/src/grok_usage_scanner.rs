@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
-/// Cap before i32 conversion. Swift uses 1e12; DailyUsageRow tokens are i32.
+/// Cap each event before converting its fields to the pricing input type.
 const MAXIMUM_PLAUSIBLE_TOKENS: i32 = 1_000_000_000;
 const COST_TICKS_PER_USD: f64 = 10_000_000_000.0;
 
@@ -398,80 +398,21 @@ fn dedup<'a>(entries: impl Iterator<Item = &'a Entry>) -> impl Iterator<Item = &
     })
 }
 
-struct DayAcc {
-    tokens: i32,
-    cost: Option<f64>,
-    input: i32,
-    output: i32,
-    cache_create: i32,
-    cache_read: i32,
-    models: BTreeMap<String, (i32, Option<f64>)>,
-}
-
 fn aggregate<'a>(
     entries: impl Iterator<Item = &'a Entry>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let mut days: BTreeMap<String, DayAcc> = BTreeMap::new();
+    let mut days: BTreeMap<String, DailyUsageRow> = BTreeMap::new();
     for entry in entries {
         let cost = entry
             .carried_cost
             .or_else(|| pricing.estimated_cost_dollars_at(&entry.model, &entry.tokens, entry.timestamp));
 
-        let total = entry.tokens.total_tokens();
-        let acc = days
-            .entry(local_day_key_from_offset(&entry.timestamp))
-            .or_insert(DayAcc {
-                tokens: 0,
-                cost: None,
-                input: 0,
-                output: 0,
-                cache_create: 0,
-                cache_read: 0,
-                models: BTreeMap::new(),
-            });
-        acc.tokens = acc.tokens.saturating_add(total);
-        acc.input = acc.input.saturating_add(entry.tokens.input);
-        acc.output = acc.output.saturating_add(entry.tokens.output);
-        acc.cache_create = acc.cache_create.saturating_add(entry.tokens.cache_write5m);
-        acc.cache_read = acc.cache_read.saturating_add(entry.tokens.cache_read);
-        let m = acc.models.entry(entry.model.clone()).or_insert((0, None));
-        m.0 = m.0.saturating_add(total);
-        if let Some(cost) = cost {
-            *acc.cost.get_or_insert(0.0) += cost;
-            *m.1.get_or_insert(0.0) += cost;
-        }
+        let day = days.entry(local_day_key_from_offset(&entry.timestamp))
+            .or_insert_with_key(|date| DailyUsageRow { date: date.clone(), ..Default::default() });
+        day.record(&entry.model, ModelDayUsage::from_tokens(&entry.tokens, cost));
     }
-    days.into_iter()
-        .rev()
-        .map(|(date, acc)| DailyUsageRow {
-            date,
-            input_tokens: acc.input,
-            output_tokens: acc.output,
-            cache_creation_tokens: acc.cache_create,
-            cache_read_tokens: acc.cache_read,
-            total_tokens: acc.tokens,
-            total_cost: acc.cost,
-            cost_usd: acc.cost,
-            models: acc
-                .models
-                .into_iter()
-                .map(|(name, (tokens, cost))| {
-                    (
-                        name,
-                        ModelDayUsage {
-                            input_tokens: 0,
-                            output_tokens: tokens,
-                            cache_creation_tokens: 0,
-                            cache_read_tokens: 0,
-                            total_tokens: tokens,
-                            total_cost: cost,
-                        },
-                    )
-                })
-                .collect(),
-        })
-        .collect()
+    days.into_values().rev().collect()
 }
 
 #[cfg(test)]
@@ -735,7 +676,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            rows.iter().map(|row| row.total_tokens).sum::<i32>(),
+            rows.iter().map(|row| row.total_tokens).sum::<i64>(),
             131,
             "opening midnight counts, the day before does not"
         );

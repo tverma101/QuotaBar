@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {"key": "m-096e75164d", "displayName": "DeepSeek V4.1 Flash Fast", "legacyDigests": ["1e303ac563a6f9cc"]},
+    {"key": "m-8db1ccbba6", "displayName": "DeepSeek V4.1 Flash", "legacyDigests": ["4fa1f6ce43ece3bb", "f63eb7273db43bf4"]},
+    {"key": "m-5a5d0e255e", "displayName": "GPT-6 Luna", "legacyDigests": ["6fe0bf9071b3f925"]},
+    {"key": "m-69307952f8", "displayName": "Solar Mini 4", "legacyDigests": ["957291675c9f9132"]},
+    {"key": "m-9a7e098cc1", "displayName": "Solar Pro 4", "legacyDigests": ["d0c9e1b3ffecc344"]},
+    {"key": "m-ffcbc2bcf3", "displayName": "Muse Spark 1.3", "legacyDigests": ["21dd0695d74d9a00"]},
+    {"key": "m-7d6e1b3ae0", "displayName": "GPT-6.1 Terra", "legacyDigests": ["62b1176d144cf710"]},
+    {"key": "m-61c26317cc", "displayName": "DeepSeek V4.1 Flash Efficient", "legacyDigests": ["466ec9e2f921d3d5", "85e88c27c998a67e"]},
+    {"key": "m-02244092cb", "displayName": "Glyph Cluster", "legacyDigests": ["e3b1d5b784b29dcc"]},
+    {"key": "m-ddc687c50f", "displayName": "Nemotron 3.5 Lightning", "legacyDigests": ["674bab12b36ad21f"]},
+    {"key": "m-9877f4d3ee", "displayName": "Beam 1.0", "legacyDigests": ["aedad1fe8037af17"]},
+    {"key": "m-52d8f320d5", "displayName": "Flint 1.0", "legacyDigests": ["c957c3eb33e63c28"]},
+    {"key": "m-5b6a604eb6", "displayName": "Claude Haiku 5.5 · 100k context", "legacyDigests": ["2d2ed097f79297e4"]},
+    {"key": "m-7e3441b13b", "displayName": "Muse Ember", "legacyDigests": ["e46b92969ef67f9f"]}
+  ]
+}

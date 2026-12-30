@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::Wry;
@@ -48,6 +49,13 @@ struct TrayUsageSummaryState {
 #[cfg(target_os = "linux")]
 static TRAY_USAGE_SUMMARY_STATE: OnceLock<Mutex<TrayUsageSummaryState>> = OnceLock::new();
 
+static RESTART_ACKNOWLEDGED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn acknowledge_tray_restart() {
+    RESTART_ACKNOWLEDGED.store(true, Ordering::SeqCst);
+}
+
 #[cfg(target_os = "linux")]
 fn store_tray_usage_summary_state(items: Vec<MenuItem<Wry>>, current_line_count: usize) {
     let _ = TRAY_USAGE_SUMMARY_STATE.set(Mutex::new(TrayUsageSummaryState {
@@ -57,9 +65,24 @@ fn store_tray_usage_summary_state(items: Vec<MenuItem<Wry>>, current_line_count:
 }
 
 static TRAY_RESTART_ITEM: OnceLock<Mutex<MenuItem<Wry>>> = OnceLock::new();
+static LOG_LEVEL_CHECK_ITEMS: OnceLock<Mutex<Vec<(CheckMenuItem<Wry>, log::LevelFilter)>>> =
+    OnceLock::new();
 
 fn store_tray_restart_handle(item: MenuItem<Wry>) {
     let _ = TRAY_RESTART_ITEM.set(Mutex::new(item));
+}
+
+/// Keep the tray submenu checkmarks in sync when Settings changes the log level.
+fn sync_log_level_checkmarks(level: log::LevelFilter) {
+    let Some(items) = LOG_LEVEL_CHECK_ITEMS.get() else {
+        return;
+    };
+    let Ok(items) = items.lock() else {
+        return;
+    };
+    for (item, item_level) in items.iter() {
+        let _ = item.set_checked(*item_level == level);
+    }
 }
 
 /// Tray "Restart" / "Restart to update" label (set from the webview when an updater bundle is ready).
@@ -160,7 +183,7 @@ const LOG_LEVEL_STORE_KEY: &str = "logLevel";
 fn get_stored_log_level(app_handle: &AppHandle) -> log::LevelFilter {
     let store = match app_handle.store("settings.json") {
         Ok(s) => s,
-        Err(_) => return log::LevelFilter::Error,
+        Err(_) => return log::LevelFilter::Info,
     };
     let value = store.get(LOG_LEVEL_STORE_KEY);
     let level_str = value.and_then(|v| v.as_str().map(|s| s.to_string()));
@@ -175,8 +198,8 @@ fn get_stored_log_level(app_handle: &AppHandle) -> log::LevelFilter {
     }
 }
 
-pub fn apply_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
-    set_stored_log_level(app_handle, level);
+pub fn apply_log_level(app_handle: &AppHandle, level: log::LevelFilter) -> Result<(), String> {
+    set_stored_log_level(app_handle, level)
 }
 
 pub fn current_log_level(app_handle: &AppHandle) -> log::LevelFilter {
@@ -206,7 +229,7 @@ pub fn log_level_to_str(level: log::LevelFilter) -> &'static str {
     }
 }
 
-fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
+fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) -> Result<(), String> {
     let level_str = match level {
         log::LevelFilter::Error => "error",
         log::LevelFilter::Warn => "warn",
@@ -215,17 +238,17 @@ fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
         log::LevelFilter::Trace => "trace",
         log::LevelFilter::Off => "off",
     };
-    log::info!("Log level changing to {:?}", level);
-    if let Err(error) = crate::settings_persistence::write(
+    crate::settings_persistence::write(
         app_handle,
         vec![crate::settings_persistence::SettingChange::Set {
             key: LOG_LEVEL_STORE_KEY.into(),
             value: serde_json::json!(level_str),
         }],
-    ) {
-        log::warn!("Could not persist log level: {error}");
-    }
+    )?;
+    log::info!("Log level changing to {:?}", level);
     log::set_max_level(level);
+    sync_log_level_checkmarks(level);
+    Ok(())
 }
 
 pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
@@ -325,15 +348,15 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    // Clone for capture in event handler
-    let log_items = [
+    // Shared with the Settings command so its log-level changes refresh the tray checkmarks.
+    let _ = LOG_LEVEL_CHECK_ITEMS.set(Mutex::new(vec![
         (log_error.clone(), log::LevelFilter::Error),
         (log_warn.clone(), log::LevelFilter::Warn),
         (log_info.clone(), log::LevelFilter::Info),
         (log_debug.clone(), log::LevelFilter::Debug),
         (log_trace.clone(), log::LevelFilter::Trace),
         (log_off.clone(), log::LevelFilter::Off),
-    ];
+    ]));
 
     let separator = PredefinedMenuItem::separator(app_handle)?;
     let restart = MenuItem::with_id(app_handle, "restart", "Restart", true, None::<&str>)?;
@@ -447,10 +470,21 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
                     let _ = app_handle.emit("tray:show-about", ());
                 }
                 "restart" => {
+                    RESTART_ACKNOWLEDGED.store(false, Ordering::SeqCst);
                     log::info!("restart requested via tray");
                     if let Err(error) = app_handle.emit("tray:restart-or-update", ()) {
                         log::error!("failed to forward tray restart to the webview: {}", error);
                         app_handle.request_restart();
+                    } else {
+                        // Emitting succeeds even when the interface has crashed.
+                        let handle = app_handle.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            if !RESTART_ACKNOWLEDGED.load(Ordering::SeqCst) {
+                                log::warn!("the interface did not answer the tray restart; restarting");
+                                handle.request_restart();
+                            }
+                        });
                     }
                 }
                 "quit" => {
@@ -467,10 +501,9 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
                         "log_off" => log::LevelFilter::Off,
                         _ => unreachable!(),
                     };
-                    set_stored_log_level(app_handle, selected_level);
-                    // Update all checkmarks - only the selected level should be checked
-                    for (item, level) in &log_items {
-                        let _ = item.set_checked(*level == selected_level);
+                    if let Err(error) = set_stored_log_level(app_handle, selected_level) {
+                        log::warn!("Could not persist log level: {error}");
+                        sync_log_level_checkmarks(current_log_level(app_handle));
                     }
                 }
                 "copy_log_path" => match log_path::for_app(app_handle) {

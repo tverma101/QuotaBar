@@ -1,28 +1,18 @@
 import type { ResetTimerDisplayMode, TimeFormatMode } from "@/lib/settings"
 import i18n from "@/i18n"
+import { getDateTimeFormatter } from "@/lib/locale-format"
 import { formatCompactDuration } from "@/lib/pace-tooltip"
 
 function t(key: string, options?: Record<string, unknown>): string {
   return i18n.t(key, options)
 }
 
-const timeFormatterCache = new Map<TimeFormatMode, Intl.DateTimeFormat>()
-
 export function getTimeFormatter(mode: TimeFormatMode): Intl.DateTimeFormat {
-  const cached = timeFormatterCache.get(mode)
-  if (cached) return cached
   const opts: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" }
   if (mode === "12h") opts.hour12 = true
   else if (mode === "24h") opts.hour12 = false
-  const formatter = new Intl.DateTimeFormat(undefined, opts)
-  timeFormatterCache.set(mode, formatter)
-  return formatter
+  return getDateTimeFormatter(opts, undefined, `time:${mode}`)
 }
-
-const RESET_MONTH_DAY_FORMATTER = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-})
 
 const RESET_SOON_THRESHOLD_MS = 5 * 60 * 1000
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000
@@ -64,7 +54,9 @@ function getLocalDayIndex(timestampMs: number): number {
 }
 
 function formatMonthDay(timestampMs: number): string {
-  return RESET_MONTH_DAY_FORMATTER.format(timestampMs)
+  return getDateTimeFormatter({ month: "short", day: "numeric" }, undefined, "month-day").format(
+    timestampMs,
+  )
 }
 
 export function formatResetRelativeLabel(

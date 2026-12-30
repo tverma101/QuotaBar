@@ -308,6 +308,11 @@ enum TotalSpendAggregator {
         case unavailable
     }
 
+    struct Input: Equatable {
+        let provider: Provider
+        let source: InputSource
+    }
+
     private static func legacyCostsEstimated(
         for history: ProviderUsageHistory, snapshot: ProviderSnapshot?
     ) -> Bool {
@@ -466,13 +471,22 @@ enum TotalSpendAggregator {
         calendar: Calendar = .current,
         selection: SpendPeriodSettings.Selection? = nil
     ) -> TotalSpend {
-        let slices = providers.compactMap { provider -> TotalSpendSlice? in
-            // Dormant providers always use dated history, including empty retained histories.
-            // Enabled rows also re-window when their history stamp belongs to a different day.
-            let source = inputSource(
+        let inputs = providers.map { provider in
+            Input(provider: provider, source: inputSource(
                 period: period, snapshot: snapshots[provider.id], dormantHistory: dormantHistories[provider.id],
                 now: now, calendar: calendar, selection: selection
-            )
+            ))
+        }
+        return total(for: period, inputs: inputs, now: now, calendar: calendar, selection: selection)
+    }
+
+    /// Fold previously resolved sources so a cache miss doesn't look them up a second time.
+    static func total(
+        for period: TotalSpendPeriod, inputs: [Input], now: Date, calendar: Calendar,
+        selection: SpendPeriodSettings.Selection?
+    ) -> TotalSpend {
+        let slices = inputs.compactMap { input -> TotalSpendSlice? in
+            let (provider, source) = (input.provider, input.source)
             if case .history(let history, let legacyCostsEstimated) = source {
                 return slice(for: provider, period: period, history: history, now: now,
                              calendar: calendar, selection: selection, legacyCostsEstimated: legacyCostsEstimated)

@@ -105,6 +105,9 @@ Observed fields:
 
 ### Profile fallback
 
+An account configured with saved credentials uses the profile returned by its own token refresh.
+QuotaBar uses the editor's cached quota and logs only for the local editor login.
+
 If `profileArn` is not embedded in the token file, Kiro also persists the selected profile:
 
 ```json

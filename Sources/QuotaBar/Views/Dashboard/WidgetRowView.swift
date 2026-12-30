@@ -469,7 +469,11 @@ struct WidgetRowView: View {
 
     private var unboundedRowContent: some View {
         HStack(alignment: .center, spacing: 10) {
-            labelColumn
+            Text(data.title)
+                .font(.system(size: density.supportingPointSize + 0.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 12)
             interactiveValue(
                 VStack(alignment: .trailing, spacing: 2) {
@@ -584,17 +588,14 @@ struct WidgetRowView: View {
 
     // MARK: - Stat cell
 
-    /// One cell of the spend strip: the period as a mono micro label (with the unknown-pricing mark),
+    /// One cell of the spend strip: the period as a mono micro label,
     /// the first value large, and any further values ("1.6B tokens") beneath it, quieter.
     private var statCell: some View {
         let parts = statParts
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 3) {
-                Text(data.title)
-                    .microLabel(size: 9)
-                    .lineLimit(1)
-                unknownModelWarningIcon
-            }
+            Text(data.title)
+                .microLabel(size: 9)
+                .lineLimit(1)
             interactiveValue(
                 VStack(alignment: .leading, spacing: 2) {
                     Text(parts.primary)
@@ -653,33 +654,6 @@ struct WidgetRowView: View {
         case .normal: return "Reset credits expire in more than 7 days"
         case .warning: return "A reset credit expires within 7 days"
         case .critical: return "A reset credit expires within 48 hours"
-        }
-    }
-
-    private var labelColumn: some View {
-        HStack(spacing: 4) {
-            Text(data.title)
-                // Same point size as the trailing value so the single-line row reads tight; the
-                // muted label against the bright value carries the name/value hierarchy.
-                .font(.system(size: density.supportingPointSize + 0.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            unknownModelWarningIcon
-        }
-    }
-
-    /// Amber warning triangle shown just after a spend tile's label (Today / Yesterday / Last 30 Days)
-    /// when the period used a model the pricing manifest can't price, so its cost is incomplete. Hovering
-    /// lists the unknown model names. Renders nothing otherwise.
-    @ViewBuilder
-    private var unknownModelWarningIcon: some View {
-        if data.hasUnknownModels {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: density.supportingPointSize - 1))
-                .foregroundStyle(severityColor(.warning))
-                .hoverTooltip { data.unknownModelTooltip }
-                .accessibilityLabel("This period used a model with unknown pricing")
         }
     }
 

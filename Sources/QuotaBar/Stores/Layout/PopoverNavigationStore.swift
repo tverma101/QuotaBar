@@ -10,6 +10,15 @@ enum PopoverScreen: Hashable, Sendable {
 
     var isConfiguration: Bool { self == .customize || self == .settings }
 
+    /// Mount the whole footer only on reports that use its controls. An empty
+    /// padded bar would still reserve space over the last row of the other pages.
+    var showsFooter: Bool {
+        switch self {
+        case .dashboard, .history: true
+        case .generationSpeed, .customize, .settings: false
+        }
+    }
+
     /// Left-to-right order for the popover's horizontal screen-switch slide: the dashboard is home on
     /// the left, then the read-only Usage History and Token Speed reports, then Customize and Settings.
     /// The slide reads its direction from these ranks — a higher-ranked target enters from the
@@ -49,9 +58,7 @@ final class PopoverNavigationStore {
     var screen = PopoverScreen.dashboard {
         didSet {
             guard screen != oldValue else { return }
-            // Close-path reset and cold-open presentation must not start a slide/morph — EmptyView
-            // remounts DashboardView with `animatedSlideID = 0`, so a bumped `screenSlideID` would look
-            // like an in-flight transition forever (blank/frozen pager, Settings hit-testing off).
+            // Closing or opening directly to a page should never schedule a transition.
             if !suppressSlideBookkeeping {
                 // Recorded synchronously with the change — not via SwiftUI's `onChange`, which fires a
                 // frame later and would let the popover paint the destination before the slide begins.
@@ -127,10 +134,8 @@ final class PopoverNavigationStore {
         assignScreenWithoutSlide(.dashboard)
     }
 
-    /// Set the in-popover screen **without** bumping `screenSlideID` — for cold opens that must land
-    /// on Settings/Customize already sized correctly (status-item context menu → Settings) before a
-    /// fresh DashboardView mounts. A normal `screen =` assignment would leave `screenSlideID` ahead of
-    /// the remounted view's `animatedSlideID == 0` and stick the pager in a phantom transition.
+    /// A direct open should measure only the requested destination. Keep the
+    /// last navigation ID intact until a user actually switches screens.
     func presentWithoutSlide(_ newScreen: PopoverScreen) {
         if newScreen != .customize {
             customizeProviderID = nil

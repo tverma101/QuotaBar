@@ -6,6 +6,18 @@ import { getEffectiveIntlLocale } from "@/lib/locale-format"
 const HEIGHT = 90
 const DEFAULT_WIDTH = 304
 
+type CurveLabel = {
+  name: string
+  strong: boolean
+  value: string
+  point: { x: number; y: number }
+  x: number
+  y: number
+  width: number
+}
+
+type TextSpot = { x: number; y: number }
+
 /** Close enough to place 10px labels without measuring them in the DOM. */
 const textWidth = (text: string) => text.length * 5.4
 
@@ -33,39 +45,51 @@ export function SpeedCurveChart({ curve, focus, typical }: { curve: SpeedCurve; 
   const plot = useMemo(() => new SpeedPlot(curve, focus, typical, width), [curve, focus, typical, width])
   const ticks = useMemo(() => speedAxisTicks(curve, locale), [curve, locale])
   const extremes = useMemo(() => curve.extremes(focus), [curve, focus])
-  if (!extremes) return null
-
-  const when = (ms: number) =>
-    new Intl.DateTimeFormat(
+  // Build the date formatter once per curve shape instead of on every pointer move.
+  const when = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(
       locale,
       curve.days <= 1.1
         ? { hour: "numeric", minute: "2-digit" }
         : curve.days <= 8
           ? { weekday: "short", hour: "numeric" }
           : { month: "short", day: "numeric" },
-    ).format(ms)
+    )
+    return (ms: number) => formatter.format(ms)
+  }, [locale, curve.days])
+  const typicalName = focus === "speed" ? "typical" : "average"
+  const { labels, typicalSpot } = useMemo((): { labels: CurveLabel[]; typicalSpot: TextSpot | null } => {
+    if (!extremes) return { labels: [], typicalSpot: null }
+    const readAt = (index: number) => formatReading(curve.samples[index]![focus], focus)
+    const clampText = (x: number, text: string) => {
+      const half = textWidth(text) / 2
+      return Math.min(Math.max(x, half), Math.max(half, width - half))
+    }
+    // When both ends read the same there is no fastest moment to point at.
+    const varies = readAt(extremes.fastest) !== readAt(extremes.slowest)
+    const labels = varies
+      ? [
+          { index: extremes.fastest, name: "fastest", strong: true },
+          { index: extremes.slowest, name: "slowest", strong: false },
+        ].map(({ index, name, strong }) => {
+          const point = plot.points[index]!
+          const text = `${readAt(index)} ${name}`
+          // Higher on the graph is fast for speed and slow for reply time, so side follows height.
+          const above = (focus === "speed") === strong
+          return { name, strong, value: readAt(index), point, x: clampText(point.x, text), y: point.y + (above ? -12 : 12), width: textWidth(text) }
+        })
+      : []
+    // On a steady line everything is typical, and the word would only crowd it.
+    const typicalSpot = varies && plot.lineHeight >= 12 ? plot.openSpot(textWidth(typicalName), labels) : null
+    return { labels, typicalSpot }
+  }, [extremes, plot, focus, width, curve, typicalName, locale])
+  if (!extremes) return null
+
   const read = (index: number) => formatReading(curve.samples[index]![focus], focus)
   const clamp = (x: number, text: string) => {
     const half = textWidth(text) / 2
     return Math.min(Math.max(x, half), Math.max(half, width - half))
   }
-  const typicalName = focus === "speed" ? "typical" : "average"
-  // When both ends read the same there is no fastest moment to point at.
-  const varies = read(extremes.fastest) !== read(extremes.slowest)
-  const labels = varies
-    ? [
-        { index: extremes.fastest, name: "fastest", strong: true },
-        { index: extremes.slowest, name: "slowest", strong: false },
-      ].map(({ index, name, strong }) => {
-        const point = plot.points[index]!
-        const text = `${read(index)} ${name}`
-        // Higher on the graph is fast for speed and slow for reply time, so side follows height.
-        const above = (focus === "speed") === strong
-        return { name, strong, value: read(index), point, x: clamp(point.x, text), y: point.y + (above ? -12 : 12), width: textWidth(text) }
-      })
-    : []
-  // On a steady line everything is typical, and the word would only crowd it.
-  const typicalSpot = varies && plot.lineHeight >= 12 ? plot.openSpot(textWidth(typicalName), labels) : null
   const hoveredMs = hovered == null ? null : curve.samples[hovered]!.ms
   const hoveredPoint = hovered == null ? null : plot.points[hovered]
   const hoveredX = hovered == null ? 0 : plot.x(hovered / Math.max(1, curve.samples.length - 1))

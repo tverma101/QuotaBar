@@ -189,13 +189,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     private func assertOldCacheReplay(hasSavedUsage: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let url = directory.appendingPathComponent("receipts.json")
-        defer {
-            let trash = Process()
-            trash.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-            trash.arguments = ["-v", directory.path]
-            try? trash.run()
-            trash.waitUntilExit()
-        }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let sparse: [String: Any] = ["kind": "metrics", "payload": ["usageIncomplete": true]]
         let http = HostedHTTP([
             prefix + "chats": [try chats(run())],
@@ -263,13 +257,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     func testCachePersistsOnlyReceiptsAndCannotCrossAccounts() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let url = directory.appendingPathComponent("receipts.json")
-        defer {
-            let trash = Process()
-            trash.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-            trash.arguments = ["-v", directory.path]
-            try? trash.run()
-            trash.waitUntilExit()
-        }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let http = HostedHTTP([
             prefix + "chats": [try chats(run())],
             prefix + "chats/chat-1/runs": [try page([run()])],
@@ -638,7 +626,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
                               runs: [self.makeCachedRun("run-0001", input: 500 + hook.commitCount)],
                               advanceChat: nil)
         }
-        let store = FreebuffHostedReceiptStore(path: path, sqlite: hook)
+        let store = FreebuffHostedReceiptStore(path: path, sqlite: hook, retryBackoffScale: 0)
         hook.reset(fireOnEveryAttempt: true)
         let http = HostedHTTP([
             "/session": [HTTPResponse(statusCode: 404, headers: [:], body: Data())]
@@ -671,13 +659,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     func testLegacyAssistantRowsWithoutMetricsKeepTheirCoverageGap() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            let trash = Process()
-            trash.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-            trash.arguments = ["-v", directory.path]
-            try? trash.run()
-            trash.waitUntilExit()
-        }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let db = directory.appendingPathComponent("history.db").path
         let sqlite = NativeSQLiteAccessor()
         try sqlite.execute(path: db, sql: """
@@ -697,13 +679,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     func testRealSQLiteCloudRequestIDIsDeduplicatedWithHostedReceipt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            let trash = Process()
-            trash.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-            trash.arguments = ["-v", directory.path]
-            try? trash.run()
-            trash.waitUntilExit()
-        }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let db = directory.appendingPathComponent("history.db").path
         let sqlite = NativeSQLiteAccessor()
         try sqlite.execute(path: db, sql: """
@@ -731,11 +707,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     }
 
     private func trash(_ directory: URL) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-        process.arguments = ["-v", directory.path]
-        try? process.run()
-        process.waitUntilExit()
+        try? FileManager.default.removeItem(at: directory)
     }
 
     /// Beyond both legacy ceilings (10,000 runs and the 8 MiB encoded JSON cache, which 10,500
@@ -1117,7 +1089,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
                               runs: [self.makeCachedRun("run-0001", input: 500 + hook.commitCount)],
                               advanceChat: nil)
         }
-        let store = FreebuffHostedReceiptStore(path: path, sqlite: hook)
+        let store = FreebuffHostedReceiptStore(path: path, sqlite: hook, retryBackoffScale: 0)
         hook.reset(fireOnEveryAttempt: true)
         XCTAssertThrowsError(try store.receipts(account: account)) { error in
             XCTAssertEqual(error as? FreebuffHostedReceiptStore.ReadError, .changingReceipts)

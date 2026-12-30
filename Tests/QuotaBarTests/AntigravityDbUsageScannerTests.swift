@@ -761,19 +761,14 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let fixture = try makeDatabaseDirectory()
         let timestamp = UInt64(now.timeIntervalSince1970)
         let metadata = antigravityStepMetadata(timestamp: timestamp).map { String(format: "%02x", $0) }.joined()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = [fixture.paths[0], "CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); " +
-            "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM rows WHERE n<129) " +
-            "INSERT INTO steps SELECT n, X'\(metadata)' FROM rows;"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, String(decoding: data, as: UTF8.self))
-        let index = try AntigravityStepTimestampIndex.load(path: fixture.paths[0], sqlite: NativeSQLiteAccessor())
+        let sqlite = NativeSQLiteAccessor()
+        try sqlite.execute(
+            path: fixture.paths[0],
+            sql: "CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); " +
+                "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM rows WHERE n<129) " +
+                "INSERT INTO steps SELECT n, X'\(metadata)' FROM rows;"
+        )
+        let index = try AntigravityStepTimestampIndex.load(path: fixture.paths[0], sqlite: sqlite)
         let generation = antigravityGenerationBlob(model: "gemini-3.6-flash", input: 10, output: 2, timestamp: nil)
         XCTAssertEqual(index.timestamp(for: generation), Int64(timestamp))
     }
@@ -922,7 +917,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             ]],
             transientStepMetadataProbePaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let scan = await scanner.scan(now: now, pricing: pricing)
         let result = try XCTUnwrap(scan)
@@ -942,7 +939,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             transientStepMetadataTimeoutPaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
 
@@ -960,7 +959,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             transientBatchTimeoutPaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
 
@@ -977,7 +978,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             failingStepMetadataOpenPaths: [fixture.paths[0]]
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
 
@@ -1014,7 +1017,8 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let fixture = try makeDatabaseDirectory()
         let scanner = AntigravityDbUsageScanner(
             sqlite: AntigravityFakeSQLite(failingPaths: [fixture.paths[0]]),
-            conversationsDirectory: { fixture.url.path }
+            conversationsDirectory: { fixture.url.path },
+            retryDelay: .zero
         )
 
         let result = await scanner.scanWithStatus(now: now, pricing: pricing)
@@ -1176,7 +1180,9 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             rowsByPath: [fixture.paths[0]: [.init(index: 0, blob: blob)]],
             touchPathAfterContentFingerprintQuery: 1
         )
-        let scanner = AntigravityDbUsageScanner(sqlite: sqlite, conversationsDirectory: { fixture.url.path })
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
+        )
 
         let result = await scanner.scan(now: now, pricing: pricing)
         let scan = try XCTUnwrap(result)
@@ -1816,7 +1822,8 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let scanner = AntigravityDbUsageScanner(
             sqlite: sqlite,
             conversationsDirectory: { fixture.url.path },
-            readFailureWarning: { _ in _ = recorder.next() }
+            readFailureWarning: { _ in _ = recorder.next() },
+            retryDelay: .zero
         )
 
         let firstResult = await scanner.scan(now: now, pricing: pricing)
@@ -1912,25 +1919,13 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
 
     func testProductionBatchSQLRunsAgainstRealSQLiteAndMarksTheLastPage() throws {
         let fixture = try makeDatabaseDirectory()
-        let sqlitePath = "/usr/bin/sqlite3"
-        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: sqlitePath))
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: sqlitePath)
-        process.arguments = [
-            fixture.paths[0],
-            "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
+        let accessor = NativeSQLiteAccessor()
+        try accessor.execute(
+            path: fixture.paths[0],
+            sql: "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
                 "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM rows WHERE n < 1099) " +
                 "INSERT INTO gen_metadata(idx, data) SELECT n, X'01' FROM rows;"
-        ]
-        let processOutput = Pipe()
-        process.standardOutput = processOutput
-        process.standardError = processOutput
-        try process.run()
-        let processData = processOutput.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, String(decoding: processData, as: UTF8.self))
-
-        let accessor = NativeSQLiteAccessor()
+        )
         let firstPayload = try XCTUnwrap(accessor.queryValue(
             path: fixture.paths[0],
             sql: AntigravityDbUsageScanner.dataSQL(after: -1)
@@ -1951,26 +1946,16 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
 
     func testProductionBatchSQLBudgetsGenerationAndStepMetadataTogether() throws {
         let fixture = try makeDatabaseDirectory()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = [
-            fixture.paths[0],
-            "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
+        let accessor = NativeSQLiteAccessor()
+        try accessor.execute(
+            path: fixture.paths[0],
+            sql: "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB NOT NULL); " +
                 "CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); " +
                 "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM rows WHERE n < 1023) " +
                 "INSERT INTO gen_metadata(idx, data) SELECT n, zeroblob(8192) FROM rows; " +
                 "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM rows WHERE n < 1023) " +
                 "INSERT INTO steps(idx, metadata) SELECT n, zeroblob(8192) FROM rows;"
-        ]
-        let processOutput = Pipe()
-        process.standardOutput = processOutput
-        process.standardError = processOutput
-        try process.run()
-        let processData = processOutput.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, String(decoding: processData, as: UTF8.self))
-
-        let accessor = NativeSQLiteAccessor()
+        )
         let firstPayload = try XCTUnwrap(accessor.queryValue(
             path: fixture.paths[0],
             sql: AntigravityDbUsageScanner.dataSQL(after: -1, includeStepMetadata: true)
@@ -2157,7 +2142,7 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
             ))]
         ])
         let scanner = AntigravityDbUsageScanner(
-            sqlite: sqlite, conversationsDirectory: { fixture.url.path }
+            sqlite: sqlite, conversationsDirectory: { fixture.url.path }, retryDelay: .zero
         )
         let initial = await scanner.scan(now: now, pricing: pricing)
         XCTAssertNil(initial?.unmeasuredUsageDays)
@@ -2261,6 +2246,7 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         )
         let scanner = AntigravityDbUsageScanner(
             sqlite: sqlite, conversationsDirectory: { fixture.url.path },
+            retryDelay: .zero,
             projectOversized: { _, _, _ in nil }
         )
         _ = await scanner.scan(now: now, pricing: pricing)

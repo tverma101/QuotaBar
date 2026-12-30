@@ -51,13 +51,12 @@ final class ReduceAnimationsSettingTests: XCTestCase {
         }
     }
 
-    func testSettingsChromeOnlyMountsWhileItsPageIsVisibleOrSliding() {
-        XCTAssertTrue(DashboardView.settingsChromeIsVisible(pages: [.settings]))
-        XCTAssertTrue(DashboardView.settingsChromeIsVisible(pages: [.dashboard, .settings]))
-        XCTAssertTrue(DashboardView.settingsChromeIsVisible(pages: [.customize, .settings]))
-        XCTAssertFalse(DashboardView.settingsChromeIsVisible(pages: [.dashboard]))
-        XCTAssertFalse(DashboardView.settingsChromeIsVisible(pages: [.customize]))
-        XCTAssertFalse(DashboardView.settingsChromeIsVisible(pages: [.dashboard, .customize]))
+    func testSharedFooterOnlyReservesSpaceOnUsageAndHistory() {
+        XCTAssertTrue(PopoverScreen.dashboard.showsFooter)
+        XCTAssertTrue(PopoverScreen.history.showsFooter)
+        XCTAssertFalse(PopoverScreen.generationSpeed.showsFooter)
+        XCTAssertFalse(PopoverScreen.customize.showsFooter)
+        XCTAssertFalse(PopoverScreen.settings.showsFooter)
     }
 
     func testNormalMotionKeepsScreenTransitionPagerUntilCompletion() {

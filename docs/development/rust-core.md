@@ -88,7 +88,7 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
   source instead of a JSON array per reply. Each 28-byte little-endian point carries finish (i64),
   duration (u32), output tokens (i64), model index (u32), and writing time (u32), in that order.
   Swift also accepts legacy arrays; Windows keeps the arrays. Every Token Speed cache,
-  including Muse's scanners, is dropped by `unloadTimingCaches` once the screen has been idle for ten
+  including the Muse and Grok Build scanners, is dropped by `unloadTimingCaches` once the screen has been idle for ten
   minutes, and by `unloadCaches` when macOS reports memory pressure. The rows stay in the scan store.
 
 Shared engine infrastructure:

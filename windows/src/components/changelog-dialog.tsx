@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { Loader2, ChevronRight, ExternalLink as ExternalLinkIcon } from "lucide-react"
 import { useChangelog } from "@/hooks/use-changelog"
 import { Button } from "@/components/ui/button"
@@ -175,7 +175,18 @@ function SimpleMarkdown({ content }: { content: string }) {
   )
 }
 
-export function ChangelogDialog({ currentVersion, onBack, onClose }: ChangelogDialogProps) {
+export function ChangelogDialog(props: ChangelogDialogProps) {
+  const [attempt, setAttempt] = useState(0)
+  return (
+    <ChangelogDialogContent
+      key={attempt}
+      {...props}
+      onRetry={() => setAttempt((count) => count + 1)}
+    />
+  )
+}
+
+function ChangelogDialogContent({ currentVersion, onBack, onClose, onRetry }: ChangelogDialogProps & { onRetry: () => void }) {
   const { releases, loading, error } = useChangelog(currentVersion)
 
   useEffect(() => {
@@ -222,7 +233,7 @@ export function ChangelogDialog({ currentVersion, onBack, onClose }: ChangelogDi
             <div className="h-full flex flex-col items-center justify-center text-center p-4">
               <span className="text-destructive text-sm font-medium mb-1">Failed to load release notes</span>
               <span className="text-xs text-muted-foreground mb-4">{error}</span>
-              <Button size="xs" variant="outline" onClick={() => window.location.reload()}>
+              <Button size="xs" variant="outline" onClick={onRetry}>
                 Try again
               </Button>
             </div>

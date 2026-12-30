@@ -9,25 +9,47 @@ import {
 
 const CURRENCY_SAMPLE_USD = 12.4
 
-export function formatCurrencyOptionLabel(
-  code: DisplayCurrencyCode,
-  locale?: string,
-): string {
-  const intlLocale = locale ?? getEffectiveIntlLocale()
+const currencyNameCache = new Map<string, string>()
+const currencySampleFormatCache = new Map<string, Intl.NumberFormat>()
+
+function currencyDisplayName(intlLocale: string, code: DisplayCurrencyCode): string {
+  const key = `${intlLocale}|${code}`
+  const cached = currencyNameCache.get(key)
+  if (cached !== undefined) return cached
   let name: string = code
   try {
     name = new Intl.DisplayNames([intlLocale], { type: "currency" }).of(code) ?? code
   } catch {
     // keep code
   }
+  currencyNameCache.set(key, name)
+  return name
+}
+
+function currencySampleFormat(intlLocale: string, code: DisplayCurrencyCode): Intl.NumberFormat {
+  const key = `${intlLocale}|${code}`
+  let formatter = currencySampleFormatCache.get(key)
+  if (!formatter) {
+    const fractionDigits = currencyFractionDigits(code)
+    formatter = new Intl.NumberFormat(intlLocale, {
+      style: "currency",
+      currency: code,
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+    })
+    currencySampleFormatCache.set(key, formatter)
+  }
+  return formatter
+}
+
+export function formatCurrencyOptionLabel(
+  code: DisplayCurrencyCode,
+  locale?: string,
+): string {
+  const intlLocale = locale ?? getEffectiveIntlLocale()
+  const name = currencyDisplayName(intlLocale, code)
   const converted = convertFromUsd(CURRENCY_SAMPLE_USD, code)
-  const fractionDigits = currencyFractionDigits(code)
-  const sample = new Intl.NumberFormat(intlLocale, {
-    style: "currency",
-    currency: code,
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-  }).format(converted)
+  const sample = currencySampleFormat(intlLocale, code).format(converted)
   return `${code} · ${name} (${sample})`
 }
 

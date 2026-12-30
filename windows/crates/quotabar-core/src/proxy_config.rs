@@ -107,15 +107,20 @@ fn load_and_resolve_proxy() -> Option<ResolvedProxy> {
 }
 
 pub fn redact_proxy_url(url: &str) -> String {
-    if let Some(at_pos) = url.find('@') {
-        if let Some(scheme_end) = url.find("://") {
-            let userinfo_start = scheme_end + 3;
-            format!("{}***@{}", &url[..userinfo_start], &url[at_pos + 1..])
-        } else {
-            format!("***@{}", &url[at_pos + 1..])
-        }
-    } else {
-        url.to_string()
+    let (scheme, rest) = match url.find("://") {
+        Some(idx) => (&url[..idx + 3], &url[idx + 3..]),
+        None => ("", url),
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    match authority.rfind('@') {
+        Some(at_pos) => format!(
+            "{}***@{}{}",
+            scheme,
+            &authority[at_pos + 1..],
+            &rest[authority_end..]
+        ),
+        None => url.to_string(),
     }
 }
 
@@ -136,5 +141,12 @@ mod tests {
     fn redact_proxy_url_without_credentials() {
         let url = "http://127.0.0.1:10808";
         assert_eq!(redact_proxy_url(url), url);
+    }
+
+    #[test]
+    fn redact_proxy_url_hides_unencoded_at_and_keeps_path() {
+        let url = "http://user:p@ss@proxy.local:8080/path?email=a@b.test";
+        let redacted = redact_proxy_url(url);
+        assert_eq!(redacted, "http://***@proxy.local:8080/path?email=a@b.test");
     }
 }

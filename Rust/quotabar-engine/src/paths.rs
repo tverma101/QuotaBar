@@ -86,7 +86,7 @@ fn default_app_data(home: &Path) -> PathBuf {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/share"))
-            .join("quotabar")
+            .join("com.tverma101.quotabar")
     }
 }
 

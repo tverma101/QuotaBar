@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Info } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GroupCard } from "@/components/modern/mac-ui"
@@ -6,11 +6,13 @@ import { PeriodSegments } from "@/components/modern/period-segments"
 import { SpendHero } from "@/components/modern/spend-hero"
 import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import type { UsageDailyRow } from "@/lib/usage-daily"
-import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
+import { formatCompactMoney, formatCountNumber, formatMoney, getEffectiveIntlLocale } from "@/lib/locale-format"
 import { formatCompactTokens } from "@/lib/usage-history-summary"
 import {
   TOKEN_TIMELINE_RANGES,
-  buildTokenTimeline,
+  indexTokenTimeline,
+  selectedUsageRows,
+  tokenTimelineFromIndex,
   isSaturatedTokenCount,
   timelineDayKey,
   tokenTimelineRows,
@@ -20,6 +22,10 @@ import {
 } from "@/lib/history-token-timeline"
 import { TOTAL_SPEND_METRIC_TITLE, adaptiveTotalSpendColor } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
+import { CopyUsageCard } from "@/components/modern/copy-usage-card"
+import { historyShareChart, spendShareCard } from "@/lib/usage-share-card"
+import { providerFamily } from "@/lib/provider-family"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 // Keep even a long, dense chart's narrowest columns individually visible. The outer
 // viewport scrolls rather than squeezing columns down to a handful of subpixels.
@@ -77,8 +83,21 @@ function anchorPosition(chart: HTMLElement, content: HTMLElement, anchor: Scroll
   return chart.scrollLeft + rect.left - viewportEdge(chart) + offset
 }
 
-const dateLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
-const monthYearLabel = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" })
+type DateLabels = { day: Intl.DateTimeFormat; monthYear: Intl.DateTimeFormat }
+const dateLabelsByLocale = new Map<string, DateLabels>()
+
+function dateLabels(): DateLabels {
+  const locale = getEffectiveIntlLocale()
+  let labels = dateLabelsByLocale.get(locale)
+  if (!labels) {
+    labels = {
+      day: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }),
+      monthYear: new Intl.DateTimeFormat(locale, { month: "short", year: "numeric" }),
+    }
+    dateLabelsByLocale.set(locale, labels)
+  }
+  return labels
+}
 
 const RANGE_CAPTION: Record<Exclude<TokenTimelineRange, "All Time">, string> = {
   "30 Days": "Last 30 Days",
@@ -89,8 +108,8 @@ const INFO_NOTE =
   "Dollar totals are estimates where a provider records no cost; known subtotals are shown when cost data is incomplete. Saturated token totals are lower bounds."
 
 function bucketLabel(bucket: TokenTimelineBucket): string {
-  const start = dateLabel.format(bucket.date)
-  const end = dateLabel.format(bucket.end)
+  const start = dateLabels().day.format(bucket.date)
+  const end = dateLabels().day.format(bucket.end)
   return start === end ? start : `${start} – ${end}`
 }
 
@@ -110,12 +129,19 @@ function parseDayKey(key: string): Date {
   return new Date(y, m - 1, d)
 }
 
-export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day: number }) {
+export function HistoryTokenTimeline({
+  rows, day, providerName, children,
+}: {
+  rows: UsageDailyRow[]
+  day: number
+  providerName?: (id: string) => string
+  children?: (rows: UsageDailyRow[], title: string, pinned: boolean) => ReactNode
+}) {
   const { focus: metric, swapFocus } = useSpendFocus()
   const [range, setRange] = useState<TokenTimelineRange>("All Time")
   // Selection is keyed by bucket start date so a data refresh cannot silently
   // retarget an index-based pin, hover, or focus to a different bucket.
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null)
+  const [pin, setPin] = useState<{ key: string; end: number } | null>(null)
   const [hoverKey, setHoverKey] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const columnRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -128,25 +154,23 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const geometryRef = useRef<ChartGeometry | null>(null)
 
   const clearSelection = () => {
-    setPinnedKey(null)
+    setPin(null)
     setHoverKey(null)
     setFocusKey(null)
   }
 
-  // A refresh (new rows or day) rebuilds every bucket; drop stale selection.
-  useEffect(() => {
-    clearSelection()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, day, range, metric])
-
-  const timeline = useMemo(() => buildTokenTimeline(rows, new Date(day), range), [rows, day, range])
+  const index = useMemo(() => indexTokenTimeline(rows, new Date(day)), [rows, day])
+  const timeline = useMemo(() => tokenTimelineFromIndex(index, range), [index, range])
   const last = Math.max(0, timeline.buckets.length - 1)
-  const indexForKey = (key: string | null): number | null => {
-    if (key == null) return null
-    const index = timeline.buckets.findIndex((bucket) => timelineDayKey(bucket.date) === key)
-    return index >= 0 ? index : null
-  }
-  const pinnedIndex = indexForKey(pinnedKey)
+  const indices = useMemo(() => new Map(timeline.buckets.map((bucket, index) => [timelineDayKey(bucket.date), index])), [timeline])
+  const indexForKey = (key: string | null): number | null => key === null ? null : indices.get(key) ?? null
+  // A refreshed day keeps its pin. A daily/weekly regroup must not silently
+  // repurpose a pin for a different span with the same start date.
+  const candidate = indexForKey(pin?.key ?? null)
+  const pinnedIndex = candidate != null && timeline.buckets[candidate].end.getTime() === pin?.end ? candidate : null
+  useEffect(() => {
+    if (pin && pinnedIndex == null) setPin(null)
+  }, [pin, pinnedIndex])
   const hoverIndex = indexForKey(hoverKey)
   const focusIndex = indexForKey(focusKey)
   const orderedProviders = useMemo(() => {
@@ -178,6 +202,9 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     ? tokenTimelineSpan(timeline, hoverIndex, metric)
     : null
   const activeBucket = active == null ? null : timeline.buckets[active]
+  const showDetails = Boolean(children)
+  const detailRows = useMemo(() => showDetails ? selectedUsageRows(index, range, activeBucket) : [],
+    [showDetails, index, range, activeBucket])
   // The pinned bucket wins the tab stop over a stale focus position.
   const tabStop = hoverIndex ?? pinnedIndex ?? focusIndex ?? last
   const empty = !timeline.providers.some((provider) => provider.tokens > 0 || (provider.costUsd ?? 0) > 0)
@@ -249,7 +276,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const rangeCaption =
     range === "All Time"
       ? timeline.firstUsageDayKey
-        ? `Since ${monthYearLabel.format(parseDayKey(timeline.firstUsageDayKey))}`
+        ? `Since ${dateLabels().monthYear.format(parseDayKey(timeline.firstUsageDayKey))}`
         : "All Time"
       : RANGE_CAPTION[range]
 
@@ -260,12 +287,13 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const legend = tokenTimelineRows(timeline, active, metric, (id) => colors.get(id) ?? adaptiveTotalSpendColor(id))
   const exact = [
     totals.cost ? `${totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}` : null,
-    totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${totals.tokens.value.toLocaleString()} tokens` : null,
+    totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${formatCountNumber(totals.tokens.value)} tokens` : null,
   ].filter((part) => part != null).join(" · ")
 
   const periodPicker = <PeriodSegments options={TOKEN_TIMELINE_RANGES} selected={range} onSelect={changeRange} />
 
   return (
+    <>
     <section className="space-y-[4px]">
       <header className="flex items-center gap-1.5 px-[8px]">
         <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
@@ -283,6 +311,16 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
             {info}
           </TooltipContent>
         </Tooltip>
+        {!empty ? (
+          <CopyUsageCard label="Copy Usage History Screenshot" card={() => spendShareCard({
+            title: "Usage History",
+            period: activeBucket ? bucketLabel(activeBucket) : rangeCaption,
+            totals, rows: legend, focus: metric,
+            chart: historyShareChart(activeBucket ? [activeBucket] : timeline.buckets, metric, colors),
+            nameFor: (row) => useAppPreferencesStore.getState().showAccountIdentity
+              ? row.name : providerName?.(row.id) ?? providerFamily(row.id),
+          })} />
+        ) : null}
       </header>
       <GroupCard className="px-[14px] py-[12px]">
         {empty ? (
@@ -357,7 +395,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                           setFocusKey(bucketKey)
                         }}
                         onBlur={() => setHoverKey((current) => (current === bucketKey ? null : current))}
-                        onClick={() => setPinnedKey((current) => (current === bucketKey ? null : bucketKey))}
+                        onClick={() => setPin(pinnedIndex === index ? null : { key: bucketKey, end: bucket.end.getTime() })}
                         onKeyDown={(event) => {
                           const delta =
                             event.key === "ArrowLeft" || event.key === "ArrowDown"
@@ -406,11 +444,16 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                     : [costText(hoverReadout), tokensText(hoverReadout)]
                   ).filter((part) => part != null).join(" · ")}
                 </span>
+              ) : activeBucket ? (
+                <button type="button" className="rounded text-[12px] font-medium text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={clearSelection}>Back to {range}</button>
               ) : null}
             </div>
           </SpendHero>
         )}
       </GroupCard>
     </section>
+    {children?.(detailRows, activeBucket ? bucketLabel(activeBucket) : rangeCaption, !!activeBucket)}
+    </>
   )
 }

@@ -28,6 +28,14 @@ Open **Customize → Codex → Manage Accounts → Add Codex Account…**. Quota
 Your login works for the card this way: QuotaBar reads the account's own Codex home and, while that home's credential is alive, uses it. If the router pool's stored session for your account is stale or revoked (the router only rotates it while it is running), QuotaBar falls back to the same account's CLI session at `~/.codex/auth.json` — the file `codex login` maintains — instead of showing a dead card. A different account's CLI session is never borrowed; the fallback is identity-checked like every other source.
 
 The pooled card flags an exhausted Weekly limit even when that account's Session meter has room left. The **Resets** row groups connected accounts' reset credits. Select an account to see its own credits and expirations.
+The pooled card's spend periods and usage trend include local history from all accounts shown on the card.
+
+QuotaBar keeps verified Free accounts linked in the background for 30 days. Their quota meters and
+menu-bar rows stay hidden. Their saved usage still counts in Usage History and Total Spend, including
+after the link expires. If QuotaBar detects an upgrade before expiry, the account returns to the
+dashboard with its saved layout. At expiry, the link stops checking the account. Use
+`quotabar accounts list` to see its expiry or `quotabar accounts restore codex
+<account-id>` to check an expired link again. QuotaBar leaves the Codex login and files in place.
 
 With two or more Router account homes, each account scans the shared `~/.codex` tree for rollouts tagged with its own creator ID. Only the default login includes untagged files. This includes direct sessions that bypass Router, even when their account has no rollouts in its private folder.
 
@@ -113,6 +121,11 @@ To add another Codex account on Windows, open **Codex Accounts** in General Sett
 executable available on PATH. Codex writes its own login to a separate home; QuotaBar connects the
 home only after it identifies the signed-in account. Removing the card does not delete the home
 or its history.
+
+If a registered Windows login expires, QuotaBar can still show measured tokens from that
+account's own local logs. Sign in again to see current limits. QuotaBar checks the account
+before and after reading the logs and drops the result if the login changes. With **Save History**
+on, these local totals also remain available in History. An expired login creates no quota sample.
 
 **Auto-Use Expiring Codex Resets** is off by default. When enabled in Settings, QuotaBar checks
 verified Codex accounts and may use a matching credit in the final minute before expiry.

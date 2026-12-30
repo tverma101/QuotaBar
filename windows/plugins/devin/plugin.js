@@ -2,12 +2,13 @@
   var CLOUD_SERVICE = "exa.seat_management_pb.SeatManagementService"
   var DEFAULT_API_SERVER_URL = "https://server.codeium.com"
   var CLOUD_COMPAT_VERSION = "1.108.2"
-  // Devin CLI: ~/.local/share/devin/ (Linux/macOS); %LOCALAPPDATA%\devin\ on Windows.
+  // Windows uses Roaming AppData first. Keep older Local AppData and Unix paths as fallbacks.
   // Legacy cognition CLI dir kept during migration (docs.devin.ai/cli/changelog/stable).
   var CREDENTIALS_PATHS = [
     "~/.local/share/devin/credentials.toml",
     "~/AppData/Local/devin/credentials.toml",
     "~/.local/share/cognition/credentials.toml",
+    "~/AppData/Local/cognition/credentials.toml",
   ]
   // Devin Desktop FAQ: Devin app data under Devin/; legacy Windsurf/ still read.
   var APP_STATE_VARIANTS = [
@@ -135,8 +136,17 @@
   }
 
   function resolveCredentialsPath(ctx) {
+    if (ctx.app.platform === "windows" && typeof ctx.host.fs.firstExistingAppSupport === "function") {
+      var roaming = ctx.host.fs.firstExistingAppSupport("devin/credentials.toml")
+      if (roaming) return roaming
+    }
     var local = ctx.host.env.get("LOCALAPPDATA")
-    var paths = local ? [local + "/devin/credentials.toml"].concat(CREDENTIALS_PATHS) : CREDENTIALS_PATHS
+    var paths = local
+      ? [
+          local + "/devin/credentials.toml",
+          local + "/cognition/credentials.toml",
+        ].concat(CREDENTIALS_PATHS)
+      : CREDENTIALS_PATHS
     if (ctx.host.fs && typeof ctx.host.fs.firstExisting === "function") {
       var found = ctx.host.fs.firstExisting(paths)
       if (found) return found
@@ -160,7 +170,8 @@
   }
 
   function loadCredentialsFile(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+    const saved = ctx.util.providerApiKey && ctx.util.providerApiKey()
+    const providerKey = typeof saved === "string" ? saved.trim() : ""
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return {
@@ -168,6 +179,9 @@
         apiServerUrl: null,
         source: "provider-account",
       }
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "devin") {
+      throw "No saved Devin API key for this account."
     }
     var credentialsPath = resolveCredentialsPath(ctx)
     if (!credentialsPath) return null
@@ -436,7 +450,8 @@
 
   function probe(ctx) {
     // The host only exposes machine-local history on the base Devin card.
-    const daily = ctx.host.devin ? ctx.util.tryParseJson(ctx.host.devin.history()) : []
+    const ownsHistory = !ctx.account?.instanceId || ctx.account.instanceId === "devin"
+    const daily = ownsHistory && ctx.host.devin ? ctx.util.tryParseJson(ctx.host.devin.history()) : []
     let output
     try {
       output = probeQuota(ctx)

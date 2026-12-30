@@ -75,7 +75,9 @@ pub fn visit_gateway_usage(
             Ok(value as i64)
         };
         let input = count(1)?;
-        let output = count(2)? + count(5)?;
+        // Output already includes reasoning (column 5), which is only validated here.
+        let output = count(2)?;
+        count(5)?;
         let cache_read = count(3)?;
         let cache_write_5m = count(4)?;
         let cost = row
@@ -201,8 +203,8 @@ mod tests {
             insert(
                 100.0,
                 0.0,
-                0.0,
                 37.0,
+                30.0,
                 "0.25",
                 "NULL",
                 "'https://opencode.ai/zen/v1'",
@@ -270,7 +272,7 @@ mod tests {
         assert_eq!(rows[0].recorded_cost, Some(0.25));
         assert!(rows[0].in_progress);
         assert!(rows[1].go);
-        assert_eq!(rows[1].tokens.output, 7);
+        assert_eq!(rows[1].tokens.output, 3);
         assert!(!rows[1].in_progress);
         assert!(!rows[2].go);
         assert!(rows[3].go);

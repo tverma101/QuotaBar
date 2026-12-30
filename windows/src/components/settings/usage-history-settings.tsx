@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -15,7 +15,19 @@ import {
 } from "@/lib/settings"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import type { UsageHistoryRow } from "@/lib/usage-history"
+import { formatCountNumber, getEffectiveIntlLocale } from "@/lib/locale-format"
 import { cn } from "@/lib/utils"
+
+const timestampFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function formatTimestamp(ms: number, locale: string): string {
+  let formatter = timestampFormatters.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale)
+    timestampFormatters.set(locale, formatter)
+  }
+  return formatter.format(ms)
+}
 
 /** Saved-history state and actions, shared by the Classic and Modern Settings. */
 export function useUsageHistorySettings() {
@@ -27,18 +39,22 @@ export function useUsageHistorySettings() {
   const [msg, setMsg] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const requestSeq = useRef(0);
 
   const reload = useCallback(async () => {
     if (!isTauri()) return;
+    const seq = ++requestSeq.current;
     setMsg(null);
     try {
       const [data, daily] = await Promise.all([
         invoke<UsageHistoryRow[]>("list_usage_history", { limit: 500 }),
         invoke<UsageDailyRow[]>("list_usage_daily", { days: 60 }),
       ]);
+      if (seq !== requestSeq.current) return;
       setRows(data ?? []);
       setDailyRows(daily ?? []);
     } catch (e) {
+      if (seq !== requestSeq.current) return;
       console.error("list_usage_history:", e);
       setMsg(e instanceof Error ? e.message : String(e));
     }
@@ -122,9 +138,17 @@ export function useUsageHistorySettings() {
   };
 
   const clear = async () => {
-    if (!window.confirm("Delete all saved usage history on this device?")) return;
+    if (!isTauri()) return;
     try {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      if (!(await confirm("Delete all saved usage history on this device?", {
+        title: "Clear History",
+        kind: "warning",
+      }))) return;
       await invoke("clear_usage_history");
+      // Drop any reload that started before the clear finished so it cannot
+      // repopulate the panel with rows that no longer exist.
+      requestSeq.current += 1;
       setRows([]);
       setDailyRows([]);
     } catch (e) {
@@ -151,6 +175,9 @@ export function UsageHistoryDetails({
   showAccountIdentity: boolean
 }) {
   const [chartInstanceFilter, setChartInstanceFilter] = useState<string>("all")
+  // The same numbers as the account filter, so a hidden name still matches its rows.
+  const accountNumber = (id: string) => instanceIdsForChart.indexOf(id) + 1;
+  const locale = getEffectiveIntlLocale()
   const instanceIdsForChart = useMemo(() => {
     const ids = new Set([
       ...usageHistoryInstanceOptions(rows),
@@ -232,11 +259,13 @@ export function UsageHistoryDetails({
                   rows.map((r) => (
                     <tr key={r.id} className="border-t border-border/60">
                       <td className="p-2 whitespace-nowrap font-mono">
-                        {new Date(r.capturedAtMs).toLocaleString()}
+                        {formatTimestamp(r.capturedAtMs, locale)}
                       </td>
                       <td className="p-2">
-                        <div className="font-medium">{r.displayName}</div>
-                        <div className="text-muted-foreground">{r.instanceId}</div>
+                        <div className="font-medium">
+                          {showAccountIdentity ? r.displayName : `Account ${accountNumber(r.instanceId)}`}
+                        </div>
+                        {showAccountIdentity ? <div className="text-muted-foreground">{r.instanceId}</div> : null}
                       </td>
                       <td className="p-2 align-top">
                         <div className="tabular-nums font-medium text-foreground">
@@ -245,8 +274,8 @@ export function UsageHistoryDetails({
                         <div className="mt-1 space-y-0.5 text-muted-foreground font-normal normal-case">
                           {r.inputTokens != null || r.outputTokens != null ? (
                             <div>
-                              In {r.inputTokens != null ? r.inputTokens.toLocaleString() : "—"} · Out{" "}
-                              {r.outputTokens != null ? r.outputTokens.toLocaleString() : "—"}
+                              In {r.inputTokens != null ? formatCountNumber(r.inputTokens) : "—"} · Out{" "}
+                              {r.outputTokens != null ? formatCountNumber(r.outputTokens) : "—"}
                             </div>
                           ) : null}
                           {r.cost != null ? (

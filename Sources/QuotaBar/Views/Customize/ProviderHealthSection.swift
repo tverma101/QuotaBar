@@ -6,7 +6,7 @@ struct ProviderHealthSection: View {
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
-        let providers = layout.orderedProviderIDs().compactMap { id -> Provider? in
+        let providers = layout.presentedProviderIDs().compactMap { id -> Provider? in
             guard layout.isProviderEnabled(id), dataStore.headerNotice(for: id) != nil else { return nil }
             return layout.provider(id: id)
         }

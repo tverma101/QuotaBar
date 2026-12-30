@@ -22,9 +22,14 @@ it("provides Customize and undo shortcuts without overriding input or dialog con
   const onUndo = vi.fn()
   const onCustomizeShortcut = vi.fn()
   const onBack = vi.fn()
+  const onHome = vi.fn()
+  const onOpenHistory = vi.fn()
+  const onOpenSpeed = vi.fn()
+  const onRefresh = vi.fn()
+  const onQuickActions = vi.fn()
   renderHook(() => useModernPanel({
     panelRef: createRef(), contentRef: createRef(), screenKey: "customize",
-    canGoBack: true, showAbout: false, onBack, onHome: vi.fn(), onOpenSettings: vi.fn(),
+    canGoBack: true, showAbout: false, onBack, onHome, onOpenHistory, onOpenSpeed, onRefresh, onQuickActions, onOpenSettings: vi.fn(),
     onShowAbout: vi.fn(), onUndo, onCustomizeShortcut,
   }))
   render(<><input aria-label="Account Label" /><button type="button">Open Provider</button>
@@ -41,6 +46,20 @@ it("provides Customize and undo shortcuts without overriding input or dialog con
   expect(onUndo).toHaveBeenCalledTimes(1)
   expect(onCustomizeShortcut).toHaveBeenCalledTimes(1)
   expect(onBack).not.toHaveBeenCalled()
+
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "k", ctrlKey: true })
+  fireEvent.keyDown(document.body, { key: "k", ctrlKey: true, shiftKey: true })
+  fireEvent.keyDown(document.body, { key: "k", ctrlKey: true, isComposing: true })
+  expect(onQuickActions).not.toHaveBeenCalled()
+  fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })
+  expect(onQuickActions).toHaveBeenCalledOnce()
+  for (const key of ["1", "2", "3", "r"]) fireEvent.keyDown(document.body, { key, ctrlKey: true })
+  expect(onHome).toHaveBeenCalledTimes(1)
+  expect(onOpenHistory).toHaveBeenCalledTimes(1)
+  expect(onOpenSpeed).toHaveBeenCalledTimes(1)
+  expect(onRefresh).toHaveBeenCalledTimes(1)
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "3", ctrlKey: true })
+  expect(onOpenSpeed).toHaveBeenCalledTimes(1)
 
   fireEvent.keyDown(document.body, { key: "Escape" })
   expect(onBack).toHaveBeenCalledTimes(1)

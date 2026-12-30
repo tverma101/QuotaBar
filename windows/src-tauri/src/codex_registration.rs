@@ -126,7 +126,27 @@ fn run_sign_in(app_data: PathBuf, label: String) -> Result<RegisteredCodexAccoun
         .ok_or("Install the official Codex CLI and make its executable available on PATH.")?;
     let home = app_data.join("Codex Accounts").join(format!("Account-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&home).map_err(|_| "Could not create a Codex account home.")?;
-    let mut child = login_command(&executable, &home).spawn()
+    let outcome = finish_sign_in(&executable, &home, &app_data, &label, &cancel);
+    if outcome.is_err() {
+        // A failed or cancelled sign-in leaves partial credentials in an unused home.
+        if let Err(error) = std::fs::remove_dir_all(&home) {
+            log::warn!(
+                "Could not remove the unused Codex account home {}: {error}",
+                home.display()
+            );
+        }
+    }
+    outcome
+}
+
+fn finish_sign_in(
+    executable: &Path,
+    home: &Path,
+    app_data: &Path,
+    label: &str,
+    cancel: &AtomicBool,
+) -> Result<RegisteredCodexAccount, String> {
+    let mut child = login_command(executable, home).spawn()
         .map_err(|_| "Could not start the official Codex CLI.")?;
     let deadline = Instant::now() + Duration::from_secs(15 * 60);
     loop {
@@ -143,12 +163,12 @@ fn run_sign_in(app_data: PathBuf, label: String) -> Result<RegisteredCodexAccoun
             }
         }
     }
-    let inspected = CodexHome::inspect(&home)
+    let inspected = CodexHome::inspect(home)
         .map_err(|_| "Codex did not create an identifiable ChatGPT account. No account was added.")?;
     if cancel.load(Ordering::Acquire) {
         return Err("Codex sign-in was cancelled. No account was added.".into());
     }
-    register(&app_data, inspected, label)
+    register(app_data, inspected, label.to_string())
 }
 
 #[tauri::command]
@@ -159,6 +179,11 @@ pub(crate) async fn sign_in_to_codex(
     let dir = app_data_dir(&state)?;
     tauri::async_runtime::spawn_blocking(move || run_sign_in(dir, label)).await
         .map_err(|_| "Codex sign-in failed.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn is_codex_sign_in_active() -> Result<bool, String> {
+    SIGN_IN.lock().map(|active| active.is_some()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

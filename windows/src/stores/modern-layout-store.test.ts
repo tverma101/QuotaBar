@@ -124,4 +124,19 @@ describe("modern-layout-store descriptor sync", () => {
     expect(saveModernLayout).toHaveBeenCalledTimes(1)
     expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([])
   })
+
+  it("logs a failed background layout save", async () => {
+    vi.mocked(saveModernLayout).mockRejectedValueOnce(new Error("disk full"))
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    useModernLayoutStore.getState().setTrayFocusProvider("cursor")
+
+    await vi.waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Failed to save modern layout:",
+        expect.any(Error),
+      )
+    })
+    errorSpy.mockRestore()
+  })
 })

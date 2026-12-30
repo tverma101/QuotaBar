@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod client;
 mod incremental_db;
+pub mod locations;
 pub mod mapper;
 mod native_fold;
 pub mod scanner;

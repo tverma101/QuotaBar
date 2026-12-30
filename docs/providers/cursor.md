@@ -31,6 +31,14 @@ When macOS blocks the sign-in, choose **Request Keychain Access** on the Grok Bu
 **Customize → Provider Health**, then choose **Always Allow**. If a second Keychain item also needs
 access, use the button again after the first request finishes.
 
+### Encrypted Desktop Login
+
+Newer Grok Build desktop versions encrypt their login with the **Cursor Safe Storage** Keychain
+item. On macOS, QuotaBar decrypts the current access token and only reads it. It never renews or
+rewrites that login. If macOS needs permission, use **Request Keychain Access**, then choose
+**Always Allow**. When the token expires, open Grok Build so it can renew its login. If the login
+can't be read or is rejected, QuotaBar tries the Grok Bot and Cursor CLI logins.
+
 ### Grok Bot login
 
 If you sign in only through the Grok Bot app, QuotaBar reads Grok Bot's saved login when Cursor's
@@ -46,13 +54,33 @@ not replace that message.
 
 ## Spend history
 
-Today, Yesterday, Last 30 Days, and Usage Trend come from Cursor's usage export. QuotaBar requests its current 30-day CSV window, so Usage History can include only the rows Cursor returns in that export. Cached history is stamped with a one-way hash of the selected Cursor account subject or credential; the stamp keeps each account's saved history separate, so a switch never overwrites it. QuotaBar uses exported token counts and shared model pricing to estimate cost locally. Daily estimates keep sub-cent precision as they roll up into longer periods. Only displayed amounts are rounded. Cursor may label Grok Bot work as a product (`grok-bot-*` or legacy `sand-*`) without naming its serving model. QuotaBar keeps those rows in measured token totals, folds them into one **Grok Bot** row in the model breakdown, and does not guess which model ran: their cost stays unpriced, the period's dollar figure shows a lower-bound (≥) marker, and no unknown-model warning fires because the product name is known — only the price is missing. If a future export names the actual model, that model's row is priced normally. A model row no source can price at all still raises the unknown-model warning. The separate Grok Bot quota meter is unaffected. Genuine model rows such as `grok-4.7` continue to count and price normally. Cursor's export may occasionally arrive late, so the newest figures can lag behind current activity. Consecutive routine refreshes within five minutes reuse the last completed export when the account, local day, and pricing are unchanged — including across the short-lived history-scan worker — while **Refresh Now** always downloads a fresh export. If any row is malformed or contains a token count above 1 quadrillion, QuotaBar withholds that refresh's spend export rather than publishing a partial subtotal. A failed download, invalid export schema, or broken CSV structure likewise leaves spend history unavailable for that refresh. Each failure is recorded in the diagnostic log without including the exported usage data.
+Today, Yesterday, Last 30 Days, and Usage Trend come from Cursor's usage export. QuotaBar requests its current 30-day CSV window, so Usage History can include only the rows Cursor returns in that export. Cached history is stamped with a one-way hash of the selected Cursor account subject or credential; the stamp keeps each account's saved history separate, so a switch never overwrites it. QuotaBar uses exported token counts and shared model pricing to estimate cost locally. Daily estimates keep sub-cent precision as they roll up into longer periods. Only displayed amounts are rounded. Cursor may label Grok Bot work as a product (`grok-bot-*` or legacy `sand-*`) without naming its serving model. QuotaBar keeps those rows in measured token totals, folds them into one **Grok Bot** row in the model breakdown, and does not guess which model ran: their cost stays unpriced, the period's dollar figure shows a lower-bound (≥) marker, and the breakdown labels the product as unpriced. If a future export names the actual model, that model's row is priced normally. Hover over the spend value to inspect pricing coverage by model. The separate Grok Bot quota meter is unaffected. Genuine model rows such as `grok-4.7` continue to count and price normally. Cursor's export may occasionally arrive late, so the newest figures can lag behind current activity. Consecutive routine refreshes within five minutes reuse the last completed export when the account, local day, and pricing are unchanged — including across the short-lived history-scan worker — while **Refresh Now** always downloads a fresh export. If any row is malformed or contains a token count above 1 quadrillion, QuotaBar withholds that refresh's spend export rather than publishing a partial subtotal. A failed download, invalid export schema, or broken CSV structure likewise leaves spend history unavailable for that refresh. Each failure is recorded in the diagnostic log without including the exported usage data.
 
 The export only reaches back 30 days, so QuotaBar keeps the older days it has already recorded, separately for each account. If a refresh cannot find your login, or you switch accounts, its usage stays on the Grok Build card. Grok Build is always one card and one row in Total Spend and Usage History: limits come from the account you are signed in to, and usage covers every account you have used. To leave out the earlier accounts, run `quotabar customize history "grok build" exclude`. Usage saved under a login that doesn't name its account stays out until a refresh verifies that login again, because it could be counted twice.
 
 If the export rejects your login, QuotaBar renews the login and tries once more. If the export still fails, your limits keep updating, saved history stays, and Provider Health shows a notice.
 
 In Usage History, Reported Only uses dollar amounts supplied in the export's Cost column and leaves missing amounts blank. Local estimates remain separate.
+
+### Usage Without a Sign-In
+
+On macOS, QuotaBar also checks both generations of T3 Code's saved account exports and Cursor SDK
+runs in `~/.cursor/projects`. This includes older days and activity on a second Grok Build account,
+even when the current login works. Shared requests are counted once across provider instances. An SDK
+run is skipped when the export already covers that session and time.
+
+For each day the card uses the larger of the combined saved accounts and the local total. It never
+adds those two overlapping totals. If you exclude a saved account, QuotaBar also leaves out the
+machine-wide copy because it can contain that account. Local costs are estimates. Reported Only
+keeps the amounts and token coverage supplied by the account export.
+
+On Windows and Linux, local usage is a fallback when the export is unavailable. Without it,
+QuotaBar falls back to estimates from agent transcripts. Plan limits still need a working sign-in.
+
+## Token Speed
+
+[Token Speed](../dashboard.md#token-speed) times Grok Build model calls from T3 Code's provider
+logs. Cursor SDK runs without those logs are timed across the whole run. No sign-in is needed.
 
 ## Enterprise and team plans
 
@@ -78,6 +106,6 @@ The CSV reader scans UTF-8 bytes and decodes each field once. Quoted commas, emb
 escaped quotes, and Unicode text keep their original values; malformed exports still preserve the
 previous history.
 
-GLM 5.3 and GLM 5.3 Flash exports use both `glm-5.3` and `glm-5p3` spellings with Low, High, or Max effort suffixes. The pricing list resolves these names using [Cursor's published rates](https://cursor.com/docs/models/glm-5-3-flash), including its cache-read prices, so priced usage does not show an unknown-model warning.
+GLM 5.3 and GLM 5.3 Flash exports use both `glm-5.3` and `glm-5p3` spellings with Low, High, or Max effort suffixes. The pricing list resolves these names using [Cursor's published rates](https://cursor.com/docs/models/glm-5-3-flash), including its cache-read prices, so those rows contribute to the priced subtotal.
 
 Connect RPC on `api2.cursor.sh` (dashboard usage and `DashboardService/GetSandUsageStatus` for Grok Bot), combined REST fallback at `cursor.com/api/usage` and `cursor.com/api/usage-summary` for Enterprise/team accounts, Stripe balance at `cursor.com/api/auth/stripe`, and the usage-events CSV export at `cursor.com/api/dashboard/export-usage-events-csv`. The fallback combines the included request allowance with structured percentages and user-scoped on-demand spend; neither REST response is treated as the whole account snapshot by itself. The primary dashboard usage request refreshes the token and retries once after a 401/403; optional endpoint failures stay nonfatal when the other fallback response is usable and are recorded in the diagnostic log. Per-day spend imputation uses exported token counts and the shared [model pricing](../pricing.md): OpenRouter automatically supplies exact public route rates when they match, while curated aliases and Cursor-specific rates handle names such as `auto` and `composer-*` that OpenRouter does not list. These values estimate public model-rate cost and can differ from Cursor's actual subscription or invoice totals.

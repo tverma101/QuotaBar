@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import {
   buildTokenTimeline,
+  indexTokenTimeline,
+  selectedUsageRows,
+  tokenTimelineFromIndex,
   isSaturatedTokenCount,
   timelineDayKey,
   tokenTimelineSpan,
@@ -273,4 +276,24 @@ describe("token timeline", () => {
     expect(formatCompactMoney(34_500)).toBe("$34.5K")
     expect(formatCompactMoney(1_200_000)).toBe("$1.2M")
   })
+})
+
+it("uses the chart's actual calendar dates for every selection, including a short first week", () => {
+  const data = [0, 1, 6, 7, 29, 30, 89, 90, 91].map((offset, i) =>
+    row(i % 2 ? "codex" : "codex:work", timelineDayKey(new Date(2026, 11, 11 - offset)), i + 1,
+      { costUsd: i === 1 ? null : i, costIncomplete: i === 0 }))
+  data.push(row("invalid", "2026-02-30", 500), row("future", "2026-12-12", 500))
+  const index = indexTokenTimeline(data, now)
+  for (const range of ["30 Days", "90 Days", "All Time"] as const) {
+    const timeline = tokenTimelineFromIndex(index, range)
+    const selected = selectedUsageRows(index, range, null)
+    expect(selected.reduce((n, row) => n + row.totalTokens!, 0)).toBe(timeline.totalTokens)
+    expect(timeline.costIsLowerBound).toBe(true)
+    for (const bucket of timeline.buckets) {
+      const rows = selectedUsageRows(index, range, bucket)
+      expect(rows.reduce((n, row) => n + row.totalTokens!, 0)).toBe(bucket.values.get("codex") ?? 0)
+      expect(rows.reduce((n, row) => n + (row.costUsd ?? 0), 0)).toBe(bucket.costUsd ?? 0)
+      expect(bucket.costIsLowerBound).toBe(rows.some(row => row.costIncomplete || row.costUsd == null))
+    }
+  }
 })

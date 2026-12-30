@@ -46,7 +46,7 @@ struct WidgetData: Hashable {
     var showsResetExpiries: Bool = false
     /// Names of models this period's spend used that the pricing sources can't price. Their usage is
     /// left out of the displayed total, so the period's figures can be understated.
-    /// Drives the label warning triangle and its hover list. Empty for every other row.
+    /// Retains pricing detail for periods without a model breakdown. Empty for every other row.
     var unknownModels: [String] = []
     /// Period-scoped model spend/tokens for the Today / Yesterday / Last 30 Days hover popover. Nil for
     /// non-spend rows and for periods where the provider has no model-level data.
@@ -528,19 +528,10 @@ struct WidgetData: Hashable {
         return ([header] + entries).joined(separator: "\n")
     }
 
-    /// True when this period's spend used at least one model the pricing manifest can't price, so its
-    /// dollar figure is incomplete. Drives the label warning triangle on the Cursor spend tiles.
-    var hasUnknownModels: Bool {
-        hasData && !unknownModels.isEmpty
-    }
-
-    /// Hover copy for the unknown-model warning triangle. Singular/plural header, model names, and a
-    /// note that any displayed dollar subtotal includes priced usage only. `nil` when all models are
-    /// priced, so the triangle and its tooltip stay off.
-    var unknownModelTooltip: String? {
-        guard hasUnknownModels else { return nil }
-        let header = unknownModels.count == 1 ? "Unknown model found" : "Unknown models found"
-        return ([header] + unknownModels.map { "- \($0)" } + ["Displayed cost includes priced usage only."])
+    /// Fallback pricing detail for the value tooltip when there is no model breakdown.
+    private var unpricedModelNote: String? {
+        guard !unknownModels.isEmpty else { return nil }
+        return (["Unpriced Models"] + unknownModels.map { "- \($0)" } + ["Only priced usage contributes to the cost."])
             .joined(separator: "\n")
     }
 
@@ -561,35 +552,30 @@ struct WidgetData: Hashable {
     }
 
     /// Hover text for an unbounded row's **value** (and the expiry-warning icon): the per-credit expiry
-    /// breakdown on a reset-credit row, else the exact figures the compact value shortens plus any
-    /// source note. `nil` for a small, already-full, non-zero row with no note.
+    /// breakdown on a reset-credit row, else the exact figures the compact value shortens and any
+    /// source or pricing notes.
     var unboundedValueTooltip: String? {
+        guard hasData else { return nil }
         // The reset-credit row's per-credit expiry breakdown takes precedence (it's the whole point of
         // hovering "2 available"); its tiny count never has a figures tooltip anyway.
         if let expiry = expiryTooltip { return expiry }
         if isZeroUsage && isUsagePeriod {
             return (["No usage in this period"] + [unboundedTooltipNote].compactMap { $0 }).joined(separator: "\n")
         }
-        if let figures = unboundedTooltip {
-            return ([figures] + [unboundedTooltipNote].compactMap { $0 }).joined(separator: "\n")
-        }
-        // The "no usage" note only fits a spend period (Today / Yesterday / Last 30 Days), where a zero
-        // genuinely means nothing was used. A balance row that reads 0 (Codex Rate Limit Resets, an
-        // exhausted Extra Usage credit) is depleted, not idle, so it gets no note.
-        return nil
+        let lines = [unboundedTooltip, unboundedTooltipNote, unpricedModelNote].compactMap { $0 }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     private var unboundedTooltipNote: String? {
         infoNote ?? valueTooltipNote
     }
 
-    /// True for a zero-usage period — has data, but every selected value is zero (a row reading
-    /// "$0.00 · 0 tokens"). Distinct from "no data" and from small non-zero usage, so the row can show
-    /// a "no usage" note rather than a figures reveal.
+    /// A spend period is idle only when all recorded values are zero and complete. A cost-only tile
+    /// can show zero dollars for a period with tokens or incomplete pricing.
     var isZeroUsage: Bool {
-        guard hasData else { return false }
-        let selected = selectedValues
-        return !selected.isEmpty && selected.allSatisfy { $0.number == 0 }
+        guard hasData, unknownModels.isEmpty else { return false }
+        let usage = isUsagePeriod ? values : selectedValues
+        return !usage.isEmpty && usage.allSatisfy { $0.number == 0 && $0.isLowerBound != true }
     }
 
     var resetLabel: String? {

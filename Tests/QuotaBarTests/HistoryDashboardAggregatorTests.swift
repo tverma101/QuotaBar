@@ -522,14 +522,16 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
         let history = makeHistory(models: [
             (0, "paid-model", 100, 9.0),
             (-45, "unpriced-model", 50_000, nil),
-            (0, "b-free", 2_000, 0),
+            (0, "opencode-free/space-bunny-free", 2_000, 0),
             (0, "a-free", 2_000, 0)
         ])
         let report = makeReport(providers: [("opencode", "OpenCode", history)], range: .allTime)
         let rows = try XCTUnwrap(report.sections.first).rows
 
-        XCTAssertEqual(rows.map(\.slug), ["unpriced-model", "a-free", "b-free", "paid-model"])
+        XCTAssertEqual(rows.map(\.slug), ["unpriced-model", "a-free", "opencode-free/space-bunny-free", "paid-model"])
         XCTAssertEqual(rows.map(\.tokens), [50_000, 2_000, 2_000, 100])
+        XCTAssertEqual(ModelDisplayName.labels(for: rows.map(\.slug))[rows[2].slug]?.title, "space-bunny-free")
+        XCTAssertEqual(rows[2].cost, 0)
         XCTAssertEqual(rows.map(\.cost), [nil, 0, 0, 9])
     }
 

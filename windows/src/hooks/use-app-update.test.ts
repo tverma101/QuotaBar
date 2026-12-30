@@ -1,9 +1,29 @@
 import { renderHook, act } from "@testing-library/react"
 import { describe, expect, it, vi, beforeEach, afterAll } from "vitest"
 
-const { checkMock, relaunchMock } = vi.hoisted(() => ({
-  checkMock: vi.fn(),
-  relaunchMock: vi.fn(),
+const { checkMock, relaunchMock, listenMock, listeners } = vi.hoisted(() => {
+  const listeners = new Map<string, Set<() => void>>()
+  const listenMock = vi.fn(async (event: string, cb: () => void) => {
+    let set = listeners.get(event)
+    if (!set) {
+      set = new Set()
+      listeners.set(event, set)
+    }
+    set.add(cb)
+    return () => {
+      set?.delete(cb)
+    }
+  })
+  return {
+    checkMock: vi.fn(),
+    relaunchMock: vi.fn(),
+    listenMock,
+    listeners,
+  }
+})
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: listenMock,
 }))
 
 vi.mock("@tauri-apps/plugin-updater", () => ({
@@ -27,6 +47,8 @@ describe("useAppUpdate", () => {
   beforeEach(() => {
     checkMock.mockReset()
     relaunchMock.mockReset()
+    listeners.clear()
+    listenMock.mockClear()
     // `@tauri-apps/api/core` considers `globalThis.isTauri` the runtime flag.
     globalThis.isTauri = true
   })
@@ -39,17 +61,55 @@ describe("useAppUpdate", () => {
     }
   })
 
+  it("does not check or subscribe on unsupported Tauri platforms", async () => {
+    const { result } = renderHook(() => useAppUpdate(false))
+    await act(() => result.current.checkForUpdates())
+    expect(result.current.updateStatus.status).toBe("idle")
+    expect(checkMock).not.toHaveBeenCalled()
+    expect(listenMock).not.toHaveBeenCalled()
+  })
+
+  it("will not install a different version under a stale automatic claim", async () => {
+    const install = vi.fn()
+    checkMock.mockResolvedValue({ version: "1.4.0", download: vi.fn(), install, close: vi.fn() })
+    const { result } = renderHook(() => useAppUpdate(true))
+    await act(() => Promise.resolve())
+    expect(await result.current.installVersion("1.2.0")).toBe("skipped")
+    expect(install).not.toHaveBeenCalled()
+    expect(result.current.updateStatus).toEqual({ status: "ready", version: "1.4.0" })
+  })
+
   it("starts checking on mount", async () => {
     checkMock.mockReturnValue(new Promise(() => {})) // never resolves
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     expect(result.current.updateStatus).toEqual({ status: "checking" })
+  })
+
+  it("releases a wake listener that was still registering when the panel unmounted", async () => {
+    let finish!: (unlisten: () => void) => void
+    const unlisten = vi.fn()
+    listenMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    checkMock.mockResolvedValue(null)
+    const { unmount } = renderHook(() => useAppUpdate(true))
+    unmount()
+    await act(async () => { finish(unlisten) })
+    expect(unlisten).toHaveBeenCalledOnce()
+  })
+
+  it("bounds the feed check separately from the larger installer download", async () => {
+    const download = vi.fn()
+    checkMock.mockResolvedValue({ version: "1.2.3", download, close: vi.fn() })
+    renderHook(() => useAppUpdate(true))
+    await act(() => Promise.resolve())
+    expect(checkMock).toHaveBeenCalledWith({ timeout: 30_000 })
+    expect(download).toHaveBeenCalledWith(expect.any(Function), { timeout: 300_000 })
   })
 
   it("stays idle when not running in Tauri", async () => {
     globalThis.isTauri = false
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
 
     expect(checkMock).not.toHaveBeenCalled()
@@ -60,7 +120,7 @@ describe("useAppUpdate", () => {
     let resolveCheck: ((value: null) => void) | undefined
     checkMock.mockReturnValue(new Promise<null>((resolve) => { resolveCheck = resolve }))
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     expect(result.current.updateStatus).toEqual({ status: "checking" })
 
@@ -81,7 +141,7 @@ describe("useAppUpdate", () => {
     let resolveSecond: ((value: null) => void) | undefined
     checkMock.mockReturnValueOnce(new Promise<null>((resolve) => { resolveSecond = resolve }))
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve())
     expect(result.current.updateStatus).toEqual({ status: "up-to-date" })
@@ -108,7 +168,7 @@ describe("useAppUpdate", () => {
     })
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: vi.fn(), close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve()) // extra tick for download to complete
 
@@ -122,7 +182,7 @@ describe("useAppUpdate", () => {
     })
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: vi.fn(), close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve())
     expect(result.current.updateStatus.status).toBe("ready")
@@ -139,7 +199,7 @@ describe("useAppUpdate", () => {
     const duplicate = { version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValueOnce(downloaded).mockResolvedValueOnce(duplicate)
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => result.current.checkForUpdates())
     expect(result.current.updateStatus).toEqual({ status: "ready", version: "1.0.0" })
@@ -156,7 +216,7 @@ describe("useAppUpdate", () => {
     const downloaded = { version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValueOnce(downloaded).mockRejectedValueOnce(new Error("network error"))
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => result.current.checkForUpdates())
     expect(result.current.updateStatus).toEqual({ status: "ready", version: "1.0.0" })
@@ -168,7 +228,7 @@ describe("useAppUpdate", () => {
   it("releases the withdrawn downloaded update and does not install it", async () => {
     const withdrawn = { version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValueOnce(withdrawn).mockResolvedValueOnce(null)
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     expect(result.current.updateStatus.status).toBe("ready")
     await act(() => result.current.checkForUpdates())
@@ -182,7 +242,7 @@ describe("useAppUpdate", () => {
     const old = { version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     const newer = { version: "1.1.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValueOnce(old).mockResolvedValueOnce(newer)
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => result.current.checkForUpdates())
     expect(old.close).toHaveBeenCalledOnce()
@@ -194,7 +254,7 @@ describe("useAppUpdate", () => {
   it("releases failed downloads instead of retaining abandoned native handles", async () => {
     const failed = { version: "1.0.0", download: vi.fn().mockRejectedValue(new Error("transfer failed")), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValue(failed)
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     expect(result.current.updateStatus.status).toBe("error")
     expect(failed.close).toHaveBeenCalledOnce()
@@ -204,7 +264,7 @@ describe("useAppUpdate", () => {
     const late = { version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     let finish!: (value: typeof late) => void
     checkMock.mockReturnValue(new Promise<typeof late>((resolve) => { finish = resolve }))
-    const { unmount } = renderHook(() => useAppUpdate())
+    const { unmount } = renderHook(() => useAppUpdate(true))
     unmount()
     await act(async () => { finish(late) })
     expect(late.download).not.toHaveBeenCalled()
@@ -214,7 +274,7 @@ describe("useAppUpdate", () => {
   it("releases a ready installer when the hook unmounts", async () => {
     const downloaded = { version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValue(downloaded)
-    const { result, unmount } = renderHook(() => useAppUpdate())
+    const { result, unmount } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     expect(result.current.updateStatus.status).toBe("ready")
     expect(downloaded.close).not.toHaveBeenCalled()
@@ -226,7 +286,7 @@ describe("useAppUpdate", () => {
     let finish!: () => void
     const downloaded = { version: "1.0.0", download: vi.fn(() => new Promise<void>((r) => { finish = r })), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValue(downloaded)
-    const { result, unmount } = renderHook(() => useAppUpdate())
+    const { result, unmount } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     expect(result.current.updateStatus.status).toBe("downloading")
     unmount()
@@ -241,7 +301,7 @@ describe("useAppUpdate", () => {
     const old = { version: "1.0.0", download: vi.fn(), install: vi.fn(() => new Promise<void>((r) => { finishInstall = r })), close: vi.fn(async () => {}) }
     const newer = { version: "1.1.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     checkMock.mockResolvedValueOnce(old).mockReturnValueOnce(new Promise<typeof newer>((r) => { finishCheck = r }))
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     act(() => { void result.current.checkForUpdates() })
     act(() => { void result.current.triggerInstall() })
@@ -261,7 +321,7 @@ describe("useAppUpdate", () => {
     const newer = { version: "1.1.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
     let finishCheck!: (value: typeof newer) => void
     checkMock.mockResolvedValueOnce(old).mockReturnValueOnce(new Promise<typeof newer>((r) => { finishCheck = r }))
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     act(() => { void result.current.checkForUpdates() })
     await act(() => result.current.triggerInstall())
@@ -276,7 +336,7 @@ describe("useAppUpdate", () => {
   it("shows up-to-date then returns to idle when check returns null", async () => {
     vi.useFakeTimers()
     checkMock.mockResolvedValue(null)
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve())
     expect(result.current.updateStatus).toEqual({ status: "up-to-date" })
@@ -289,7 +349,7 @@ describe("useAppUpdate", () => {
 
   it("transitions to error when check throws", async () => {
     checkMock.mockRejectedValue(new Error("network error"))
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve())
     expect(result.current.updateStatus).toEqual({ status: "error", message: "Update check failed" })
@@ -303,7 +363,7 @@ describe("useAppUpdate", () => {
     })
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: vi.fn(), close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
 
     expect(result.current.updateStatus).toEqual({ status: "downloading", progress: -1 })
@@ -321,7 +381,7 @@ describe("useAppUpdate", () => {
     })
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: vi.fn(), close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
 
     expect(result.current.updateStatus).toEqual({ status: "downloading", progress: -1 })
@@ -333,7 +393,7 @@ describe("useAppUpdate", () => {
     const downloadMock = vi.fn().mockRejectedValue(new Error("download failed"))
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: vi.fn(), close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve()) // extra tick for error to propagate
 
@@ -348,7 +408,7 @@ describe("useAppUpdate", () => {
     relaunchMock.mockResolvedValue(undefined)
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: installMock, close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve()) // wait for download to complete
     expect(result.current.updateStatus.status).toBe("ready")
@@ -366,7 +426,7 @@ describe("useAppUpdate", () => {
     })
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: installMock, close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve()) // wait for download
 
@@ -378,7 +438,7 @@ describe("useAppUpdate", () => {
     const resolveRef: { current: ((val: any) => void) | null } = { current: null }
     checkMock.mockReturnValue(new Promise((resolve) => { resolveRef.current = resolve }))
 
-    const { result, unmount } = renderHook(() => useAppUpdate())
+    const { result, unmount } = renderHook(() => useAppUpdate(true))
     const statusAtUnmount = result.current.updateStatus
     unmount()
     resolveRef.current?.({ version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) })
@@ -390,7 +450,7 @@ describe("useAppUpdate", () => {
     const rejectRef: { current: ((error: unknown) => void) | null } = { current: null }
     checkMock.mockReturnValue(new Promise((_, reject) => { rejectRef.current = reject }))
 
-    const { result, unmount } = renderHook(() => useAppUpdate())
+    const { result, unmount } = renderHook(() => useAppUpdate(true))
     const statusAtUnmount = result.current.updateStatus
     unmount()
     rejectRef.current?.(new Error("network error"))
@@ -407,7 +467,7 @@ describe("useAppUpdate", () => {
     })
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: vi.fn(), close: vi.fn(async () => {}) })
 
-    const { result, unmount } = renderHook(() => useAppUpdate())
+    const { result, unmount } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     const statusAtUnmount = result.current.updateStatus
     unmount()
@@ -423,7 +483,7 @@ describe("useAppUpdate", () => {
   it("does not trigger install when not in ready state", async () => {
     vi.useFakeTimers()
     checkMock.mockResolvedValue(null)
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve())
 
@@ -442,7 +502,7 @@ describe("useAppUpdate", () => {
     })
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: installMock, close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve())
     expect(result.current.updateStatus.status).toBe("downloading")
@@ -463,7 +523,7 @@ describe("useAppUpdate", () => {
     relaunchMock.mockResolvedValue(undefined)
     checkMock.mockResolvedValue({ version: "1.0.0", download: downloadMock, install: installMock, close: vi.fn(async () => {}) })
 
-    const { result } = renderHook(() => useAppUpdate())
+    const { result } = renderHook(() => useAppUpdate(true))
     await act(() => Promise.resolve())
     await act(() => Promise.resolve()) // wait for download
 
@@ -475,5 +535,54 @@ describe("useAppUpdate", () => {
     expect(installMock).toHaveBeenCalledTimes(1)
 
     await act(async () => { resolveInstall?.() })
+  })
+
+  it("re-checks when the network comes back online after an error and on power resume", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    checkMock
+      .mockRejectedValueOnce(new Error("offline at startup"))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        version: "2.0.0",
+        download: vi.fn(async () => {}),
+        install: vi.fn(),
+        close: vi.fn(async () => {}),
+      })
+
+    const { result } = renderHook(() => useAppUpdate(true))
+    await act(() => Promise.resolve())
+    await act(() => Promise.resolve())
+    expect(result.current.updateStatus).toEqual({ status: "error", message: "Update check failed" })
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(checkMock).toHaveBeenCalledTimes(2)
+    expect(result.current.updateStatus).toEqual({ status: "up-to-date" })
+
+    await act(async () => {
+      for (const cb of listeners.get("refresh:power-resume") ?? []) cb()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(checkMock).toHaveBeenCalledTimes(3)
+    expect(result.current.updateStatus).toEqual({ status: "ready", version: "2.0.0" })
+    errorSpy.mockRestore()
+  })
+
+  it("checks again when the PC wakes during a check that then fails", async () => {
+    let rejectFirst: (error: Error) => void = () => {}
+    checkMock.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    checkMock.mockResolvedValue(null)
+    const { result, unmount } = renderHook(() => useAppUpdate(true))
+    await act(async () => {})
+    await act(async () => { listeners.get("refresh:power-resume")?.forEach((cb) => cb()) })
+    expect(checkMock).toHaveBeenCalledTimes(1)
+    await act(async () => { rejectFirst(new Error("network changed")) })
+    expect(checkMock).toHaveBeenCalledTimes(2)
+    expect(result.current.updateStatus.status).toBe("up-to-date")
+    unmount()
   })
 })

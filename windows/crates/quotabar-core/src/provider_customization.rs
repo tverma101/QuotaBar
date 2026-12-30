@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub const FLAG: &str = "--provider-customization-request";
 pub const EVENT: &str = "provider-customization:pending";
 pub const SCHEMA: &str = "quotabar.customize.v1";
+pub const TOKEN_SPEED_MODEL_LIMIT: &str = "token-speed-model-limit";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Request {
@@ -23,6 +24,11 @@ impl Request {
         let value = args.get(2);
         let valid = match (action, args.len(), value.map(String::as_str)) {
             ("list", 0..=1, _) | ("show" | "enable" | "disable", 2, _) => true,
+            ("settings-list", 1, None) => true,
+            ("settings-get", 2, None) => id.is_some_and(|id| id == TOKEN_SPEED_MODEL_LIMIT),
+            ("settings-set", 3, Some("3" | "4" | "5" | "10" | "20")) => {
+                id.is_some_and(|id| id == TOKEN_SPEED_MODEL_LIMIT)
+            }
             ("menu-bar", 3, Some("show" | "hide")) => true,
             ("metric", 3, Some("show" | "hide" | "always" | "on-demand" | "pin" | "unpin")) => true,
             _ => false,
@@ -32,6 +38,11 @@ impl Request {
                 id.is_empty() || id.len() > 512 || id.chars().any(char::is_control)
             })
         {
+            if action.starts_with("settings-") {
+                return Err(io::Error::other(
+                    "Use 'quotabar-cli settings --help'. The token-speed-model-limit accepts 3, 4, 5, 10 or 20.",
+                ));
+            }
             return Err(io::Error::other(
                 "Use 'quotabar-cli customize --help' for available commands.",
             ));
@@ -104,6 +115,24 @@ pub fn reply(app_data: &Path, id: &str, value: &serde_json::Value) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_documented_desktop_settings_commands_are_accepted() {
+        let parse = |args: &[&str]| {
+            Request::parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        };
+        assert!(parse(&["settings-list"]).is_ok());
+        assert!(parse(&["settings-get", TOKEN_SPEED_MODEL_LIMIT]).is_ok());
+        for limit in ["3", "4", "5", "10", "20"] {
+            assert!(parse(&["settings-set", TOKEN_SPEED_MODEL_LIMIT, limit]).is_ok());
+        }
+        for limit in ["", "0", "2", "003", "20.0", "21", "99999999"] {
+            assert!(parse(&["settings-set", TOKEN_SPEED_MODEL_LIMIT, limit]).is_err());
+        }
+        assert!(parse(&["settings-get", "unknown-setting"]).is_err());
+        assert!(parse(&["settings-list", TOKEN_SPEED_MODEL_LIMIT]).is_err());
+        assert!(parse(&["settings-get", TOKEN_SPEED_MODEL_LIMIT, "5"]).is_err());
+    }
+
     #[test]
     fn validates_ids_and_round_trips_requests_in_app_data() {
         let root = tempfile::tempdir().unwrap();

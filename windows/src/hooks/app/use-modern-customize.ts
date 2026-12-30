@@ -98,7 +98,7 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
         if (id.startsWith(prefix)) onDemandOverrides[id] = value
       }
       useModernLayoutStore.setState({ metricOrderByProvider, onDemandOverrides })
-      void current.persist()
+      void current.persist().catch((error) => console.error("Failed to save modern layout:", error))
     })
   }
 
@@ -107,7 +107,7 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
     if (!togglePin(id)) return
     record(() => {
       useModernLayoutStore.setState({ pinnedMetricIds, trayFocusProviderId, pinLimitNotice: null })
-      void layoutState().persist()
+      void layoutState().persist().catch((error) => console.error("Failed to save modern layout:", error))
     })
   }
 
@@ -148,7 +148,7 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
       const previousPinOrder = beforeLayout.pinnedMetricIds.filter((id) => id.startsWith(prefix) || existingPins.has(id))
       const pinnedMetricIds = [...new Set([...previousPinOrder, ...otherPins])]
       useModernLayoutStore.setState({ metricOrderByProvider, onDemandOverrides, pinnedMetricIds, pinLimitNotice: null })
-      void current.persist()
+      void current.persist().catch((error) => console.error("Failed to save modern layout:", error))
 
       const restoredTrayLines = { ...currentSettings.trayLines }
       if (previousTrayLines) restoredTrayLines[providerId] = previousTrayLines
@@ -168,7 +168,7 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
       initialized: true,
       pinnedMetricIds: defaultCustomizationPins(defaults, descriptors),
     })
-    void layoutState().persist()
+    void layoutState().persist().catch((error) => console.error("Failed to save modern layout:", error))
     apply.current({ order: defaults.order, disabled: defaults.disabled, trayLines: defaults.trayLines })
   }
 

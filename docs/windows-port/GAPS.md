@@ -2,6 +2,15 @@
 
 **Historical planning snapshot — do not read these statuses as the current parity state.** The Windows app and updater have advanced since this matrix was written; use the behavior docs and release docs for current behavior.
 
+The current Modern app includes dedicated History and Token Speed reports, Codex account
+enrollment, layout undo and metric placement, account privacy controls, and the signed Windows
+updater. The [dashboard](../dashboard.md#windows), [settings](../settings.md#windows), and
+[CLI](../cli.md#custom-provider-usage) guides describe current usage sharing, tray snooze, pacing,
+saved spend, and timing receipts. Both desktops support Quick Actions, editable local model names,
+and filters by date, source, and recorded model. Remaining differences include history scan
+scheduling, which sources supply model details, custom quota and card registration,
+and platform integrations such as iCloud and the variable-width macOS menu bar.
+
 **Baseline:** [main at `9141aa3`](https://github.com/tverma101/QuotaBar/tree/9141aa3/windows), including the Windows app merged in PR #50. Comparison target: [macOS feature inventory](FEATURES.md) and [macOS provider inventory](PROVIDERS.md). Paths in the tables are relative to [`windows/`](../../windows). This is code inspection, not evidence of live provider, visual or end-to-end parity.
 
 **Done** = counterpart wired with no material functional gap identified for that row (still needs applicable release QA). **Partial** = counterpart exists but subfeatures or contracts differ. **Missing** = no corresponding wired feature found. **Divergent** = deliberate or material replacement with a different product behavior/UX, not a claim that the Windows implementation is broken. Count one status per row, not per control or per provider capability.
@@ -20,7 +29,7 @@
 | Trend/model and provider detail overlays | partial | `src/components/{usage-sparkline,usage-interactive-chart,rate-limit-resets-popover}.tsx`, `src/pages/provider-detail.tsx`: trend charts/details and manual reset-credit confirmation/disposition. Match anchored/pinnable model details, partial/unpriced breakdown, reset timeline states and add Freebuff active-session detail/timer lanes. |
 | Total Spend | partial | `src/components/modern/total-spend-card.tsx`, `src/lib/total-spend.ts`: API cost and tokens together with a swappable focus, periods, share bar, ranked list and Claude/Codex account folding. Verify disabled-provider day reconstruction. Share tracked separately. |
 | Usage History screen | partial | `src/pages/{overview,provider-detail}.tsx`, `src/components/{usage-history-chart,usage-insights-banner}.tsx`, `src/hooks/use-weekly-rollup.ts`: historical charts, rollups and data exist. `ModernShell` routes Dashboard/Customize/Settings only; add dedicated History with Lifetime/API-estimate, Today/7/30, 30-day trend and account sections. |
-| Token Speed screen | partial | `src/components/modern/{token-speed-view,speed-card,speed-curve}.tsx`, `src/lib/generation-speed{,-curve}.ts`, `src-tauri/src/generation_speed.rs`: the shared engine’s local timing, one model at a time, with a swappable focus, hover readout and Today/7/30 Days. Missing custom periods, Pi, custom providers and background preloading. |
+| Token Speed screen | partial | `src/components/modern/{token-speed-view,speed-card,speed-curve}.tsx`, `src/lib/generation-speed{,-curve}.ts`, `src-tauri/src/generation_speed.rs`: shared local timing with Pi, timing status for enabled providers, and Today/7/30 Days. Custom periods, timing receipts, and background preloading are macOS features. |
 | Branded PNG share | missing | Existing clipboard/support/export paths in `src/pages/settings.tsx`, `src/lib/history-export.ts` are not provider or Total Spend PNG output. Add both offscreen renderers and copy acknowledgement. |
 | Customize: providers | partial | `src/components/modern/customize-view.tsx`, `src/pages/settings.tsx`, `src/stores/modern-layout-store.ts`: provider and metric drag/reorder (including keyboard sensor) and enablement. Match list/detail drill-in, silent Setup found, disabled rows/reorder flow and scoped/full reset behavior. |
 | Customize: metrics, pins and undo | partial | `src/components/modern/customize-view.tsx`, `src/lib/{settings,modern-layout,metric-registry}.ts`: placement, ordering and tray pins. Add two buckets, cross-bucket and dashboard drag, empty drop targets, per-provider cap and visibility controls, and session undo. Key forms tracked below. |

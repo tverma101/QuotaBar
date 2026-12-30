@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { convertFileSrc } from "@tauri-apps/api/core"
 import type { PluginOutput } from "@/lib/plugin-types"
 import { calculatePaceStatus, stableResetKeyMs } from "@/lib/pace-status"
@@ -21,9 +22,22 @@ export function useUsageAlert() {
     usageAlertSound,
     usagePaceAlertEnabled,
     preferMenubarWeeklyLimit,
-  } = useAppPreferencesStore()
+    uiLayout,
+  } = useAppPreferencesStore(
+    useShallow((s) => ({
+      usageAlertEnabled: s.usageAlertEnabled,
+      usageAlertThreshold: s.usageAlertThreshold,
+      customUsageAlertThreshold: s.customUsageAlertThreshold,
+      usageAlertSound: s.usageAlertSound,
+      usagePaceAlertEnabled: s.usagePaceAlertEnabled,
+      preferMenubarWeeklyLimit: s.preferMenubarWeeklyLimit,
+      uiLayout: s.uiLayout,
+    })),
+  )
 
-  const { pluginsMeta, pluginSettings } = useAppPluginStore()
+  const { pluginsMeta, pluginSettings } = useAppPluginStore(
+    useShallow((s) => ({ pluginsMeta: s.pluginsMeta, pluginSettings: s.pluginSettings })),
+  )
 
   const lowRemainingNotifiedRef = useRef<Record<string, boolean>>({})
   const paceNotifiedRef = useRef<Record<string, boolean>>({})
@@ -77,6 +91,7 @@ export function useUsageAlert() {
         pluginSettings,
         instanceId,
         preferWeeklyLimit: preferMenubarWeeklyLimit,
+        configuredOrderIsLayout: uiLayout === "modern",
       })
 
       if (!primary) return

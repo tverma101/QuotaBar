@@ -1,4 +1,5 @@
 (function () {
+  const PROVIDER_ID = "fireworks-ai"
   const API_BASE = "https://api.fireworks.ai/v1"
   const ACCOUNTS_URL = API_BASE + "/accounts?pageSize=200"
   const KEYCHAIN_SERVICE = "QuotaBar Fireworks AI API Key"
@@ -84,45 +85,90 @@
     return { startTime: fmt(startMs), endTime: fmt(endMs), label: "Last " + BILLING_WINDOW_DAYS + " days" }
   }
 
-  function parseCsvRow(text) {
+  function parseCsvRow(line) {
     const out = []
     let current = ""
     let inQuotes = false
-    for (let i = 0; i < text.length; i += 1) {
-      const char = text.charAt(i)
-      if (char === '"') {
-        if (inQuotes && text.charAt(i + 1) === '"') {
-          current += '"'
-          i += 1
+    let closedQuote = false
+    for (let i = 0; i < line.length; i += 1) {
+      const char = line.charAt(i)
+      if (inQuotes) {
+        if (char === '"') {
+          if (line.charAt(i + 1) === '"') {
+            current += '"'
+            i += 1
+          } else {
+            inQuotes = false
+            closedQuote = true
+          }
         } else {
-          inQuotes = !inQuotes
+          current += char
         }
-      } else if (char === "," && !inQuotes) {
+      } else if (char === ",") {
         out.push(current)
         current = ""
+        closedQuote = false
+      } else if (closedQuote) {
+        return null
+      } else if (char === '"') {
+        if (current.length) return null
+        inQuotes = true
       } else {
         current += char
       }
     }
+    if (inQuotes) return null
     out.push(current)
     return out
   }
 
-  function parseBillingMetricsCsv(text) {
-    const raw = text && String(text).trim()
-    if (!raw) return []
+  function columnIndex(header, aliases) {
+    let index = -1
+    for (let i = 0; i < header.length; i += 1) {
+      if (!aliases.includes(header[i])) continue
+      if (index !== -1) return -2
+      index = i
+    }
+    return index
+  }
+
+  function tokenCount(value) {
+    const raw = text(value)
+    if (!raw || !/^\d+(?:\.0+)?$/.test(raw)) return null
+    const parsed = Number(raw)
+    return Number.isSafeInteger(parsed) ? parsed : null
+  }
+
+  function parseBillingMetricsCsv(csv) {
+    const raw = text(csv)
+    if (!raw) return null
     const lines = raw.split(/\r?\n/).filter(Boolean)
-    if (lines.length < 2) return []
-    const header = parseCsvRow(lines[0]).map((value) => value.trim())
-    const rows = []
+    const parsedHeader = parseCsvRow(lines[0])
+    if (!parsedHeader) return null
+    const header = parsedHeader.map((value) => value.trim())
+    const promptColumn = columnIndex(header, ["prompt_tokens", "promptTokens"])
+    const generatedColumn = columnIndex(header, ["completion_tokens", "completionTokens"])
+    const usageColumn = columnIndex(header, ["usage_type", "usageType"])
+    if (promptColumn < 0 || generatedColumn < 0 || usageColumn === -2) return null
+
+    let promptTokens = 0
+    let generatedTokens = 0
     for (let i = 1; i < lines.length; i += 1) {
       const cols = parseCsvRow(lines[i])
-      if (!cols.length) continue
-      const row = {}
-      for (let j = 0; j < header.length; j += 1) row[header[j]] = cols[j] || ""
-      rows.push(row)
+      if (!cols || cols.length !== header.length) return null
+      const usageType = usageColumn >= 0 ? text(cols[usageColumn]) : null
+      if (usageType && !/inference_usage/i.test(usageType)) continue
+      const prompt = tokenCount(cols[promptColumn])
+      const generated = tokenCount(cols[generatedColumn])
+      if (prompt === null || generated === null) return null
+      promptTokens += prompt
+      generatedTokens += generated
+      if (!Number.isSafeInteger(promptTokens) || !Number.isSafeInteger(generatedTokens)) return null
     }
-    return rows
+
+    const totalTokens = promptTokens + generatedTokens
+    if (!Number.isSafeInteger(totalTokens)) return null
+    return { promptTokens, generatedTokens, totalTokens }
   }
 
   function readKeychainApiKey(ctx) {
@@ -147,10 +193,13 @@
   }
 
   function loadApiKey(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+    const providerKey = text(ctx.util.providerApiKey && ctx.util.providerApiKey())
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return { value: providerKey, source: "provider-account" }
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
+      throw "No saved Fireworks AI API key for this account. Paste it in Set credentials."
     }
     const keychainValue = readKeychainApiKey(ctx)
     if (keychainValue) return keychainValue
@@ -290,19 +339,13 @@
       return { status: "runner_failed" }
     }
     if (!exported || typeof exported.status !== "string") return { status: "runner_failed" }
-    if (exported.status !== "ok" || !text(exported.csv)) return { status: exported.status }
-    const rows = parseBillingMetricsCsv(exported.csv)
-    let promptTokens = 0
-    let generatedTokens = 0
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i]
-      const usageType = text(row.usage_type || row.usageType)
-      if (usageType && !/inference_usage/i.test(usageType)) continue
-      promptTokens += num(row.prompt_tokens || row.promptTokens) || 0
-      generatedTokens += num(row.completion_tokens || row.completionTokens) || 0
+    if (exported.status !== "ok") return { status: exported.status }
+    const totals = parseBillingMetricsCsv(exported.csv)
+    if (!totals) {
+      ctx.host.log.warn("billing export CSV invalid; using quota fallback")
+      return { status: "runner_failed" }
     }
-    const totalTokens = promptTokens + generatedTokens
-    return { status: "ok", label: window.label, promptTokens, generatedTokens, totalTokens }
+    return { status: "ok", label: window.label, ...totals }
   }
 
   function buildOutput(ctx, account, quotas, billingUsage) {
@@ -371,5 +414,5 @@
     return buildOutput(ctx, account, quotas, billingUsage)
   }
 
-  globalThis.__openusage_plugin = { id: "fireworks-ai", probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe }
 })()

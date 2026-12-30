@@ -6,6 +6,11 @@ import tailwindcss from "@tailwindcss/vite";
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
+const DOM_TS_TESTS = [
+  "src/hooks/**/*.test.ts",
+  "src/lib/tray-bars-icon.test.ts",
+];
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
@@ -40,6 +45,14 @@ export default defineConfig(async () => ({
           ) {
             return "views-secondary";
           }
+          if (
+            id.includes("src/components/modern/token-speed-view.tsx") ||
+            id.includes("src/components/modern/speed-card.tsx") ||
+            id.includes("src/components/modern/speed-curve.tsx")
+          ) {
+            // Preserve the dynamic import instead of grouping it into the initial dashboard chunk.
+            return;
+          }
           if (id.includes("src/components/app/modern-shell.tsx") || id.includes("src/components/modern/")) {
             return "views-modern";
           }
@@ -61,7 +74,16 @@ export default defineConfig(async () => ({
           name: "app",
           environment: "jsdom",
           setupFiles: ["./src/test/setup.ts"],
-          include: ["src/**/*.test.{ts,tsx}"],
+          include: ["src/**/*.test.tsx", ...DOM_TS_TESTS],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "app-node",
+          environment: "node",
+          include: ["src/**/*.test.ts"],
+          exclude: DOM_TS_TESTS,
         },
       },
       {

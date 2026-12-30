@@ -1,5 +1,7 @@
-import { foldFamilies } from "@/lib/provider-family"
-import { isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
+import { timelineDayKey } from "@/lib/history-token-timeline"
+import { modelLabels } from "@/lib/model-labels"
+import { foldFamilies, providerFamily } from "@/lib/provider-family"
+import { isSaturatedTokenCount, isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
 export type UsagePeriodTotal = {
@@ -9,6 +11,34 @@ export type UsagePeriodTotal = {
   costKnown: boolean
   /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
   costIncomplete: boolean
+  /** A retained count is saturated, or the aggregate reached the JSON precision ceiling. */
+  tokensLowerBound?: true
+}
+
+export type UsageModelTotal = UsagePeriodTotal & {
+  id: string
+  label: string
+  /** Optional catalog-resolved name, preserved across account folding. */
+  displayName?: string
+}
+
+export type ModelFilter = { family: string; id: string }
+
+/** Filter actual attributed rows, leaving out older days with no model data.
+ * Never estimate a model's fraction of a provider bill. */
+export function rowsForModel(rows: UsageDailyRow[], filter: ModelFilter): UsageDailyRow[] {
+  const selected: UsageDailyRow[] = []
+  for (const row of rows) {
+    if (providerFamily(row.instanceId) !== filter.family) continue
+    const model = row.models?.find(m => m.name === filter.id)
+    if (!model) continue
+    selected.push({
+      ...row, totalTokens: model.totalTokens, costUsd: model.costUsd, models: [model],
+      inputTokens: null, outputTokens: null, costIncomplete: model.costIncomplete,
+      tokenCountSaturated: isSaturatedTokenCount(model.totalTokens),
+    })
+  }
+  return selected
 }
 
 export type UsageHistoryProvider = UsagePeriodTotal & {
@@ -17,6 +47,7 @@ export type UsageHistoryProvider = UsagePeriodTotal & {
   today: UsagePeriodTotal
   /** Each account's own totals when this card stands for several Claude or Codex accounts. */
   accounts: UsageHistoryProvider[]
+  models: UsageModelTotal[]
 }
 
 export type UsageHistorySummary = {
@@ -30,23 +61,26 @@ export type UsageHistorySummary = {
 }
 
 function dayKey(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, "0")
-  const d = String(date.getDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
+  return timelineDayKey(date)
 }
 
 function daysBack(now: Date, days: number): string {
-  return dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
+  return timelineDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
 }
 
-function add(total: UsagePeriodTotal, row: UsageDailyRow) {
+function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated">) {
   const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
-  const tokens = row.totalTokens ?? 0
+  const tokens = row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
   total.cost += knownCost ?? 0
   total.tokens += tokens
   if (knownCost != null) total.costKnown = true
-  if ((tokens > 0 && knownCost == null) || row.tokenCountSaturated === true) total.costIncomplete = true
+  // A native row at i32::MAX may be saturated; an ordinary sum of separate rows
+  // equaling that value is not evidence of scanner saturation. At the JSON
+  // precision ceiling the aggregate is no longer reliably exact either.
+  if (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || total.tokens >= Number.MAX_SAFE_INTEGER) {
+    total.tokensLowerBound = true
+  }
+  if ((tokens > 0 && knownCost == null) || row.costIncomplete || total.tokensLowerBound) total.costIncomplete = true
 }
 
 const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
@@ -55,12 +89,42 @@ const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
 const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false })
 
 function merge(totals: UsagePeriodTotal[]): UsagePeriodTotal {
+  const tokens = totals.reduce((sum, total) => sum + total.tokens, 0)
+  const tokensLowerBound = totals.some((total) => total.tokensLowerBound) || tokens >= Number.MAX_SAFE_INTEGER
   return {
     cost: totals.reduce((sum, total) => sum + total.cost, 0),
-    tokens: totals.reduce((sum, total) => sum + total.tokens, 0),
+    tokens,
     costKnown: totals.some((total) => total.costKnown),
-    costIncomplete: totals.some((total) => total.costIncomplete),
+    costIncomplete: tokensLowerBound || totals.some((total) => total.costIncomplete),
+    ...(tokensLowerBound ? { tokensLowerBound: true } : {}),
   }
+}
+
+function rankedModels(
+  totals: Map<string, UsagePeriodTotal>,
+  preferred?: Readonly<Record<string, string>>,
+): UsageModelTotal[] {
+  const labels = modelLabels(totals.keys(), preferred)
+  return Array.from(totals, ([id, total]) => ({
+    id,
+    label: labels.get(id)!,
+    displayName: preferred?.[id],
+    ...total,
+  })).sort((a, b) => b.tokens - a.tokens || b.cost - a.cost || a.id.localeCompare(b.id))
+}
+
+function combinedModels(accounts: UsageHistoryProvider[]) {
+  const groups = new Map<string, UsageModelTotal[]>()
+  const preferred: Record<string, string> = Object.create(null)
+  for (const account of accounts) {
+    for (const model of account.models) {
+      const existing = groups.get(model.id)
+      if (existing) existing.push(model)
+      else groups.set(model.id, [model])
+      if (model.displayName && !preferred[model.id]) preferred[model.id] = model.displayName
+    }
+  }
+  return rankedModels(new Map(Array.from(groups, ([id, entries]) => [id, merge(entries)])), preferred)
 }
 
 export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Date()): UsageHistorySummary {
@@ -73,30 +137,64 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
   const days30 = empty()
   const tokensByDay = new Map<string, number>()
   const providers = new Map<string, UsageHistoryProvider>()
+  const models = new Map<string, Map<string, UsagePeriodTotal>>()
+  const preferredByInstance = new Map<string, Record<string, string>>()
 
-  for (const row of rows) {
-    if (!isUsageDayKey(row.dayKey) || row.dayKey > todayKey) continue
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!
+    const key = row.dayKey
+    if (key > todayKey || !isUsageDayKey(key)) continue
     add(lifetime, row)
-    if (!lifetime.sinceDayKey || row.dayKey < lifetime.sinceDayKey) lifetime.sinceDayKey = row.dayKey
-    if (row.dayKey === todayKey) add(today, row)
-    if (row.dayKey >= start7) add(days7, row)
-    if (row.dayKey >= start30) {
+    if (!lifetime.sinceDayKey || key < lifetime.sinceDayKey) lifetime.sinceDayKey = key
+    if (key === todayKey) add(today, row)
+    if (key >= start7) add(days7, row)
+    if (key >= start30) {
       add(days30, row)
-      tokensByDay.set(row.dayKey, (tokensByDay.get(row.dayKey) ?? 0) + (row.totalTokens ?? 0))
+      tokensByDay.set(key, (tokensByDay.get(key) ?? 0) + (row.totalTokens ?? 0))
     }
     let provider = providers.get(row.instanceId)
     if (!provider) {
-      provider = { instanceId: row.instanceId, displayName: row.displayName, ...empty(), today: empty(), accounts: [] }
+      provider = { instanceId: row.instanceId, displayName: row.displayName, ...empty(), today: empty(), accounts: [], models: [] }
       providers.set(row.instanceId, provider)
     }
+    if (row.models?.length) {
+      let breakdown = models.get(row.instanceId)
+      if (!breakdown) {
+        breakdown = new Map()
+        models.set(row.instanceId, breakdown)
+      }
+      for (let m = 0; m < row.models.length; m += 1) {
+        const model = row.models[m]!
+        let total = breakdown.get(model.name)
+        if (!total) {
+          total = empty()
+          breakdown.set(model.name, total)
+        }
+        add(total, model)
+        if (model.displayName) {
+          let preferred = preferredByInstance.get(row.instanceId)
+          if (!preferred) {
+            preferred = Object.create(null) as Record<string, string>
+            preferredByInstance.set(row.instanceId, preferred)
+          }
+          preferred[model.name] = model.displayName
+        }
+      }
+    }
     add(provider, row)
-    if (row.dayKey === todayKey) add(provider.today, row)
+    if (key === todayKey) add(provider.today, row)
   }
 
-  const daily = Array.from({ length: 30 }, (_, i) => {
-    const key = daysBack(now, 29 - i)
-    return { dayKey: key, tokens: tokensByDay.get(key) ?? 0 }
-  })
+  for (const [id, breakdown] of models) {
+    providers.get(id)!.models = rankedModels(breakdown, preferredByInstance.get(id))
+  }
+  const daily: { dayKey: string; tokens: number }[] = new Array(30)
+  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29)
+  for (let i = 0; i < 30; i += 1) {
+    const key = timelineDayKey(cursor)
+    daily[i] = { dayKey: key, tokens: tokensByDay.get(key) ?? 0 }
+    cursor.setDate(cursor.getDate() + 1)
+  }
 
   return {
     lifetime,
@@ -113,6 +211,7 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
         ...merge(accounts),
         today: merge(accounts.map((account) => account.today)),
         accounts,
+        models: combinedModels(accounts),
       }),
     ).sort(largestFirst),
   }
@@ -121,6 +220,7 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
 /** "35M", "23.3M", "940K" — the macOS compact token style. */
 export function formatCompactTokens(tokens: number): string {
   const trim = (value: number) => value.toFixed(1).replace(/\.0$/, "")
+  if (tokens >= 1_000_000_000_000) return `${trim(tokens / 1_000_000_000_000)}T`
   if (tokens >= 1_000_000_000) return `${trim(tokens / 1_000_000_000)}B`
   if (tokens >= 1_000_000) return `${trim(tokens / 1_000_000)}M`
   if (tokens >= 1_000) return `${trim(tokens / 1_000)}K`
