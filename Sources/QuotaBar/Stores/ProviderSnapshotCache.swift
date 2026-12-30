@@ -299,15 +299,15 @@ struct ProviderSnapshotCache: @unchecked Sendable {
 
     /// Account data must match its permanent record. Skip identities already represented by a live card.
     func retainedHistories(
-        registeredIDs: Set<String>,
+        presentedIDs: Set<String>,
         accountRecords: [ProviderAccountRecord],
         liveIdentityKeys: [String: String]
     ) -> [RetainedProviderHistory] {
         let payload = loadPayload()
-        let retiredIDs = payload.snapshots.keys.filter { !registeredIDs.contains($0) }
+        let retiredIDs = payload.snapshots.keys.filter { !presentedIDs.contains($0) }
         guard !retiredIDs.isEmpty else { return [] }
         let records = Dictionary(accountRecords.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let liveAccounts = Dictionary(grouping: registeredIDs, by: ProviderAccountID.family)
+        let liveAccounts = Dictionary(grouping: presentedIDs, by: ProviderAccountID.family)
             .mapValues { ids in Set(ids.compactMap { liveIdentityKeys[$0] }) }
         return retiredIDs.sorted().compactMap { id in
             guard let snapshot = payload.snapshots[id],

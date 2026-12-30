@@ -130,12 +130,15 @@ final class GenerationSpeedTests: XCTestCase {
             models: .init(week: ["m": .init(tokens: 10, seconds: 1, samples: 1)]),
             points: [point], pointModels: ["m"]
         )
-        let month = GenerationSpeedAnalytics(
-            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
-        )
+        let selection = SpendPeriodSettings.Selection(preset: .month)
+        let month = GenerationSpeedAnalytics(reading: reading, selection: selection, now: now, calendar: calendar)
         XCTAssertEqual(month.totals.samples, 1)
         XCTAssertEqual(month.totals.tokens, 100)
         XCTAssertEqual(month.models.map(\.id), ["m"])
+        XCTAssertTrue(selection.hasSamples(in: reading, now: now, calendar: calendar))
+        let bucketOnly = GenerationSpeedReading(week: reading.week)
+        XCTAssertFalse(selection.hasSamples(in: bucketOnly, now: now, calendar: calendar))
+        XCTAssertTrue(SpendPeriodSettings.Selection(preset: .week).hasSamples(in: bucketOnly, now: now, calendar: calendar))
         // The stock week view keeps using the scan's own bucket, which excludes the older point.
         let week = GenerationSpeedAnalytics(reading: reading, period: .week, now: now, calendar: calendar)
         XCTAssertEqual(week.totals.samples, 1)
@@ -466,6 +469,24 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO auto_run_decision_receipts VALUES (1, 't', '{"harnessId":"codebuff","model":"\(model)","finishedAt":\(finish),"durationMs":2000,"usage":{"outputTokens":160}}', \(finish));
             """)
 
+        let devin = home.appendingPathComponent(".local/share/devin/cli")
+        try FileManager.default.createDirectory(at: devin, withIntermediateDirectories: true)
+        try sqlite(devin.appendingPathComponent("sessions.db").path, """
+            CREATE TABLE message_nodes(row_id INTEGER PRIMARY KEY, created_at INTEGER, chat_message TEXT);
+            INSERT INTO message_nodes VALUES (1, \(finish / 1000),
+              '{"role":"assistant","metadata":{"request_id":"devin-reply","created_at":"\(completed)",
+                "generation_model":"\(model)","metrics":{"total_time_ms":2000,"output_tokens":200}}}');
+            """)
+
+        let factory = home.appendingPathComponent(".factory/logs")
+        try FileManager.default.createDirectory(at: factory, withIntermediateDirectories: true)
+        let factoryTags = #""tags":{"sessionId":"session","modelId":"\#(model)"}"#
+        try """
+            [\(started)] INFO: [metrics_log_chat_client_time_to_first_token] | Context: {"value":0.5,\(factoryTags)}
+            [\(completed)] INFO: [metrics_log_chat_client_request_duration] | Context: {"value":2.5,\(factoryTags)}
+            [\(completed)] INFO: [Agent] Streaming result | Context: {"outputTokens":260,"upstreamResponseId":"factory-reply",\(factoryTags)}
+            """.write(to: factory.appendingPathComponent("droid-log-single.log"), atomically: true, encoding: .utf8)
+
         let opencodeData = home.appendingPathComponent(".local/share/opencode")
         try FileManager.default.createDirectory(at: opencodeData, withIntermediateDirectories: true)
         try sqlite(opencodeData.appendingPathComponent("opencode.db").path, """
@@ -499,7 +520,7 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
         let expected: [GenerationSpeedSource: Double] = [
             .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .muse: 110,
-            .opencode: 90, .pi: 70, .zcode: 60, .capy: 120,
+            .opencode: 90, .pi: 70, .zcode: 60, .capy: 120, .devin: 100, .factory: 130,
         ]
         for source in GenerationSpeedSource.allCases {
             let reading = report[source]

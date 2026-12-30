@@ -30,7 +30,7 @@ struct HistoryTokenTimelineView: View {
     @Environment(\.reduceAnimations) private var reduceAnimations
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
-    @State private var range = HistoryTimelineRange.all
+    @AppStorage(HistoryTimelineRange.key) private var range = HistoryTimelineRange.all
     @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost
     @State private var pinnedBucketID: Date?
     /// Folds the timeline and its per-metric projection/chart once per (series, day, range,

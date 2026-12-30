@@ -17,7 +17,7 @@ public enum ProviderCustomizationCLI {
            quotabar customize reset <provider>
            quotabar customize undo
            quotabar customize export [file] [--force]
-           quotabar customize import <file>
+           quotabar customize import <file> [--check]
            quotabar customize history [<provider> <include|exclude>]
 
     Use the names you see in QuotaBar ("7 Days", "Claude") or the IDs from list and show.
@@ -30,10 +30,11 @@ public enum ProviderCustomizationCLI {
 
     public static let settingsHelp = """
     Usage: quotabar settings list
+           quotabar settings get <setting>
            quotabar settings set <setting> <value>
 
-    Examples: quotabar settings set theme dark
-              quotabar settings set middle-period 14-days
+    Examples: quotabar settings get token-speed-focus --table
+              quotabar settings set token-speed-middle-period 14-days
 
     Output is JSON. Add --table for a readable view. Keep QuotaBar open; changes show right away.
     """
@@ -87,6 +88,7 @@ public enum ProviderCustomizationCLI {
         var allCodexAccountsHidden: Bool?
         var settings: [SettingState]?
         var document: CustomizationDocument?
+        var layoutValid: Bool?
         /// Things worth knowing about a change that worked, such as accounts it left out.
         var notes: [String]?
         var error: String?
@@ -112,19 +114,28 @@ public enum ProviderCustomizationCLI {
         }
         let table = takeFlag("--table")
         let force = takeFlag("--force")
+        let check = takeFlag("--check")
         if let flag = arguments.first(where: { $0.hasPrefix("--") }) { throw Failure("Unknown option \(flag).") }
+        guard !force || (arguments.count == 2 && arguments[0] == "export") else {
+            throw Failure("--force only works with 'customize export <file>'.")
+        }
+        guard !check || (arguments.count == 2 && arguments[0] == "import") else {
+            throw Failure("--check only works with 'customize import <file>'.")
+        }
 
         var file: URL?
         var document: CustomizationDocument?
         if arguments.count == 2, ["export", "import"].contains(arguments[0]) {
             let url = URL(fileURLWithPath: (arguments.removeLast() as NSString).expandingTildeInPath)
             file = url
-            if arguments[0] == "import" { document = try .read(try Data(contentsOf: url)) }
+            if arguments[0] == "import" {
+                document = try readLayout(at: url)
+                if check { arguments[0] = "check-import" }
+            }
         } else if arguments == ["import"] {
             throw Failure("Provide a layout file: quotabar customize import <file>")
         }
         let isExport = arguments == ["export"]
-        guard !force || (isExport && file != nil) else { throw Failure("--force only works with 'customize export <file>'.") }
         if isExport, !force, let file, FileManager.default.fileExists(atPath: file.path) {
             throw Failure("\(file.path) already exists. Choose another name or add --force to replace it.")
         }
@@ -137,8 +148,35 @@ public enum ProviderCustomizationCLI {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let text = String(decoding: try encoder.encode(layout), as: UTF8.self)
         guard let file else { return Output(text: text, notes: notes) }
-        try Data((text + "\n").utf8).write(to: file, options: .atomic)
+        do {
+            try Data((text + "\n").utf8).write(to: file, options: force ? .atomic : .withoutOverwriting)
+        } catch let error as CocoaError where !force && error.code == .fileWriteFileExists {
+            throw Failure("\(file.path) already exists. Choose another name or add --force to replace it.")
+        }
         return Output(text: "Saved your layout to \(file.path)", notes: notes)
+    }
+
+    private static func readLayout(at url: URL) throws -> CustomizationDocument {
+        try .read(readRegularFile(at: url, flags: O_RDONLY | O_NONBLOCK))
+    }
+
+    private static func readRegularFile(at url: URL, flags: Int32) throws -> Data {
+        // Check the opened file itself. Nonblocking open also lets us refuse a named pipe
+        // before a read can wait for a writer.
+        let descriptor = open(url.path, flags)
+        guard descriptor >= 0 else {
+            throw Failure("Couldn't open \(url.path): \(String(cString: strerror(errno))).")
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var metadata = stat()
+        guard fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
+              metadata.st_size <= maximumRequestBytes else {
+            throw Failure("Use a regular layout file no larger than 1 MiB.")
+        }
+        let data = try handle.read(upToCount: maximumRequestBytes + 1) ?? Data()
+        guard data.count <= maximumRequestBytes else { throw Failure("That layout file is too large.") }
+        return data
     }
 
     private static func send(_ request: Request, bundleIdentifier: String) async throws -> (Data, Response) {
@@ -193,14 +231,12 @@ public enum ProviderCustomizationCLI {
               (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == geteuid(),
               (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o700 else { return }
         let path = directory.appendingPathComponent("request.json")
-        guard let handle = try? FileHandle(forReadingFrom: path) else { return }
-        defer { try? handle.close() }
+        let claimed = directory.appendingPathComponent("processing.json")
+        // One observer owns the request even if the same notification reaches two app instances.
+        guard rename(path.path, claimed.path) == 0 else { return }
         let response: Response
         do {
-            guard let data = try handle.read(upToCount: maximumRequestBytes + 1),
-                  data.count <= maximumRequestBytes else {
-                throw Failure("Invalid customization request.")
-            }
+            let data = try readRegularFile(at: claimed, flags: O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
             let request = try JSONDecoder().decode(Request.self, from: data)
             let valid = try Request.parse([request.action] + request.arguments, document: request.document)
             guard valid == request else { throw Failure("Invalid customization request.") }

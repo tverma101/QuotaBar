@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import QuotaBar
 
@@ -139,11 +140,28 @@ final class CustomizationCLITests: XCTestCase {
         XCTAssertEqual(stores.layout.metricOrder(for: "zai"), stores.registry.descriptors(for: "zai").map(\.id))
     }
 
+    func testCLIDoesNotInterruptAnInProgressLayoutDrag() throws {
+        let stores = makeStores()
+        let before = CustomizationDocument(stores)
+        stores.layout.beginCoalescedEdit()
+        XCTAssertThrowsError(try run("move", "zai", "first", in: stores)) {
+            XCTAssertTrue($0.localizedDescription.contains("Finish the drag"))
+        }
+        XCTAssertThrowsError(try CLI.apply(.parse(["import"], document: before), to: stores))
+        XCTAssertNoThrow(try CLI.apply(.parse(["check-import"], document: before), to: stores))
+        XCTAssertEqual(CustomizationDocument(stores), before)
+        stores.layout.endCoalescedEdit()
+        try run("move", "zai", "first", in: stores)
+        XCTAssertEqual(stores.layout.orderedProviderIDs().first, "zai")
+        XCTAssertEqual(stores.layout.undoDepthForTesting, 1)
+    }
+
     // MARK: - Settings
 
     func testEverySettingAcceptsTheValuesItLists() throws {
         let stores = makeStores()
         let settings = CustomizationSetting.all(stores)
+        XCTAssertGreaterThanOrEqual(settings.count, 40)
         XCTAssertEqual(Set(settings.map(\.name)).count, settings.count)
         for setting in settings where setting.portable {
             let original = setting.read()
@@ -168,9 +186,62 @@ final class CustomizationCLITests: XCTestCase {
         XCTAssertEqual(try set("snooze-threshold", "10"), "10%")
         XCTAssertEqual(try set("middle-period", "14 days"), "14-days")
         XCTAssertEqual(try set("middle-period", "30"), "30-days")
-        for invalid in ["0", "-5", "1.5"] { XCTAssertThrowsError(try set("middle-period", invalid), invalid) }
+        for invalid in ["0", "-5", "1.5", "1-4", "1 4", "1/4", "last-14days extra"] {
+            XCTAssertThrowsError(try set("middle-period", invalid), invalid)
+        }
         XCTAssertThrowsError(try set("middle-period", "4000 days"))
+        XCTAssertThrowsError(try set("snooze-threshold", "1-0%"))
+        XCTAssertEqual(stores.snooze.threshold, .tenPercent)
         XCTAssertThrowsError(try set("launch-at-login", "on"), "a macOS refusal is reported")
+    }
+
+    func testNewSettingsUseTheAppsPresentationPreferences() throws {
+        let stores = makeStores()
+        let updates: [(String, String)] = [
+            ("popover-opening-screen", "history"),
+            ("spend-period-slot", "middle"),
+            ("usage-trend-unit", "daily-cost"),
+            ("history-chart-range", "90-days"),
+            ("history-model-limit", "10"),
+            ("show-full-model-ids", "on"),
+            ("token-speed-focus", "response-time"),
+            ("token-speed-period-slot", "last"),
+            ("token-speed-first-period", "yesterday"),
+            ("token-speed-middle-period", "14-days"),
+            ("token-speed-last-period", "90-days"),
+            ("token-speed-model-limit", "5"),
+        ]
+        defaults.set("Yesterday", forKey: GenerationSpeedPeriodSettings.legacyPeriodKey)
+        let legacy = try run("settings", "get", "token-speed-period-slot", in: stores)
+        XCTAssertEqual(legacy.settings?.first?.value, "middle")
+        XCTAssertNil(defaults.object(forKey: GenerationSpeedPeriodSettings.slotKey))
+
+        var layout = CustomizationDocument(stores)
+        for (name, value) in updates { layout.settings?[name] = value }
+
+        _ = try CLI.apply(.parse(["check-import"], document: layout), to: stores)
+        XCTAssertNil(defaults.data(forKey: GenerationSpeedPeriodSettings.key))
+        XCTAssertNil(defaults.object(forKey: PopoverOpeningScreen.key))
+        _ = try CLI.apply(.parse(["import"], document: layout), to: stores)
+        for (name, value) in updates {
+            let result = try run("settings", "get", name, in: stores)
+            XCTAssertEqual(result.settings?.map(\.name), [name])
+            XCTAssertEqual(result.settings?.map(\.value), [value])
+        }
+        let openingScreen = defaults.enumValue(forKey: PopoverOpeningScreen.key, default: PopoverOpeningScreen.fallback)
+        XCTAssertEqual(openingScreen.screen, .history)
+        XCTAssertEqual(defaults.string(forKey: TotalSpendSetting.periodKey), TotalSpendPeriod.yesterday.rawValue)
+        XCTAssertEqual(defaults.string(forKey: HistoryTimelineRange.key), HistoryTimelineRange.quarter.rawValue)
+        XCTAssertEqual(defaults.integer(forKey: GenerationSpeedPeriodSettings.slotKey), GenerationSpeedPeriodSlot.last.rawValue)
+        let speed = GenerationSpeedPeriodSettings.load(defaults)
+        XCTAssertEqual(speed[.first].preset, .yesterday)
+        XCTAssertEqual(speed[.middle].days, 14)
+        XCTAssertEqual(speed[.last].days, 90)
+        XCTAssertEqual(speed.historyDays, 90)
+        XCTAssertThrowsError(try run("settings", "set", "token-speed-last-period", "91-days", in: stores))
+        XCTAssertThrowsError(try run("settings", "set", "history-model-limit", "1-0", in: stores))
+        XCTAssertEqual(GenerationSpeedPeriodSettings.load(defaults), speed)
+        XCTAssertEqual(defaults.integer(forKey: UsagePresentationSettings.historyModelLimitKey), 10)
     }
 
     // MARK: - Layout files
@@ -222,11 +293,16 @@ final class CustomizationCLITests: XCTestCase {
         for change: (inout CustomizationDocument) -> Void in [
             { $0.schema = "something-else" },
             { $0.settings?["density"] = "huge" },
+            { $0.settings?["Density"] = "compact" },
+            { $0.settings?["token-speed-middle-period"] = "91 days" },
             { $0.settings?["launch-at-login"] = "on" },
             { $0.providers = [layout("zai"), layout("zai")] },
             { $0.providers = [layout("zai"), layout("zia", metric: "zia.weekly")] },
             { $0.providers = [layout("zai", metric: "zai.wekly")] },
             { $0.providers = [layout("zai", pins: 3)] },
+            { $0.providers = [layout("claude@typo")] },
+            { $0.providers = [layout("zai", metric: String(repeating: "x", count: 513))] },
+            { $0.providers = [layout("zai", metric: "opencode.weekly.account.aa")] },
         ] {
             var document = good
             document.settings?["theme"] = "dark"
@@ -237,11 +313,38 @@ final class CustomizationCLITests: XCTestCase {
         for document in bad {
             let error = message { try CLI.apply(.parse(["import"], document: document), to: stores) }
             XCTAssertTrue(error.hasPrefix("Nothing was changed."), error)
+            XCTAssertEqual(message { try CLI.apply(.parse(["check-import"], document: document), to: stores) }, error)
             XCTAssertEqual(CustomizationDocument(stores), good)
         }
         let broken = Data(#"{"schema":"quotabar.layout.v1","providers":[{"id":"zai","enabled":true}]}"#.utf8)
         XCTAssertTrue(message { _ = try CustomizationDocument.read(broken) }.contains("providers → item 1 → menuBarVisible is missing"))
         XCTAssertTrue(message { _ = try CustomizationDocument.read(Data("nope".utf8)) }.contains("valid JSON"))
+    }
+
+    func testOldLayoutsKeepLocalPrivacyAndAlertSettings() throws {
+        var stores = makeStores()
+        var requestedPermission = false
+        stores.requestNotificationPermission = { requestedPermission = true }
+        try run("settings", "set", "hide-from-screen-share", "on", in: stores)
+        try run("settings", "set", "hide-account-names", "on", in: stores)
+
+        var document = CustomizationDocument(stores)
+        for (name, value) in [("hide-from-screen-share", "off"), ("hide-account-names", "off"), ("almost-out", "on")] {
+            XCTAssertNil(document.settings?[name])
+            document.settings?[name] = value
+        }
+        document.settings?["density"] = "compact"
+        let notes = try document.apply(to: stores)
+        XCTAssertEqual(notes.count, 3)
+        XCTAssertTrue(stores.privacy.hideUsageWhileScreenSharing)
+        XCTAssertTrue(AccountNamePrivacySetting.isBlurEnabled(defaults))
+        XCTAssertFalse(stores.notifications.underTenPercent)
+        XCTAssertFalse(requestedPermission)
+        XCTAssertEqual(defaults.string(forKey: DensitySetting.key), "compact")
+
+        try run("settings", "set", "almost-out", "on", in: stores)
+        XCTAssertTrue(stores.notifications.underTenPercent)
+        XCTAssertTrue(requestedPermission)
     }
 
     func testImportSkipsAccountsThisMacDoesNotHave() throws {
@@ -282,11 +385,29 @@ final class CustomizationCLITests: XCTestCase {
 
     func testCommandShapes() {
         for text in ["move zai", "move zai sideways", "move zai Weekly Session last", "metric zai pin now", "reset", "undo now",
-                     "settings set density", "settings", "import"] {
+                     "settings set density", "settings get", "settings get theme dark", "settings", "import"] {
             XCTAssertThrowsError(try CLI.Request.parse(text.split(separator: " ").map(String.init)), text)
         }
         XCTAssertEqual(CLI.Move(["codex", "7 Days", "after", "Weekly"])?.metric, "7 Days")
         XCTAssertEqual(CLI.Move(["codex", "after", "claude"])?.place, .after("claude"))
+    }
+
+    func testImportRefusesPipesAndOversizedFiles() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pipe = folder.appendingPathComponent("pipe")
+        XCTAssertEqual(mkfifo(pipe.path, S_IRUSR | S_IWUSR), 0)
+        let large = folder.appendingPathComponent("large.json")
+        try Data(count: (1 << 20) + 1).write(to: large)
+        for input in [pipe, large, folder] {
+            do {
+                _ = try await CLI.run(["import", input.path, "--check"], bundleIdentifier: suite)
+                XCTFail("Import should reject \(input.lastPathComponent)")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("regular layout file no larger than 1 MiB"))
+            }
+        }
     }
 
     /// The real route: a request file, a notification to the app, and its reply.
@@ -308,9 +429,15 @@ final class CustomizationCLITests: XCTestCase {
 
         let moved = try await CLI.run(["move", "zai", "first", "--table"], bundleIdentifier: suite)
         XCTAssertTrue(moved.text.split(separator: "\n")[1].hasPrefix("Z.ai"), moved.text)
+        let checked = try await CLI.run(["import", file, "--check", "--table"], bundleIdentifier: suite)
+        XCTAssertEqual(checked.text, "Layout is valid. Nothing was changed.")
+        XCTAssertEqual(stores.layout.orderedProviderIDs().first, "zai")
         _ = try await CLI.run(["import", file], bundleIdentifier: suite)
         XCTAssertEqual(stores.layout.orderedProviderIDs().first, "claude")
         let settings = try await CLI.run(["settings", "list", "--table"], bundleIdentifier: suite)
         XCTAssertTrue(settings.text.contains("panel-style"))
+        let focus = try await CLI.run(["settings", "get", "token-speed-focus", "--table"], bundleIdentifier: suite)
+        XCTAssertTrue(focus.text.contains("response-time"))
+        XCTAssertFalse(focus.text.contains("panel-style"))
     }
 }

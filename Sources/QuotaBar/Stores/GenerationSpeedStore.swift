@@ -22,11 +22,11 @@ final class GenerationSpeedStore {
     private(set) var isLoading = false
     private(set) var didFail = false
     private(set) var refreshRequest = 0
-    var focusedSection: GenerationSpeedReport.Section.ID?
+    var focusedProviderID: String?
 
     func requestRefresh() { refreshRequest &+= 1 }
 
-    func focus(_ source: GenerationSpeedSource) { focusedSection = .standard(source) }
+    func focus(providerID: String) { focusedProviderID = ProviderAccountID.family(of: providerID) }
 
     private var generation = 0
     private var prefetchTask: Task<Void, Never>?

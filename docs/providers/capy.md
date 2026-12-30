@@ -53,6 +53,8 @@ Capy clears old chats from this Mac. QuotaBar keeps their token counts for a yea
 ## When something is wrong
 
 - **No Capy chats found:** open the Capy app and a chat, then refresh.
+- **A finished subtask still shows ≥:** open that subtask in Capy and refresh QuotaBar so it can
+  read any newly saved replies. Capy may have saved only an earlier report in the parent chat.
 - **Some Capy chats could not be read:** QuotaBar tries again on the next refresh. If it stays, a Capy
   update may have changed how it saves chats. The log names the files and the reason. Images saved
   beside chats are skipped and don't cause this message.

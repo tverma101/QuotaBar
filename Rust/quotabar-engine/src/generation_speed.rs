@@ -11,6 +11,12 @@ mod custom;
 #[path = "generation_speed_freebuff.rs"]
 mod freebuff;
 
+#[path = "generation_speed_devin.rs"]
+mod devin;
+
+#[path = "generation_speed_factory.rs"]
+mod factory;
+
 #[path = "generation_speed_streaming.rs"]
 mod streaming;
 
@@ -364,6 +370,8 @@ pub struct GenerationSpeedReport {
     codex: Reading,
     antigravity: Reading,
     freebuff: Reading,
+    devin: Reading,
+    factory: Reading,
     muse: Reading,
     opencode: Reading,
     pi: Reading,
@@ -439,11 +447,14 @@ pub fn scan_report(
         .collect::<Vec<_>>();
     let pi_root = crate::providers::pi::sessions_directory(&home, &environment);
     let freebuff_roots = freebuff::project_roots(&home, &environment);
+    let factory_logs = factory::logs_directory(&home, &environment);
 
     let want_claude = request.should_scan("claude");
     let want_codex = request.should_scan("codex");
     let want_antigravity = request.should_scan("antigravity");
     let want_freebuff = request.should_scan("freebuff");
+    let want_devin = request.should_scan("devin");
+    let want_factory = request.should_scan("factory");
     let want_muse = request.should_scan("muse");
     let want_opencode = request.should_scan("opencode");
     let want_pi = request.should_scan("pi");
@@ -451,7 +462,7 @@ pub fn scan_report(
 
     // Sources are independent stores, so enabled ones are read side by side: the screen waits for
     // the slowest active one rather than the sum of all of them, and disabled ones spawn no thread.
-    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, custom) =
+    let (claude, codex, antigravity, freebuff, devin, factory, muse, opencode, pi, zcode, custom) =
         std::thread::scope(|scope| {
             let claude = want_claude.then(|| {
                 scope.spawn(|| {
@@ -479,6 +490,10 @@ pub fn scan_report(
                 .then(|| scope.spawn(|| scan_antigravity(&home, window, cancel, saved)));
             let freebuff = want_freebuff
                 .then(|| scope.spawn(|| freebuff::scan(&freebuff_roots, window, cancel)));
+            let devin = want_devin
+                .then(|| scope.spawn(|| devin::scan(&home, &environment, window, cancel, saved)));
+            let factory = want_factory
+                .then(|| scope.spawn(|| factory::scan(&factory_logs, window, cancel, saved)));
             let muse = want_muse.then(|| {
                 scope.spawn(|| {
                     muse::scan(&home, &environment, window, cancel, request.home.is_none())
@@ -487,10 +502,17 @@ pub fn scan_report(
             let opencode = want_opencode.then(|| {
                 scope.spawn(|| match opencode::databases(&home, &environment) {
                     Ok(databases) => opencode::scan(&databases, window, cancel, saved),
-                    Err(_) => Ok(Reading {
-                        issue: Some(ReadIssue::Unavailable),
-                        ..Reading::default()
-                    }),
+                    Err(error) => {
+                        crate::qlog!(
+                            Warn,
+                            "tps",
+                            "could not find OpenCode timing databases: {error:?}"
+                        );
+                        Ok(Reading {
+                            issue: Some(ReadIssue::Unavailable),
+                            ..Reading::default()
+                        })
+                    }
                 })
             });
             let pi = want_pi.then(|| {
@@ -513,6 +535,8 @@ pub fn scan_report(
                 join(codex),
                 join(antigravity),
                 join(freebuff),
+                join(devin),
+                join(factory),
                 join(muse),
                 join(opencode),
                 join(pi),
@@ -520,11 +544,13 @@ pub fn scan_report(
                 custom,
             )
         });
-    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode) = (
+    let (claude, codex, antigravity, freebuff, devin, factory, muse, opencode, pi, zcode) = (
         claude?,
         codex?,
         antigravity?,
         freebuff?,
+        devin?,
+        factory?,
         muse?,
         opencode?,
         pi?,
@@ -550,6 +576,8 @@ pub fn scan_report(
         codex,
         antigravity,
         freebuff,
+        devin,
+        factory,
         muse,
         opencode,
         pi,
@@ -611,6 +639,8 @@ impl GenerationSpeedReport {
             &mut self.codex,
             &mut self.antigravity,
             &mut self.freebuff,
+            &mut self.devin,
+            &mut self.factory,
             &mut self.muse,
             &mut self.opencode,
             &mut self.pi,

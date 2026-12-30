@@ -90,6 +90,8 @@ time; it also reports unavailable iCloud, loading, write, and malformed-file sta
 ## Tools & Support
 
 The **Command Line** section manages the terminal helper. **Advanced** contains the logging and reset controls.
+The [macOS CLI settings](cli.md#settings-on-macos) also let you choose which screen opens, select
+report periods, and configure model lists.
 
 | Setting | Options | What it does |
 |---|---|---|

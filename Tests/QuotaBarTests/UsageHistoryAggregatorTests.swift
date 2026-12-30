@@ -810,7 +810,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         )
 
         store.snapshots = [host.providerID: host, additional.providerID: additional]
-        let combined = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: [additional.providerID]))
+        let combined = try XCTUnwrap(store.combinedDashboardHistorySnapshot(for: .claude, host: host, additionalProviderIDs: [additional.providerID]))
 
         XCTAssertNotNil(combined.line(label: "Today"))
         XCTAssertEqual(combined.line(label: "Session"), session)
@@ -821,7 +821,54 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         XCTAssertEqual(host.usageHistory, hostHistory)
         XCTAssertEqual(store.snapshots[additional.providerID]?.usageHistory, additionalHistory)
 
-        XCTAssertNil(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@empty"]))
+        XCTAssertNil(store.combinedDashboardHistorySnapshot(for: .claude, host: host, additionalProviderIDs: ["claude@empty"]))
+    }
+
+    @MainActor
+    func testPooledCodexCardIncludesTodaysUsageFromSiblingAccounts() throws {
+        let suiteName = "UsageHistoryAggregatorTests.CodexDashboard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let now = localDay(2026, 7, 13)
+        let session = MetricLine.progress(label: "Session", used: 42, limit: 100, format: .percent)
+        let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: []),
+            providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            now: { now }
+        )
+        let host = ProviderSnapshot(
+            providerID: provider.id, displayName: provider.displayName, lines: [session],
+            usageHistory: .init(series: .init(daily: [.init(date: "2026-07-12", totalTokens: 100, costUSD: 1)]))
+        )
+        let work = ProviderSnapshot(
+            providerID: "codex@work", displayName: "Work", lines: [],
+            usageHistory: .init(series: .init(daily: [.init(date: "2026-07-13", totalTokens: 200, costUSD: 2)]))
+        )
+        let personal = ProviderSnapshot(
+            providerID: "codex@personal", displayName: "Personal", lines: [],
+            usageHistory: .init(series: .init(daily: [.init(date: "2026-07-13", totalTokens: 300, costUSD: 3)]))
+        )
+        store.snapshots = [host.providerID: host, work.providerID: work, personal.providerID: personal]
+
+        let combined = try XCTUnwrap(store.combinedDashboardHistorySnapshot(
+            for: .codex, host: host, additionalProviderIDs: [work.providerID, personal.providerID]
+        ))
+        let daily = try XCTUnwrap(combined.usageHistory?.series.daily)
+        XCTAssertNotNil(combined.line(label: "Today"))
+        let today = try XCTUnwrap(daily.first { $0.date == "2026-07-13" })
+        XCTAssertEqual(today.totalTokens, 500)
+        XCTAssertEqual(today.costUSD, 5)
+        XCTAssertEqual(daily.reduce(0) { $0 + $1.totalTokens }, 600)
+        XCTAssertEqual(combined.line(label: "Session"), session)
+        XCTAssertEqual(store.snapshots[host.providerID], host)
+
+        let smallerPool = try XCTUnwrap(store.combinedDashboardHistorySnapshot(
+            for: .codex, host: host, additionalProviderIDs: [work.providerID]
+        ))
+        XCTAssertEqual(smallerPool.usageHistory?.series.daily.first { $0.date == "2026-07-13" }?.totalTokens, 200)
     }
 
     /// The combined Claude card is requested on every dashboard body pass, so unchanged inputs
@@ -875,52 +922,52 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         }
         store.snapshots = [host.providerID: host, "claude@folder": folderSnapshot(tokensOn13th: 300), other.providerID: other]
 
-        let first = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@folder"]))
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 1)
+        let first = try XCTUnwrap(store.combinedDashboardHistorySnapshot(for: .claude, host: host, additionalProviderIDs: ["claude@folder"]))
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 1)
         XCTAssertEqual(tokensByDay(first)["2026-07-13"], 300)
 
         // Re-renders with identical inputs reuse the merged snapshot.
-        let repeated = store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@folder"])
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 1, "unchanged inputs must not recompute")
+        let repeated = store.combinedDashboardHistorySnapshot(for: .claude, host: host, additionalProviderIDs: ["claude@folder"])
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 1, "unchanged inputs must not recompute")
         XCTAssertEqual(repeated, first)
 
         // A source history fold recomputes and shows the new tokens.
         store.snapshots = [host.providerID: host, "claude@folder": folderSnapshot(tokensOn13th: 400), other.providerID: other]
-        let refolded = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@folder"]))
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 2)
+        let refolded = try XCTUnwrap(store.combinedDashboardHistorySnapshot(for: .claude, host: host, additionalProviderIDs: ["claude@folder"]))
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 2)
         XCTAssertEqual(tokensByDay(refolded)["2026-07-13"], 400)
 
         // A changed host snapshot recomputes even when every history is unchanged.
         let changedSession: MetricLine = .progress(label: "Session", used: 43, limit: 100, format: .percent)
         var changedHost = host
         changedHost.lines = [changedSession]
-        let hostChanged = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder"]))
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 3)
+        let hostChanged = try XCTUnwrap(store.combinedDashboardHistorySnapshot(for: .claude, host: changedHost, additionalProviderIDs: ["claude@folder"]))
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 3)
         XCTAssertEqual(hostChanged.line(label: "Session"), changedSession)
         XCTAssertEqual(tokensByDay(hostChanged)["2026-07-13"], 400)
-        _ = store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder"])
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 3)
+        _ = store.combinedDashboardHistorySnapshot(for: .claude, host: changedHost, additionalProviderIDs: ["claude@folder"])
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 3)
 
         // Adding a source to the set recomputes with its history folded in.
-        let withOther = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 4)
+        let withOther = try XCTUnwrap(store.combinedDashboardHistorySnapshot(for: .claude, host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 4)
         XCTAssertEqual(tokensByDay(withOther)["2026-07-13"], 450)
 
         // The source leaving the store (disabled/removed) recomputes without it, even though
         // the requested ID list is unchanged.
         store.snapshots = [host.providerID: host, "claude@folder": folderSnapshot(tokensOn13th: 400)]
-        let withoutOther = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 5)
+        let withoutOther = try XCTUnwrap(store.combinedDashboardHistorySnapshot(for: .claude, host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 5)
         XCTAssertEqual(tokensByDay(withoutOther)["2026-07-13"], 400)
 
         // Day rollover recomputes against the new day: July 13 becomes Yesterday.
         now = localDay(2026, 7, 14)
-        let rolled = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 6)
+        let rolled = try XCTUnwrap(store.combinedDashboardHistorySnapshot(for: .claude, host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 6)
         XCTAssertNil(rolled.line(label: "Today"))
         XCTAssertNotNil(rolled.line(label: "Yesterday"))
-        _ = store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"])
-        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 6)
+        _ = store.combinedDashboardHistorySnapshot(for: .claude, host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"])
+        XCTAssertEqual(store.combinedDashboardHistoryComputeCountForTesting, 6)
     }
 
     func testGapFillMergePreservesModelVariants() throws {

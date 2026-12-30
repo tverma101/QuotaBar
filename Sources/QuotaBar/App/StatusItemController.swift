@@ -196,8 +196,9 @@ final class StatusItemController: NSObject {
         layout.presentWithoutSlide(state.screen)
         if state.screen == .customize, let providerID = state.customizeProviderID {
             let family = ProviderAccountID.family(of: providerID)
-            layout.customizeProviderID = layout.provider(id: providerID)?.id
-                ?? layout.orderedProviderIDs().first { ProviderAccountID.family(of: $0) == family }
+            let presented = layout.presentedProviderIDs()
+            layout.customizeProviderID = presented.contains(providerID) ? providerID
+                : presented.first { ProviderAccountID.family(of: $0) == family }
         }
         if state.screen == .settings {
             layout.settingsPage = state.settingsPage
@@ -411,17 +412,14 @@ final class StatusItemController: NSObject {
     }
 
     func togglePopover() {
-        if panel.isVisible {
-            hidePanel()
-        } else {
-            showPanel(below: selectedMenuBarItem)
-        }
+        togglePopover(for: selectedMenuBarItem)
     }
 
-    private func togglePopover(for entry: MenuBarStatusItem) {
+    private func togglePopover(for entry: MenuBarStatusItem?) {
         if panel.isVisible {
             hidePanel()
         } else {
+            container.layout.presentWithoutSlide(PopoverOpeningScreen.current.screen)
             showPanel(below: entry)
         }
     }
