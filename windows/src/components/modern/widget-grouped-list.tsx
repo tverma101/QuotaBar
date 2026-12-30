@@ -14,6 +14,8 @@ export type ProviderGroupStatus = "ready" | "loading" | "error"
 
 export type ProviderWidgetGroup = {
   pluginId: string
+  /** Why live data is missing or stale, such as a rate limit. */
+  warning?: string | null
   name: string
   instanceLabel?: string
   iconUrl?: string
@@ -197,6 +199,11 @@ function ProviderSection({
             {group.error}
           </p>
         ) : null}
+        {group.warning && group.status !== "error" ? (
+          <p className={cn("px-[14px] text-muted-foreground", compact ? "py-[4px] text-[11px]" : "py-[6px] text-[12px]")} role="status">
+            {group.warning}
+          </p>
+        ) : null}
         <MetricRows
           metrics={group.metrics}
           compact={compact}
@@ -321,6 +328,7 @@ export function buildProviderWidgetGroups(args: {
         plan: state?.data?.plan,
         status,
         error,
+        warning: state?.data?.warning ?? null,
         metrics,
         onDemandMetrics,
       }

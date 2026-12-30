@@ -73,6 +73,9 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
           if (next === current) return
           useAppPluginStore.getState().setPluginSettings(next)
           await savePluginSettings(next)
+          // Imported once. Keeping the old list would undo a later reset to defaults.
+          useModernLayoutStore.setState({ placedMetricIds: [] })
+          await useModernLayoutStore.getState().persist()
         }).catch((e) => console.error("migrateModernPlacedToTrayLines:", e))
       }
     }
@@ -81,8 +84,10 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
       state.ensureInitialized(descriptors, settings, pinnedIdsFromTrayLines(settings.trayLines))
       return
     }
-    state.syncDescriptors(descriptors, settings.disabled)
-  }, [pluginSettings, layout.hydrated, descriptors])
+    // Some meters exist only in live data. Keep their pins until the provider has answered.
+    const unanswered = settings.order.filter((id) => !displayPluginById.get(id)?.data)
+    state.syncDescriptors(descriptors, [...settings.disabled, ...unanswered])
+  }, [pluginSettings, layout.hydrated, descriptors, displayPluginById])
 
   const placedMetricIds = useMemo(
     () => (pluginSettings ? placedIdsFromPluginSettings(pluginSettings, descriptors) : []),

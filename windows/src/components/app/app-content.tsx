@@ -43,6 +43,7 @@ export type AppContentActionProps = {
   onUpdateProviderAccountCredentials: (id: string, input: ProviderAccountCredentialInput) => void
   onRenameProviderAccount: (id: string, label: string) => void
   onRemoveProviderAccount: (id: string) => void | Promise<void>
+  onClearProviderCredentials: (id: string) => void | Promise<void>
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void
   onThemeModeChange: (mode: ThemeMode) => void
   onUILayoutChange: (layout: UILayout) => void
@@ -96,6 +97,7 @@ export function AppContent({
   onUpdateProviderAccountCredentials,
   onRenameProviderAccount,
   onRemoveProviderAccount,
+  onClearProviderCredentials,
   onAutoUpdateIntervalChange,
   onThemeModeChange,
   onUILayoutChange,
@@ -219,6 +221,7 @@ export function AppContent({
         onUpdateProviderAccountCredentials={onUpdateProviderAccountCredentials}
         onRenameProviderAccount={onRenameProviderAccount}
         onRemoveProviderAccount={onRemoveProviderAccount}
+        onClearProviderCredentials={onClearProviderCredentials}
         autoUpdateInterval={autoUpdateInterval}
         onAutoUpdateIntervalChange={onAutoUpdateIntervalChange}
         themeMode={themeMode}

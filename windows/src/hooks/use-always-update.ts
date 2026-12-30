@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import type { InstallResult, UpdateStatus } from "@/hooks/use-app-update"
 import { claimAutoUpdate, releaseAutoUpdate } from "@/lib/settings"
+import { useAppUiStore } from "@/stores/app-ui-store"
 import { useAlwaysUpdateStore } from "@/stores/always-update-store"
 
 const WINDOW_POLL_MS = 60_000
@@ -34,7 +35,9 @@ export function useAlwaysUpdate(
 
     const allowed = () => {
       const state = useAlwaysUpdateStore.getState()
-      return !cancelled && !done && state.alwaysUpdate && !state.saving
+      // An account draft would be lost with the restart.
+      return !cancelled && !done && state.alwaysUpdate && !state.saving &&
+        useAppUiStore.getState().viewHolds === 0
     }
 
     const canInstall = async () => {

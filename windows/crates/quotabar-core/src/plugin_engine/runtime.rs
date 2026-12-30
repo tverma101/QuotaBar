@@ -469,6 +469,8 @@ fn run_probe_with_account_timeout(
                 }
                 lines
             }
+            // The warning explains why there is nothing to show; it is not a failed refresh.
+            Ok(_) if warning.is_some() => Vec::new(),
             Ok(_) => vec![error_line("no lines returned".to_string())],
             Err(msg) => vec![error_line(msg)],
         };
@@ -1387,6 +1389,29 @@ mod tests {
             [12.0, 12.0, 12.0, 34.0, 56.0]
         );
         assert_eq!(host_api::take_http_mock_requests().len(), 3);
+    }
+
+    #[test]
+    fn probe_state_survives_refreshes_and_a_warning_alone_is_not_an_error() {
+        let plugin = test_plugin_with_id(
+            "probe-state-fixture",
+            "Fixture",
+            r#"
+            globalThis.__openusage_plugin = {
+                probe(ctx) {
+                    const count = Number(ctx.host.probeState.read() || 0) + 1;
+                    ctx.host.probeState.write(String(count));
+                    return { lines: [], warning: "refresh " + count };
+                }
+            };
+            "#,
+        );
+        let dir = temp_app_dir("probe-state");
+        for expected in ["refresh 1", "refresh 2"] {
+            let output = run_probe(&plugin, &dir, "0.0.0");
+            assert!(output.lines.is_empty());
+            assert_eq!(output.warning.as_deref(), Some(expected));
+        }
     }
 
     #[test]

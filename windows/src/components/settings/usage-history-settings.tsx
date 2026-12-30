@@ -156,6 +156,8 @@ export function UsageHistoryDetails({
   showAccountIdentity: boolean
 }) {
   const [chartInstanceFilter, setChartInstanceFilter] = useState<string>("all")
+  // The same numbers as the account filter, so a hidden name still matches its rows.
+  const accountNumber = (id: string) => instanceIdsForChart.indexOf(id) + 1;
   const instanceIdsForChart = useMemo(() => {
     const ids = new Set([
       ...usageHistoryInstanceOptions(rows),
@@ -240,8 +242,10 @@ export function UsageHistoryDetails({
                         {new Date(r.capturedAtMs).toLocaleString()}
                       </td>
                       <td className="p-2">
-                        <div className="font-medium">{r.displayName}</div>
-                        <div className="text-muted-foreground">{r.instanceId}</div>
+                        <div className="font-medium">
+                          {showAccountIdentity ? r.displayName : `Account ${accountNumber(r.instanceId)}`}
+                        </div>
+                        {showAccountIdentity ? <div className="text-muted-foreground">{r.instanceId}</div> : null}
                       </td>
                       <td className="p-2 align-top">
                         <div className="tabular-nums font-medium text-foreground">

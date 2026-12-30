@@ -498,6 +498,16 @@ describe("grok plugin", () => {
     expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
   })
 
+  it("saves the main account's local days to history", async () => {
+    const ctx = makeCtx()
+    writeAuth(ctx)
+    mockGrokApi(ctx)
+    const daily = [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }]
+    mockGrokLogs(ctx, daily)
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith({ displayName: "Grok", daily })
+  })
+
   it("fetches only the extra account's saved quota, not unscoped local history", async () => {
     const ctx = makeCtx()
     ctx.account = { instanceId: "grok:work", baseProviderId: "grok" }

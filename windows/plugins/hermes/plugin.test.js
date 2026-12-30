@@ -48,9 +48,9 @@ it("reads calendar periods, excludes gateway billing, and preserves missing esti
   insert.run("zen", on(4), null, null, "https://opencode.ai/zen", "D", 100, 0, 0, 0, 0, 1)
   const { lines } = probe(ctx)
   expect(lines.map(line => line.label)).toEqual(["Today", "This Week", "This Month", "Usage Trend"])
-  expect(lines.slice(0, 3).map(line => line.value)).toEqual(["~$1.00 · 25 tokens", "~31 tokens", "~41 tokens"])
+  expect(lines.slice(0, 3).map(line => line.value)).toEqual(["~$1.00 · 20 tokens", "~26 tokens", "~36 tokens"])
   expect(lines[1].modelBreakdown).toEqual([
-    expect.objectContaining({ model: "A", tokens: 25, costUsd: 1 }),
+    expect.objectContaining({ model: "A", tokens: 20, costUsd: 1 }),
     expect.objectContaining({ model: "B", tokens: 6, costUsd: undefined }),
   ])
   expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith({
@@ -58,7 +58,7 @@ it("reads calendar periods, excludes gateway billing, and preserves missing esti
     daily: [
       { date: "2026-02-01", totalTokens: 10, totalCost: 2 },
       { date: "2026-02-03", totalTokens: 6, totalCost: null },
-      { date: "2026-02-04", totalTokens: 25, totalCost: 1 },
+      { date: "2026-02-04", totalTokens: 20, totalCost: 1 },
     ],
   })
   db.close()

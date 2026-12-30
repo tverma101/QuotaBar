@@ -39,6 +39,8 @@ export function useAppUpdate(windows: boolean): UseAppUpdateReturn {
   const updateRef = useRef<Update | null>(null)
   const mountedRef = useRef(true)
   const inFlightRef = useRef({ checking: false, downloading: false, installing: false })
+  const recheckRef = useRef(false)
+  const checkRef = useRef<(() => Promise<void>) | null>(null)
   const upToDateTimeoutRef = useRef<number | null>(null)
 
   const setStatus = useCallback((next: UpdateStatus) => {
@@ -49,6 +51,8 @@ export function useAppUpdate(windows: boolean): UseAppUpdateReturn {
 
   const checkForUpdates = useCallback(async () => {
     if (!enabled || !mountedRef.current) return
+    // Waking from sleep often interrupts a check that is about to fail. Try again after it.
+    if (inFlightRef.current.checking && !inFlightRef.current.downloading) recheckRef.current = true
     if (inFlightRef.current.checking || inFlightRef.current.downloading || inFlightRef.current.installing) return
     // Keep a ready banner sticky until install — but allow a later check to clear it
     // when the channel reports no update (#882 resolved banner).
@@ -61,6 +65,8 @@ export function useAppUpdate(windows: boolean): UseAppUpdateReturn {
       upToDateTimeoutRef.current = null
     }
     inFlightRef.current.checking = true
+    recheckRef.current = false
+    let failed = false
     if (!stickyReady) setStatus({ status: "checking" })
     try {
       const update = await check({ timeout: 30_000 })
@@ -131,12 +137,15 @@ export function useAppUpdate(windows: boolean): UseAppUpdateReturn {
       }
     } catch (err) {
       if (!mountedRef.current) return
+      failed = true
       console.error("Update check failed:", err)
       if (!stickyReady) setStatus({ status: "error", message: "Update check failed" })
     } finally {
       inFlightRef.current.checking = false
+      if (failed && recheckRef.current) void checkRef.current?.()
     }
   }, [enabled, setStatus])
+  checkRef.current = checkForUpdates
 
   useEffect(() => {
     if (!enabled) return

@@ -19,12 +19,16 @@ Dev builds: if `VITE_PROVIDER_ACCOUNT_DEV_MOCK` is set, **Set credentials** save
 
 ---
 
-## Settings UI (all providers except Mock)
+## Settings UI
+
+Providers that only read this PC's own data (Antigravity, Antigravity CLI, Freebuff, Hermes, JetBrains AI
+Assistant and Muse) have no saved logins, so Settings does not offer credentials or extra accounts for them.
 
 | Action | When |
 | ------ | ---- |
 | **Set credentials** | Paste or replace tokens for that row (base provider or extra account). |
-| **Add account** | Base provider row only — creates `provider:label-slug` (e.g. `openrouter:work`). |
+| **Remove Saved Credentials** | Inside **Set credentials** on the main row — deletes the pasted login and goes back to the one on this PC. |
+| **Add account** | Base provider row only — creates `provider:label-slug` (e.g. `openrouter:work`). A label used by a removed account gets a new ID, so old history never joins the new account. |
 | **Rename** | Extra account rows — display label only. |
 | **Remove account** | Extra account rows — removes row and stored credentials. |
 

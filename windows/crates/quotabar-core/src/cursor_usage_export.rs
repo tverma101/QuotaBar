@@ -25,6 +25,37 @@ const EXPORT_URL: &str = "https://cursor.com/api/dashboard/export-usage-events-c
 const USAGE_EVENTS_URL: &str = "https://cursor.com/api/dashboard/get-filtered-usage-events";
 const USAGE_EVENTS_PAGE_SIZE: usize = 1000;
 const SPEND_HISTORY_BUDGET: Duration = Duration::from_secs(20);
+/// Kept free after the event backfill for the CSV fallback.
+const CSV_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
+
+thread_local! {
+    /// Set while a provider refresh waits on these optional spend lookups.
+    static LOOKUP_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Bounds every request inside `work`, so slow spend history cannot cost a refresh its quota.
+pub fn with_lookup_deadline<T>(deadline: Option<Instant>, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOOKUP_DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(LOOKUP_DEADLINE.replace(deadline));
+    work()
+}
+
+fn request_timeout(max: Duration) -> Result<Duration> {
+    let Some(deadline) = LOOKUP_DEADLINE.get() else {
+        return Ok(max);
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining < Duration::from_millis(250) {
+        bail!("spend lookup ran out of time");
+    }
+    Ok(remaining.min(max))
+}
+
 const ACCESS_KEY: &str = "cursorAuth/accessToken";
 const REFRESH_KEY: &str = "cursorAuth/refreshToken";
 const REFRESH_BUFFER_MS: i64 = 5 * 60 * 1000;
@@ -743,7 +774,7 @@ struct RefreshBody {
 /// to keep it in memory only (the tokens did not come from that DB).
 fn refresh_access_token(refresh_token: &str, persist_to: Option<&PathBuf>) -> Result<Option<String>> {
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(request_timeout(Duration::from_secs(30))?)
         .build()?;
     let resp = client
         .post(REFRESH_URL)
@@ -1037,7 +1068,7 @@ fn download_billing_csv(access: &str, start_ms: i64, end_ms: i64) -> Result<Stri
     let cookie = build_session_cookie(access)?;
 
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(request_timeout(Duration::from_secs(20))?)
         .build()?;
 
     let url = format!(
@@ -1383,7 +1414,7 @@ fn fetch_cursor_usage_rows_via_events(
 
     let mut cached = load_cursor_history_store(&user_id);
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(request_timeout(Duration::from_secs(15))?)
         .build()?;
 
     let mut dates = Vec::new();
@@ -1394,7 +1425,10 @@ fn fetch_cursor_usage_rows_via_events(
         cur = prev;
     }
 
-    let deadline = Instant::now() + SPEND_HISTORY_BUDGET;
+    let mut deadline = Instant::now() + SPEND_HISTORY_BUDGET;
+    if let Some(limit) = LOOKUP_DEADLINE.get() {
+        deadline = deadline.min(limit.checked_sub(CSV_FALLBACK_RESERVE).unwrap_or(limit));
+    }
     let mut updated = false;
 
     for date in &dates {
@@ -1659,6 +1693,17 @@ pub fn query_usage_stats_host_json_for_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spend_lookups_stay_inside_the_probe_deadline() {
+        let max = Duration::from_secs(20);
+        assert_eq!(request_timeout(max).unwrap(), max);
+        with_lookup_deadline(Some(Instant::now() + Duration::from_secs(2)), || {
+            assert!(request_timeout(max).unwrap() <= Duration::from_secs(2));
+        });
+        with_lookup_deadline(Some(Instant::now()), || assert!(request_timeout(max).is_err()));
+        assert_eq!(request_timeout(max).unwrap(), max);
+    }
 
     #[test]
     fn billing_cache_does_not_reuse_results_after_replacing_the_login() {

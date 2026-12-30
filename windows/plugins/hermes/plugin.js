@@ -1,5 +1,6 @@
 (function () {
-  const counters = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens"]
+  // Hermes includes reasoning in output_tokens, so counting reasoning_tokens would double it.
+  const counters = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"]
   const sourceNote = "From your Hermes state database"
 
   function query(ctx, path, sql) {

@@ -804,6 +804,20 @@ export function buildProviderInstanceId(baseProviderId: string, label: string): 
   return `${baseProviderId}:${suffix}`;
 }
 
+const RETIRED_PROVIDER_INSTANCES_KEY = "retiredProviderInstanceIds";
+
+/** Ids of removed accounts. Their saved history and layout must never pass to a new account. */
+export async function loadRetiredProviderInstanceIds(): Promise<string[]> {
+  const stored = await store.get<unknown>(RETIRED_PROVIDER_INSTANCES_KEY);
+  return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+}
+
+export async function retireProviderInstanceId(id: string): Promise<void> {
+  const retired = await loadRetiredProviderInstanceIds();
+  if (retired.includes(id)) return;
+  await saveSettingWithRollback(RETIRED_PROVIDER_INSTANCES_KEY, [...retired, id]);
+}
+
 function defaultProviderInstanceLabel(baseProviderId: string, instanceId: string): string {
   if (instanceId === baseProviderId) return "";
   const suffix = instanceId.startsWith(`${baseProviderId}:`)

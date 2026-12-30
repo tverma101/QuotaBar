@@ -92,7 +92,7 @@ mod tests {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch("CREATE TABLE sessions (started_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL, model TEXT, billing_provider TEXT, billing_base_url TEXT, ended_at REAL)").unwrap();
         let timestamp = chrono::Utc::now().timestamp() - 60;
-        conn.execute("INSERT INTO sessions VALUES (?1, 0, 0, 0, 0, 37, 0.25, 'synthetic-model', 'opencode', 'https://opencode.ai/zen/go/v1', NULL)", [timestamp]).unwrap();
+        conn.execute("INSERT INTO sessions VALUES (?1, 0, 37, 0, 0, 30, 0.25, 'synthetic-model', 'opencode', 'https://opencode.ai/zen/go/v1', NULL)", [timestamp]).unwrap();
         let rows = scan_path(&path, Duration::from_secs(5), || false).unwrap();
         assert_eq!(rows, vec![json!({"createdMs": timestamp as f64 * 1000.0, "tokens": 37, "cost": 0.25, "go": false})]);
         conn.execute("INSERT INTO sessions VALUES (?1, -1, 0, 0, 0, 0, NULL, 'synthetic-model', 'opencode', NULL, NULL)", [timestamp + 1]).unwrap();

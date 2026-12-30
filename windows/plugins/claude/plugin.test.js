@@ -764,6 +764,17 @@ describe("claude plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Token expired")
   })
 
+  it("shows extra usage in the currency it was billed in", async () => {
+    const ctx = makeCtx()
+    ctx.host.fs.readText = () => JSON.stringify({ claudeAiOauth: { accessToken: "token" } })
+    ctx.host.fs.exists = () => true
+    mockClaudeUsage(ctx, {
+      usageBody: { extra_usage: { is_enabled: true, used_credits: 1234, monthly_limit: 5000, currency: "EUR", decimal_places: 2 } },
+    })
+    const line = (await loadPlugin()).probe(ctx).lines.find((l) => l.label === "Extra usage spent")
+    expect(line).toMatchObject({ type: "text", value: "EUR 12.34 of 50.00" })
+  })
+
   it("shows rate limited badge on 429 without throwing", async () => {
     const ctx = makeCtx()
     ctx.host.fs.readText = () => JSON.stringify({ claudeAiOauth: { accessToken: "token" } })
@@ -2255,7 +2266,7 @@ describe("claude plugin", () => {
         plugin.probe(ctx)
         expect(usageRequestCount(ctx)).toBe(1)
 
-        // 30 s later — within MIN_USAGE_FETCH_INTERVAL_MS (5 min), no new request
+        // 30 s later — within MIN_USAGE_FETCH_INTERVAL_MS (1 min), no new request
         vi.setSystemTime(new Date("2026-04-14T10:00:30.000Z"))
         plugin.probe(ctx)
         expect(usageRequestCount(ctx)).toBe(1)
@@ -2264,6 +2275,32 @@ describe("claude plugin", () => {
         vi.setSystemTime(new Date("2026-04-14T10:05:01.000Z"))
         plugin.probe(ctx)
         expect(usageRequestCount(ctx)).toBe(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("keeps the 429 backoff when each probe runs in a fresh context", async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date("2026-04-14T10:00:00.000Z"))
+      try {
+        const plugin = await loadPlugin()
+        let saved = null
+        const probe = () => {
+          plugin._resetState()
+          const ctx = makeCtx()
+          ctx.host.probeState = { read: () => saved, write: (value) => { saved = value } }
+          ctx.host.fs.readText = () => JSON.stringify({ claudeAiOauth: { accessToken: "token" } })
+          ctx.host.fs.exists = () => true
+          ctx.host.http.request.mockReturnValue({ status: 429, bodyText: "", headers: { "Retry-After": "600" } })
+          plugin.probe(ctx)
+          return usageRequestCount(ctx)
+        }
+        expect(probe()).toBeGreaterThan(0)
+        vi.setSystemTime(new Date("2026-04-14T10:05:00.000Z"))
+        expect(probe()).toBe(0)
+        vi.setSystemTime(new Date("2026-04-14T10:10:01.000Z"))
+        expect(probe()).toBeGreaterThan(0)
       } finally {
         vi.useRealTimers()
       }

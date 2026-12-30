@@ -60,6 +60,18 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
     })
   }, [updatePluginStates])
 
+  /** Drops usage that belongs to an account's previous credentials. */
+  const forgetPlugin = useCallback((id: string) => {
+    manualRefreshIdsRef.current.delete(id)
+    loadingRevisions.current.set(id, ++nextLoadingRevision.current)
+    updatePluginStates((prev) => {
+      if (!prev[id]) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }, [updatePluginStates])
+
   const setErrorForPlugins = useCallback((ids: string[], error: string) => {
     updatePluginStates((prev) => {
       const next = { ...prev }
@@ -156,6 +168,7 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
     setLoadingForPlugins,
     getLoadingRevision,
     setErrorForPlugins,
+    forgetPlugin,
     finalizeStaleProbeLoading,
     clearSkippedAutomaticLoading,
     handleProbeResult,

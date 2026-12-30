@@ -10,8 +10,9 @@
     "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
 
-  // Rate-limit state persisted across probe() calls (module scope survives re-invocations).
-  const MIN_USAGE_FETCH_INTERVAL_MS = 5 * 60 * 1000  // never poll more than once per 5 min
+  // Rate-limit state. Each probe runs in a fresh context; ctx.host.probeState carries it over.
+  // Long enough to absorb bursts, short enough that Refresh still means refresh.
+  const MIN_USAGE_FETCH_INTERVAL_MS = 60 * 1000
   const DEFAULT_RATE_LIMIT_BACKOFF_MS = 5 * 60 * 1000 // fallback when no Retry-After header
   const RESET_GRANTS_CHECK_INTERVAL_MS = 60 * 60 * 1000 // ask for cedar_ember at most once per hour (#1367)
   let rateLimitedUntilMs = 0  // epoch ms; 0 = not rate-limited
@@ -1167,7 +1168,36 @@
     }))
   }
 
+  function restoreState(ctx) {
+    const store = ctx.host.probeState
+    const saved = store ? ctx.util.tryParseJson(store.read() || "") : null
+    if (!saved || typeof saved !== "object") return
+    ;({
+      rateLimitedUntilMs, lastUsageFetchMs, cachedUsageData, cachedUsageLoginKey,
+      cachedLivePlan, cachedLivePlanTokenKey, cachedHistoryIdentity,
+      resetGrantsLoginKey, resetGrantsCheckedAtMs, cachedResetGrantsBlock,
+    } = saved)
+  }
+
+  function saveState(ctx) {
+    if (!ctx.host.probeState) return
+    ctx.host.probeState.write(JSON.stringify({
+      rateLimitedUntilMs, lastUsageFetchMs, cachedUsageData, cachedUsageLoginKey,
+      cachedLivePlan, cachedLivePlanTokenKey, cachedHistoryIdentity,
+      resetGrantsLoginKey, resetGrantsCheckedAtMs, cachedResetGrantsBlock,
+    }))
+  }
+
   function probe(ctx) {
+    restoreState(ctx)
+    try {
+      return probeAccount(ctx)
+    } finally {
+      saveState(ctx)
+    }
+  }
+
+  function probeAccount(ctx) {
     const homePath = getClaudeHomeOverride(ctx)
     const extraAccount = isExtraAccountInstance(ctx)
     const creds = loadCredentials(ctx)
@@ -1373,7 +1403,20 @@
       if (data.extra_usage && data.extra_usage.is_enabled) {
         const used = data.extra_usage.used_credits
         const limit = data.extra_usage.monthly_limit
-        if (typeof used === "number" && typeof limit === "number" && limit > 0) {
+        const currency = String(data.extra_usage.currency || "USD").toUpperCase()
+        if (currency !== "USD") {
+          // Meters are priced in US dollars. Show the billed currency as text instead of relabelling it.
+          const places = data.extra_usage.decimal_places
+          const decimals = Number.isInteger(places) && places >= 0 && places <= 6 ? places : 2
+          const amount = (minor) => (minor / Math.pow(10, decimals)).toFixed(decimals)
+          if (typeof used === "number" && (used > 0 || limit > 0)) {
+            lines.push(ctx.line.text({
+              label: "Extra usage spent",
+              value: currency + " " + amount(used) +
+                (typeof limit === "number" && limit > 0 ? " of " + amount(limit) : ""),
+            }))
+          }
+        } else if (typeof used === "number" && typeof limit === "number" && limit > 0) {
           lines.push(ctx.line.progress({
             label: "Extra usage spent",
             used: ctx.fmt.dollars(used),

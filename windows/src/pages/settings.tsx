@@ -1,3 +1,4 @@
+import { supportsSavedCredentials } from "@/lib/provider-account-support";
 import { useId, useState, type ReactNode } from "react";
 import { DndContext, closestCenter } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -182,10 +183,12 @@ function SortablePluginItem({
         </div>
         {plugin.baseProviderId !== "mock" && (
           <div className="flex flex-wrap gap-1.5 pl-0.5" onClick={(e) => e.stopPropagation()}>
-            <Button type="button" variant="outline" size="xs" onClick={() => onUpdateCredentials(plugin.id)}>
-              Set credentials
-            </Button>
-            {plugin.id === plugin.baseProviderId && (
+            {supportsSavedCredentials(plugin.baseProviderId) && (
+              <Button type="button" variant="outline" size="xs" onClick={() => onUpdateCredentials(plugin.id)}>
+                Set credentials
+              </Button>
+            )}
+            {plugin.id === plugin.baseProviderId && supportsSavedCredentials(plugin.id) && (
               <Button
                 type="button"
                 variant="outline"
@@ -314,6 +317,7 @@ export interface SettingsPageProps {
   onUpdateProviderAccountCredentials: (id: string, input: ProviderAccountCredentialInput) => void;
   onRenameProviderAccount: (id: string, label: string) => void;
   onRemoveProviderAccount: (id: string) => void | Promise<void>;
+  onClearProviderCredentials: (id: string) => void | Promise<void>;
   autoUpdateInterval: AutoUpdateIntervalMinutes;
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void;
   themeMode: ThemeMode;
@@ -390,6 +394,7 @@ function ClassicSettings({
   onUpdateProviderAccountCredentials,
   onRenameProviderAccount,
   onRemoveProviderAccount,
+  onClearProviderCredentials,
   autoUpdateInterval,
   onAutoUpdateIntervalChange,
   themeMode,
@@ -472,7 +477,7 @@ function ClassicSettings({
   };
   const accounts = useProviderAccounts({
     plugins, onReorder, onAddProviderAccount, onUpdateProviderAccountCredentials,
-    onRenameProviderAccount, onRemoveProviderAccount,
+    onRenameProviderAccount, onRemoveProviderAccount, onClearProviderCredentials,
   });
   const support = useSupportTools();
   const alertTest = useUsageAlertTest(usageAlertSound);

@@ -30,6 +30,35 @@ describe("useProbeAutoUpdate", () => {
     vi.restoreAllMocks()
   })
 
+  it.each([
+    ["Usage request failed. Check your connection.", 1],
+    ["Not logged in.", 0],
+  ])("retries %s when the network returns", async (error, retries) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 10, 20, 12))
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+    renderHook(() => useProbeAutoUpdate({
+      pluginSettings: { order: ["codex", "claude"], disabled: [] },
+      autoUpdateInterval: 15,
+      setLoadingForPlugins: vi.fn(),
+      setErrorForPlugins: vi.fn(),
+      isPluginLoading: () => false,
+      getPluginError: (id) => (id === "codex" ? error : null),
+      startBatch,
+    }))
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"))
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+    expect(startBatch).toHaveBeenCalledTimes(retries)
+    if (retries) expect(startBatch).toHaveBeenCalledWith(["codex"])
+
+    // A dead connection must not be retried until the next scheduled refresh.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000) })
+    expect(startBatch).toHaveBeenCalledTimes(retries ? 4 : 0)
+  })
+
   it("preserves the quota deadline when only settings fields change at +14 minutes", async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 10, 20, 12))
@@ -43,6 +72,7 @@ describe("useProbeAutoUpdate", () => {
           setLoadingForPlugins: vi.fn(),
           setErrorForPlugins: vi.fn(),
           isPluginLoading: vi.fn(() => false),
+          getPluginError: () => null,
           startBatch,
         },
       }
@@ -57,6 +87,7 @@ describe("useProbeAutoUpdate", () => {
       setLoadingForPlugins: vi.fn(),
       setErrorForPlugins: vi.fn(),
       isPluginLoading: vi.fn(() => false),
+      getPluginError: () => null,
       startBatch,
     })
 
@@ -76,6 +107,7 @@ describe("useProbeAutoUpdate", () => {
       setLoadingForPlugins: vi.fn(),
       setErrorForPlugins: vi.fn(),
       isPluginLoading: vi.fn(() => false),
+      getPluginError: () => null,
       startBatch,
     }
     const { result, rerender } = renderHook((props: HookProps) => useProbeAutoUpdate(props), {
@@ -109,6 +141,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins: vi.fn(),
         setErrorForPlugins: vi.fn(),
         isPluginLoading: vi.fn(() => false),
+        getPluginError: () => null,
         startBatch,
       },
     })
@@ -122,6 +155,7 @@ describe("useProbeAutoUpdate", () => {
       setLoadingForPlugins: vi.fn(),
       setErrorForPlugins: vi.fn(),
       isPluginLoading: vi.fn(() => false),
+      getPluginError: () => null,
       startBatch,
     })
 
@@ -143,6 +177,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins: vi.fn(),
         setErrorForPlugins: vi.fn(),
         isPluginLoading: vi.fn(() => false),
+        getPluginError: () => null,
         startBatch,
       })
     )
@@ -176,6 +211,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins: vi.fn(),
         setErrorForPlugins: vi.fn(),
         isPluginLoading: vi.fn(() => false),
+        getPluginError: () => null,
         startBatch,
       })
     )
@@ -202,6 +238,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins: vi.fn(),
         setErrorForPlugins: vi.fn(),
         isPluginLoading: vi.fn(() => false),
+        getPluginError: () => null,
         startBatch,
       })
     )
@@ -228,6 +265,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins: vi.fn(),
         setErrorForPlugins: vi.fn(),
         isPluginLoading: vi.fn(() => false),
+        getPluginError: () => null,
         startBatch,
       })
     )
@@ -252,6 +290,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins: vi.fn(),
         setErrorForPlugins: vi.fn(),
         isPluginLoading: vi.fn(() => false),
+        getPluginError: () => null,
         startBatch: vi.fn(),
       })
     )
@@ -273,6 +312,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins: vi.fn(),
         setErrorForPlugins: vi.fn(),
         isPluginLoading: vi.fn(() => false),
+        getPluginError: () => null,
         startBatch: vi.fn(),
       })
     )
@@ -301,6 +341,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins,
         setErrorForPlugins,
         isPluginLoading,
+        getPluginError: () => null,
         startBatch,
       })
     )
@@ -331,6 +372,7 @@ describe("useProbeAutoUpdate", () => {
         setLoadingForPlugins,
         setErrorForPlugins,
         isPluginLoading: vi.fn(() => true),
+        getPluginError: () => null,
         startBatch,
       })
     )

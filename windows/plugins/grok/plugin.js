@@ -552,6 +552,7 @@
       }
       if (usageDayKey === yesterdayKey) yesterdayEntry = daily[i]
     }
+    ctx.host.usageDaily?.ingest({ displayName: "Grok", daily: daily })
     pushDayUsageLine(lines, ctx, "Today", todayEntry)
     pushDayUsageLine(lines, ctx, "Yesterday", yesterdayEntry)
 

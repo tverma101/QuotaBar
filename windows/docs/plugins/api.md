@@ -555,6 +555,16 @@ ctx.line.progress({
 })
 ```
 
+## probeState (Keep text between refreshes)
+
+Every probe runs in a fresh JavaScript context, so module variables are lost. Use this for a rate-limit
+backoff or similar. It is kept per account, in memory only, and is empty after a restart.
+
+```javascript
+const saved = ctx.util.tryParseJson(ctx.host.probeState.read() || "")
+ctx.host.probeState.write(JSON.stringify({ retryAtMs }))
+```
+
 ## usageDaily (Persist daily token rows)
 
 ```typescript

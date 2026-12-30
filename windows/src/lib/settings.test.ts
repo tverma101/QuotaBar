@@ -28,6 +28,8 @@ import {
   getProbeTargets,
   getProviderInstanceMeta,
   insertProviderInstanceInOrder,
+  loadRetiredProviderInstanceIds,
+  retireProviderInstanceId,
   listNewlyBundledPluginIds,
   mergeStoredProviderAccounts,
   isUsageAlertThreshold,
@@ -1068,5 +1070,12 @@ describe("settings", () => {
       await expect(loadReduceAnimations()).resolves.toBe(DEFAULT_REDUCE_ANIMATIONS)
       await expect(loadPluginSettings()).resolves.toEqual(plugins)
     })
+  })
+
+  it("remembers removed account ids once so a reused label starts fresh", async () => {
+    await expect(loadRetiredProviderInstanceIds()).resolves.toEqual([])
+    await retireProviderInstanceId("claude:work")
+    await retireProviderInstanceId("claude:work")
+    await expect(loadRetiredProviderInstanceIds()).resolves.toEqual(["claude:work"])
   })
 })

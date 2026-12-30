@@ -40,7 +40,7 @@ export const DEFAULT_PLACED_METRIC_IDS: string[] = [
   metricId("codex", "Weekly"),
   metricId("devin", "Weekly quota"),
   metricId("devin", "Daily quota"),
-  metricId("grok", "Credits used"),
+  metricId("grok", "Weekly limit"),
   metricId("cursor", "Credits"),
   metricId("cursor", "Total usage"),
   metricId("cursor", "Cursor Models"),

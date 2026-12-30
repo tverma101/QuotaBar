@@ -42,6 +42,14 @@ struct Attempt {
 struct Schedule {
     next: Option<Instant>,
     failures: u32,
+    /// A reset is due soon, so a failed lookup must not wait out the usual backoff.
+    due: bool,
+}
+
+/// A due reset has a 60-second window; a dozen quick retries cover it without looping forever.
+fn lookup_retry_ms(failures: u32, due: bool) -> i64 {
+    if due && failures <= 12 { return 5_000 }
+    (RETRY_MS << (failures.max(1) - 1).min(5)).min(PATROL_MS)
 }
 
 fn enabled(app: &tauri::AppHandle) -> bool {
@@ -205,11 +213,13 @@ fn run_accounts(app: &tauri::AppHandle, generation: u64, schedules: &mut BTreeMa
             .ok().and_then(|result| serde_json::from_str::<Vec<Credit>>(&result).ok());
         let delay = if let Some(credits) = result {
             schedule.failures = 0;
-            attempt_due(&path, &mut ledger, &owner, credits, action)
+            let delay = attempt_due(&path, &mut ledger, &owner, credits, action);
+            schedule.due = delay < PATROL_MS;
+            delay
         } else {
             if schedule.failures == 0 { log::warn!("Codex auto reset credit lookup failed"); }
             schedule.failures = schedule.failures.saturating_add(1);
-            (RETRY_MS << (schedule.failures - 1).min(5)).min(PATROL_MS)
+            lookup_retry_ms(schedule.failures, schedule.due)
         };
         schedule.next = Some(Instant::now() + Duration::from_millis(delay.clamp(1_000, PATROL_MS) as u64));
     }
@@ -308,6 +318,13 @@ fn attempt_due_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_lookup_retries_inside_the_redeem_window() {
+        assert!((1..=12).map(|failures| lookup_retry_ms(failures, true)).sum::<i64>() <= LEAD_MS);
+        assert_eq!(lookup_retry_ms(1, false), RETRY_MS);
+        assert_eq!(lookup_retry_ms(20, true), PATROL_MS);
+    }
 
     #[test]
     fn ledger_replays_the_same_request_after_reload_at_most_three_times() {

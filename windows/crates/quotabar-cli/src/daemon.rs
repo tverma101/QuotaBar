@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
 use quotabar_core::plugin_engine::runtime;
+use quotabar_core::usage_snapshot::PluginSelection;
 use notify_rust::Notification;
 use std::collections::HashMap;
 use std::io::Write;
@@ -117,7 +118,11 @@ pub fn spawn_detached(args: SpawnArgs) -> Result<()> {
 
 pub fn run(args: RunArgs) -> Result<()> {
     let selected: Vec<&LoadedPlugin> = if args.plugin_ids.is_empty() {
-        args.plugins.iter().collect()
+        // Watch what the app shows. A provider turned off there must not alert here.
+        let selection = PluginSelection::read(&args.app_data).context("Could not read app settings")?;
+        let known: Vec<String> = args.plugins.iter().map(|p| p.manifest.id.clone()).collect();
+        let enabled = selection.matching_ids(&known, None);
+        args.plugins.iter().filter(|p| enabled.contains(&p.manifest.id)).collect()
     } else {
         let mut out = Vec::new();
         for id in &args.plugin_ids {
@@ -132,7 +137,7 @@ pub fn run(args: RunArgs) -> Result<()> {
     };
 
     if selected.is_empty() {
-        anyhow::bail!("No plugins to watch.");
+        anyhow::bail!("No enabled providers to watch. Turn one on in the app or name it on the command line.");
     }
 
     let _daemon_lock = acquire_daemon_lock(&daemon_lock_path(&args.app_data))?;

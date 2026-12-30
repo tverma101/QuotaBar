@@ -84,6 +84,12 @@ impl ProbeDeadline {
             .unwrap_or(false)
     }
 
+    /// Latest moment optional lookups may run without costing the probe its result.
+    fn optional_work_limit(self) -> Option<Instant> {
+        self.expires_at
+            .map(|expires_at| expires_at.checked_sub(Duration::from_secs(4)).unwrap_or(expires_at))
+    }
+
     fn clamp_duration(self, requested: Duration) -> Option<Duration> {
         let Some(expires_at) = self.expires_at else {
             return Some(requested);
@@ -790,6 +796,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     host_account_obj.set("label", account.map(|a| a.label.as_str()).unwrap_or(""))?;
     host.set("account", host_account_obj)?;
     inject_log(ctx, &host, instance_id)?;
+    inject_probe_state(ctx, &host, instance_id)?;
     inject_fs(ctx, &host)?;
     inject_cursor_paths(ctx, &host, base_plugin_id)?;
     inject_crypto(ctx, &host)?;
@@ -961,6 +968,38 @@ fn inject_log<'js>(ctx: &Ctx<'js>, host: &Object<'js>, plugin_id: &str) -> rquic
 
     host.set("log", log_obj)?;
     Ok(())
+}
+
+const MAX_PROBE_STATE_BYTES: usize = 512 * 1024;
+
+fn probe_states() -> &'static Mutex<HashMap<String, String>> {
+    static STATES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Text a plugin keeps between refreshes, such as a rate-limit backoff. Every probe runs
+/// in a fresh JavaScript context, so module variables cannot carry it. Memory only.
+fn inject_probe_state<'js>(ctx: &Ctx<'js>, host: &Object<'js>, instance_id: &str) -> rquickjs::Result<()> {
+    let state = Object::new(ctx.clone())?;
+    let id = instance_id.to_string();
+    state.set(
+        "read",
+        Function::new(ctx.clone(), move || -> Option<String> {
+            probe_states().lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()
+        })?,
+    )?;
+    let id = instance_id.to_string();
+    state.set(
+        "write",
+        Function::new(ctx.clone(), move |text: String| {
+            if text.len() > MAX_PROBE_STATE_BYTES {
+                log::warn!("[plugin:{}] probe state is too large to keep", id);
+                return;
+            }
+            probe_states().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), text);
+        })?,
+    )?;
+    host.set("probeState", state)
 }
 
 fn home_dir() -> Option<std::path::PathBuf> {
@@ -2820,9 +2859,9 @@ fn inject_cursor_usage_export<'js>(
             let export_account = account_for_mtd
                 .as_ref()
                 .and_then(crate::cursor_usage_export::CursorExportAccount::from_provider_account);
-            Ok(crate::cursor_usage_export::query_mtd_host_json_for_account(
-                &opts,
-                export_account.as_ref(),
+            Ok(crate::cursor_usage_export::with_lookup_deadline(
+                deadline.optional_work_limit(),
+                || crate::cursor_usage_export::query_mtd_host_json_for_account(&opts, export_account.as_ref()),
             ))
         })?,
     )?;
@@ -2840,9 +2879,9 @@ fn inject_cursor_usage_export<'js>(
             let export_account = account_for_stats
                 .as_ref()
                 .and_then(crate::cursor_usage_export::CursorExportAccount::from_provider_account);
-            Ok(crate::cursor_usage_export::query_usage_stats_host_json_for_account(
-                &opts,
-                export_account.as_ref(),
+            Ok(crate::cursor_usage_export::with_lookup_deadline(
+                deadline.optional_work_limit(),
+                || crate::cursor_usage_export::query_usage_stats_host_json_for_account(&opts, export_account.as_ref()),
             ))
         })?,
     )?;
@@ -2860,9 +2899,9 @@ fn inject_cursor_usage_export<'js>(
             let export_account = account_for_daily
                 .as_ref()
                 .and_then(crate::cursor_usage_export::CursorExportAccount::from_provider_account);
-            Ok(crate::cursor_usage_export::query_daily_billing_host_json_for_account(
-                &opts,
-                export_account.as_ref(),
+            Ok(crate::cursor_usage_export::with_lookup_deadline(
+                deadline.optional_work_limit(),
+                || crate::cursor_usage_export::query_daily_billing_host_json_for_account(&opts, export_account.as_ref()),
             ))
         })?,
     )?;

@@ -23,7 +23,7 @@ type UseProbeEventsOptions = {
   // `null` = the batch finished by the backend but unknown to this hook
   // (e.g. the startup refresh, or a batch started before listeners attached);
   // the caller should finalize every still-loading plugin.
-  onBatchComplete: (pluginIds: string[] | null) => void
+  onBatchComplete: (pluginIds: string[] | null, pending?: ReadonlySet<string>) => void
   getProbeTargets?: (pluginIds?: string[], enabledOnly?: true, ownsLoading?: (id: string) => boolean) => ProbeTarget[] | undefined
 }
 
@@ -74,11 +74,14 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
             completedBatchIds.current.add(event.payload.batchId)
             const ids = batchPluginIdsRef.current.get(event.payload.batchId) ?? []
             batchPluginIdsRef.current.delete(event.payload.batchId)
-            onBatchCompleteRef.current(ids)
+            // A newer batch may still be refreshing the same provider.
+            const pending = new Set([...batchPluginIdsRef.current.values()].flat())
+            onBatchCompleteRef.current(ids.filter((id) => !pending.has(id)))
           } else {
             // Unknown batch (backend-initiated or started before listeners
             // attached): any plugin still showing loading is stale.
-            onBatchCompleteRef.current(null)
+            // Ones covered by our own running batches are not.
+            onBatchCompleteRef.current(null, new Set([...batchPluginIdsRef.current.values()].flat()))
           }
         }
       )

@@ -703,7 +703,7 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
     let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
     let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
     let mut priced_days: HashSet<String> = HashSet::new();
-    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, f64)>> = BTreeMap::new();
+    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, Option<f64>)>> = BTreeMap::new();
     let mut input_by_day: BTreeMap<String, i32> = BTreeMap::new();
     let mut output_by_day: BTreeMap<String, i32> = BTreeMap::new();
 
@@ -712,11 +712,12 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
             continue;
         }
         let day = local_day_key_from_offset(&event.timestamp);
+        // A model without a known price still used tokens; only its cost is unknown.
         let cost = if event.model == AUTO_REVIEW_MODEL && event.pricing_model.is_none() {
-            0.0
+            Some(0.0)
         } else {
             let pricing_model = event.pricing_model.as_deref().unwrap_or(&event.model);
-            let Some(c) = codex_pricing::estimated_cost_dollars_at(
+            codex_pricing::estimated_cost_dollars_at(
                 pricing,
                 &CodexCostInput {
                     model: pricing_model,
@@ -727,10 +728,7 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
                     is_ultrafast: event.is_ultrafast,
                 },
                 Some(event.timestamp.with_timezone(&Utc)),
-            ) else {
-                continue;
-            };
-            c
+            )
         };
         let total = if event.total > 0 {
             event.total
@@ -738,14 +736,18 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
             event.input.saturating_add(event.output)
         };
         *tokens_by_day.entry(day.clone()).or_default() += total;
-        *cost_by_day.entry(day.clone()).or_default() += cost;
-        priced_days.insert(day.clone());
+        if let Some(cost) = cost {
+            *cost_by_day.entry(day.clone()).or_default() += cost;
+            priced_days.insert(day.clone());
+        }
         *input_by_day.entry(day.clone()).or_default() += event.input;
         *output_by_day.entry(day.clone()).or_default() += event.output;
         let slot = models_by_day.entry(day.clone()).or_default();
-        let e = slot.entry(event.model.clone()).or_insert((0, 0.0));
+        let e = slot.entry(event.model.clone()).or_insert((0, None));
         e.0 += total;
-        e.1 += cost;
+        if let Some(cost) = cost {
+            *e.1.get_or_insert(0.0) += cost;
+        }
     }
 
     tokens_by_day
@@ -771,7 +773,7 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
                                     cache_creation_tokens: 0,
                                     cache_read_tokens: 0,
                                     total_tokens: *tokens,
-                                    total_cost: Some(*cost),
+                                    total_cost: *cost,
                                 },
                             )
                         })
@@ -836,6 +838,23 @@ mod tests {
         assert_eq!(rows[0].output_tokens, 100_000);
         assert_eq!(rows[0].total_tokens, 200_000);
         assert!((rows[0].total_cost.unwrap() - 3.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_model_without_a_price_keeps_its_tokens() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("unpriced.jsonl");
+        let timestamp = Utc::now();
+        let context = json!({"type": "turn_context", "payload": {"model": "synthetic-unknown-model"}});
+        let usage = json!({"type": "event_msg", "timestamp": timestamp, "payload": {
+            "type": "token_count", "info": {"last_token_usage": {"input_tokens": 100, "output_tokens": 20}}
+        }});
+        fs::write(&path, format!("{context}\n{usage}\n")).unwrap();
+
+        let rows = aggregate(&parse_file(&path), timestamp, &ModelPricing::from_bundled());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, 120);
+        assert_eq!(rows[0].total_cost, None);
     }
 
     #[test]

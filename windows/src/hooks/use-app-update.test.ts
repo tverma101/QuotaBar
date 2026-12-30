@@ -571,4 +571,18 @@ describe("useAppUpdate", () => {
     expect(result.current.updateStatus).toEqual({ status: "ready", version: "2.0.0" })
     errorSpy.mockRestore()
   })
+
+  it("checks again when the PC wakes during a check that then fails", async () => {
+    let rejectFirst: (error: Error) => void = () => {}
+    checkMock.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    checkMock.mockResolvedValue(null)
+    const { result, unmount } = renderHook(() => useAppUpdate(true))
+    await act(async () => {})
+    await act(async () => { listeners.get("refresh:power-resume")?.forEach((cb) => cb()) })
+    expect(checkMock).toHaveBeenCalledTimes(1)
+    await act(async () => { rejectFirst(new Error("network changed")) })
+    expect(checkMock).toHaveBeenCalledTimes(2)
+    expect(result.current.updateStatus.status).toBe("up-to-date")
+    unmount()
+  })
 })

@@ -1383,6 +1383,9 @@
 
         pushUsageChartLine(lines, ctx, tokenUsage.daily)
         pushModelUsageLines(lines, ctx, tokenUsage.daily)
+        if (tokenUsage.daily.length > 0) {
+          ctx.host.usageDaily?.ingest({ displayName: "Codex", daily: tokenUsage.daily })
+        }
       }
 
       if (lines.length === 0) {

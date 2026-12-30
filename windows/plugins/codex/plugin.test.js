@@ -659,6 +659,10 @@ describe("codex plugin", () => {
       expect(last30.value).toContain("450 tokens")
       expect(last30.value).toContain("$1.75")
 
+      expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith({
+        displayName: "Codex",
+        daily: ctx.host.codexLogs.queryDaily.mock.results[0].value.data.daily,
+      })
       expect(ctx.host.codexLogs.queryDaily).toHaveBeenCalled()
       const firstCall = ctx.host.codexLogs.queryDaily.mock.calls[0][0]
       const since = new Date()
