@@ -112,3 +112,11 @@ To repeat the CI smoke test in a disposable user profile, run `./scripts/smoke-i
 Create a draft GitHub release for the approved tag. Attach each tested installer, the Windows installer's `.sig` (the update feed needs it), and a `SHA256SUMS.txt` with the hash of each attached binary. Mark beta releases as prereleases. State the platforms included, link to source build instructions for other platforms, and link to the tagged CI run.
 
 After publishing, download each asset without GitHub credentials and verify the installer hashes against the published checksum file. Link the current installer and release notes in the READMEs, and move the shipped changes from **Unreleased** into their version section in the changelog. [GitHub Releases](https://github.com/tverma101/QuotaBar/releases)
+
+### Website
+
+[QuotaBar on GitHub Pages](https://tverma101.github.io/QuotaBar/) publishes the root of the [`gh-pages` branch](https://github.com/tverma101/QuotaBar/tree/gh-pages). It is a static site with no build step. Keep `.nojekyll` and `pricing_supplement.json` in place.
+
+When a public installer changes, update the Windows link, version, size and release notes in `index.html` on that branch. Check the download against the published checksum. Keep macOS and Linux linked to their build instructions until those platforms ship installers. Quick in-app updates use the separate `update-feed` branch and do not change the public download.
+
+After publishing, confirm the website loads at `/QuotaBar/`, the sample gauge switches providers with the keyboard, and each platform link opens the intended release or guide. Test a narrow screen and both themes. The preview uses sample data and the dashboard screenshots come from the repository’s test fixtures.
