@@ -27,7 +27,7 @@ extension EnvironmentValues {
 
 extension View {
     /// Applies the app preference at the popover root. The transaction catches explicit and implicit
-    /// SwiftUI animations; the environment value also reaches the time-driven easter-egg gate. macOS
+    /// SwiftUI animations and distributes the same reduction policy through the environment. macOS
     /// Reduce Motion remains authoritative even when the app toggle is off.
     func reduceAnimationsWhenRequested() -> some View {
         modifier(ReduceAnimationsModifier())
