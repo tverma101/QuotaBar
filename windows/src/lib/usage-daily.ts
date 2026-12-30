@@ -70,3 +70,9 @@ export function isUsageDayKey(key: string): boolean {
   const maxDay = month === 2 && ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0) ? 29 : DAYS_IN_MONTH[month]!
   return day >= 1 && day <= maxDay
 }
+
+/** Only a source-proven Cursor CSV cost is confirmed billing. Legacy cursor_billing
+ * rows lack the source distinction; never upgrade them to billed retrospectively. */
+export function isEstimatedUsageCost(row: Pick<UsageDailyRow, "source">): boolean {
+  return row.source !== "cursor_billing_csv"
+}
