@@ -74,6 +74,48 @@ describe("fireworks-ai plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("No Fireworks API key found")
   })
 
+  it.each([null, ""])("does not borrow machine credentials for an extra card with missing key (%s)", async (savedKey) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "fireworks-ai:work", baseProviderId: "fireworks-ai" }
+    ctx.util.providerApiKey = vi.fn(() => savedKey)
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fixture-base-key")
+    ctx.host.keychain.readGenericPassword.mockReturnValue("fixture-legacy-key")
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    let error
+    try { plugin.probe(ctx) } catch (e) { error = e }
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(ctx.host.fireworks.exportBillingMetrics).not.toHaveBeenCalled()
+    expect(error).toMatch(/No saved Fireworks AI API key for this account/)
+  })
+
+  it.each(["fireworks-ai", "fireworks-ai:work"])("uses only the saved account key for %s", async (instanceId) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId, baseProviderId: "fireworks-ai" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fixture-base-key")
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(2)
+    for (const [request] of ctx.host.http.request.mock.calls) {
+      expect(request.headers.Authorization).toBe("Bearer fixture-saved-key")
+    }
+    expect(ctx.host.fireworks.exportBillingMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({ apiKey: "fixture-saved-key" })
+    )
+  })
+
   it("prefers current-user keychain over env", async () => {
     const ctx = makeCtx()
     ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fw-current-user-key")
