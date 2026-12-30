@@ -12,7 +12,8 @@ export type BarChartPoint = {
 export type ModelSpendBreakdown = {
   model: string
   tokens: number
-  costUsd?: number
+  costUsd?: number | null
+  costIncomplete?: boolean
   percent: number
 }
 
@@ -25,6 +26,8 @@ export type MetricLine =
       value: string
       color?: string
       subtitle?: string
+      /** Full measured period, including any tokens without per-model attribution. */
+      usage?: { tokens: number; costUsd: number | null; costIncomplete?: boolean }
       modelBreakdown?: ModelSpendBreakdown[]
       statusDot?: ExpiryStatusDot
       expiryTooltip?: string

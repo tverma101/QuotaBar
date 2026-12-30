@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 import { DEFAULT_GLOBAL_SHORTCUT, DEFAULT_START_ON_LOGIN, resetAllUserPreferences } from "@/lib/settings"
 import { useAlwaysUpdateStore } from "@/stores/always-update-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 import { hydrateModernLayoutStore } from "@/stores/modern-layout-store"
 
 export function useResetAllSettings(onResetComplete?: () => void) {
@@ -24,6 +25,7 @@ export function useResetAllSettings(onResetComplete?: () => void) {
       if (!confirmed) return;
       await resetAllUserPreferences();
       resetState();
+      useUsagePresentationStore.getState().reset();
       useAlwaysUpdateStore.setState({ alwaysUpdate: false });
       onResetComplete?.();
       if (isTauri()) {

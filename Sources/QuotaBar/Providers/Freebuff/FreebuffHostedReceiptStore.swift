@@ -54,12 +54,18 @@ final class FreebuffHostedReceiptStore: @unchecked Sendable {
 
     let path: String
     private let sqlite: any SQLiteAccessing
+    private let retryBackoffScale: TimeInterval
     private let lock = NSLock()
     private var opened = false
 
-    init(path: String, sqlite: any SQLiteAccessing = NativeSQLiteAccessor(queryTimeout: 15)) {
+    init(
+        path: String,
+        sqlite: any SQLiteAccessing = NativeSQLiteAccessor(queryTimeout: 15),
+        retryBackoffScale: TimeInterval = 1.0
+    ) {
         self.path = path
         self.sqlite = sqlite
+        self.retryBackoffScale = retryBackoffScale
     }
 
     // MARK: - Schema
@@ -349,8 +355,8 @@ final class FreebuffHostedReceiptStore: @unchecked Sendable {
             }
             if try runRevision(account: account) == revisionBefore { return result }
             if attempt + 1 < Self.receiptConsistencyAttempts {
-                let backoff = 0.025 * Double(attempt + 1) * Double(attempt + 1)
-                Thread.sleep(forTimeInterval: backoff)
+                let backoff = 0.025 * Double(attempt + 1) * Double(attempt + 1) * retryBackoffScale
+                if backoff > 0 { Thread.sleep(forTimeInterval: backoff) }
             }
         }
         AppLog.warn(LogTag.auth("freebuff"), "hosted receipts changed during every paging attempt; treating the read as temporarily unavailable")
@@ -611,7 +617,8 @@ final class FreebuffHostedReceiptStore: @unchecked Sendable {
             } catch let error as SQLiteError {
                 lastError = error
                 guard case .queryFailed(let message) = error, Self.isTransient(message), attempt < 4 else { break }
-                Thread.sleep(forTimeInterval: 0.025 * Double(attempt + 1))
+                let backoff = 0.025 * Double(attempt + 1) * retryBackoffScale
+                if backoff > 0 { Thread.sleep(forTimeInterval: backoff) }
             } catch {
                 throw error
             }
@@ -641,7 +648,8 @@ final class FreebuffHostedReceiptStore: @unchecked Sendable {
                 guard case .queryFailed(let message) = error,
                       Self.isTransient(message),
                       attempt < 4 else { break }
-                Thread.sleep(forTimeInterval: 0.05 * Double(attempt + 1))
+                let backoff = 0.05 * Double(attempt + 1) * retryBackoffScale
+                if backoff > 0 { Thread.sleep(forTimeInterval: backoff) }
             } catch {
                 throw error
             }

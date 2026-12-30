@@ -20,6 +20,7 @@ mod generation_speed;
 mod local_http_api;
 mod log_path;
 mod os_diagnostics;
+mod portable_profile;
 mod provider_customization;
 mod support_bundle;
 mod usage_alert_sound;
@@ -1011,10 +1012,15 @@ fn run_and_emit_probe(
                 if let Err(e) = quotabar_core::usage_history::append_probe_snapshot(data_dir, &output) {
                     log::debug!("usage history append: {}", e);
                 }
+                let mut daily_updated = false;
                 for payload in payloads {
-                    if let Err(e) = quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
-                        log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e);
+                    match quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
+                        Ok(changed) => daily_updated |= changed,
+                        Err(e) => log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e),
                     }
+                }
+                if daily_updated {
+                    let _ = handle.emit("usage-daily:updated", ());
                 }
             }
         }
@@ -1045,8 +1051,10 @@ fn run_and_emit_probe(
                 let coord = probe_coord()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if coord.is_current(&plugin_id, generation) {
-                    quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?;
+                if coord.is_current(&plugin_id, generation)
+                    && quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?
+                {
+                    let _ = handle.emit("usage-daily:updated", ());
                 }
                 Ok(())
             },
@@ -1296,16 +1304,21 @@ fn get_usage_insights(
 }
 
 #[tauri::command]
-fn clear_usage_history(state: tauri::State<'_, Mutex<AppState>>) -> Result<(), String> {
+fn clear_usage_history(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Mutex<AppState>>,
+) -> Result<(), String> {
     let dir = {
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())
+    quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())?;
+    let _ = app.emit("usage-daily:updated", "cleared");
+    Ok(())
 }
 
 #[tauri::command]
-fn list_usage_daily(
+async fn list_usage_daily(
     state: tauri::State<'_, Mutex<AppState>>,
     days: u32,
 ) -> Result<Vec<quotabar_core::usage_daily::UsageDailyRow>, String> {
@@ -1313,7 +1326,12 @@ fn list_usage_daily(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_daily::list_recent_days(&dir, days).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_daily::list_recent_days(&dir, days)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1635,6 +1653,7 @@ pub fn run() {
             list_plugins,
             provider_customization::take_provider_customization,
             provider_customization::reply_provider_customization,
+            portable_profile::read_portable_profile,
             get_log_path,
             get_log_level,
             set_log_level,

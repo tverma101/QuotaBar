@@ -144,6 +144,7 @@ pub struct Day {
 }
 
 type ReceiptId = (bool, String);
+#[derive(Clone)]
 struct Receipt {
     id: ReceiptId,
     date: String,
@@ -168,6 +169,11 @@ pub fn scan(
         .and_then(|p| p.canonicalize().ok());
     let mut seen = HashSet::new();
     let mut days = BTreeMap::<String, Day>::new();
+    let zone = (
+        crate::accounting::day_key(cutoff),
+        chrono::Local::now().offset().local_minus_utc(),
+    );
+    let mut visited = HashSet::new();
     let mut fold = |roots: &[PathBuf]| -> io::Result<bool> {
         let mut found = false;
         let mut line = Vec::new();
@@ -178,30 +184,65 @@ pub fn scan(
             {
                 continue;
             }
-            let mut reader = BufReader::new(File::open(&file.path)?);
-            loop {
-                if expired() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "Muse Code history scan timed out",
-                    ));
+            visited.insert(file.path.clone());
+            let cached = file_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&file.path)
+                .filter(|entry| {
+                    entry.revision == file.revision && entry.cutoff == cutoff && entry.zone == zone
+                })
+                .map(|entry| entry.receipts.clone());
+            let receipts = match cached {
+                Some(receipts) => receipts,
+                None => {
+                    let mut reader = BufReader::new(File::open(&file.path)?);
+                    let mut receipts = Vec::new();
+                    let mut ahead = false;
+                    loop {
+                        if expired() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "Muse Code history scan timed out",
+                            ));
+                        }
+                        line.clear();
+                        if reader.read_until(b'\n', &mut line)? == 0 || !line.ends_with(b"\n") {
+                            break;
+                        }
+                        if let Some(receipt) = parse(&line, cutoff, now + 300.0, &mut ahead)? {
+                            receipts.push(receipt);
+                        }
+                    }
+                    let receipts = std::sync::Arc::new(receipts);
+                    if !ahead && crate::scan::Revision::read(&file.path).ok() == Some(file.revision)
+                    {
+                        file_cache()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(
+                                file.path.clone(),
+                                CachedFile {
+                                    revision: file.revision,
+                                    cutoff,
+                                    zone: zone.clone(),
+                                    receipts: receipts.clone(),
+                                },
+                            );
+                    }
+                    receipts
                 }
-                line.clear();
-                if reader.read_until(b'\n', &mut line)? == 0 || !line.ends_with(b"\n") {
-                    break;
-                }
-                let Some(receipt) = parse(&line, cutoff, now + 300.0)? else {
-                    continue;
-                };
+            };
+            for receipt in receipts.iter() {
                 found = true;
-                if seen.insert(receipt.id) {
+                if seen.insert(receipt.id.clone()) {
                     let day = days.entry(receipt.date.clone()).or_insert_with(|| Day {
-                        date: receipt.date,
+                        date: receipt.date.clone(),
                         total_tokens: 0,
                         models: BTreeMap::new(),
                     });
                     day.total_tokens = day.total_tokens.saturating_add(receipt.tokens);
-                    let count = day.models.entry(receipt.model).or_default();
+                    let count = day.models.entry(receipt.model.clone()).or_default();
                     *count = count.saturating_add(receipt.tokens);
                 }
             }
@@ -212,10 +253,28 @@ pub fn scan(
         fold(&t3_roots(home, &native))?;
     }
     fold(&directories(home)?)?;
+    file_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|path, _| visited.contains(path));
     Ok(days.into_values().collect())
 }
 
-fn parse(line: &[u8], cutoff: f64, max: f64) -> io::Result<Option<Receipt>> {
+/// Receipts already read from one unchanged session file.
+struct CachedFile {
+    revision: crate::scan::Revision,
+    cutoff: f64,
+    zone: (String, i32),
+    receipts: std::sync::Arc<Vec<Receipt>>,
+}
+
+fn file_cache() -> &'static std::sync::Mutex<HashMap<PathBuf, CachedFile>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedFile>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn parse(line: &[u8], cutoff: f64, max: f64, ahead: &mut bool) -> io::Result<Option<Receipt>> {
     let marker = |word: &[u8]| memchr::memmem::find(line, word).is_some();
     if !marker(br#""model_completed""#)
         && !marker(br#""automated_review_completed""#)
@@ -268,7 +327,11 @@ fn parse(line: &[u8], cutoff: f64, max: f64) -> io::Result<Option<Receipt>> {
         .filter(|value| (1..=9_000_000_000_000_000).contains(value))
         .ok_or_else(|| invalid("Invalid Muse Code receipt timestamp"))? as f64
         / 1_000_000.0;
-    if timestamp < cutoff || timestamp > max {
+    if timestamp > max {
+        *ahead = true;
+        return Ok(None);
+    }
+    if timestamp < cutoff {
         return Ok(None);
     }
     let count = |field: &str| {
@@ -333,5 +396,16 @@ mod tests {
         let days = scan(home.path(), now, now - 86400.0, || false).unwrap();
         assert_eq!(days[0].total_tokens, 200);
         assert_eq!(days[0].models["Unattributed"], 50);
+        let again = scan(home.path(), now, now - 86400.0, || false).unwrap();
+        assert_eq!(again[0].total_tokens, 200);
+
+        let mut later = main.clone();
+        later["id"] = json!("two");
+        later["recorded_at"] = json!(at + 600_000_000);
+        fs::write(stock.join("session.jsonl"), format!("{main}\n{later}\n")).unwrap();
+        let early = scan(home.path(), now, now - 86400.0, || false).unwrap();
+        assert_eq!(early.iter().map(|day| day.total_tokens).sum::<i64>(), 200);
+        let due = scan(home.path(), now + 600.0, now - 86400.0, || false).unwrap();
+        assert_eq!(due.iter().map(|day| day.total_tokens).sum::<i64>(), 350);
     }
 }

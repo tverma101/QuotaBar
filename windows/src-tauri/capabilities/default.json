@@ -16,6 +16,7 @@
     "store:default",
     "log:default",
     "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-write-image",
     "updater:default",
     "process:allow-restart",
     "global-shortcut:default",

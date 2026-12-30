@@ -297,6 +297,37 @@ struct ProviderSnapshotCache: @unchecked Sendable {
         return loaded
     }
 
+    private var grokBuildLocalHistoryKey: String { "\(storageKey).grokBuildLocalHistory" }
+
+    /// Raw bytes of the saved local Grok Build usage, so a reader can skip decoding unchanged data.
+    func grokBuildLocalHistoryData() -> Data? {
+        userDefaults.data(forKey: grokBuildLocalHistoryKey)
+    }
+
+    static func decodeGrokBuildLocalHistory(_ data: Data) -> GrokBuildLocalHistory? {
+        do {
+            return try makeDecoder().decode(GrokBuildLocalHistory.self, from: data)
+        } catch {
+            AppLog.error(.cache, "local Grok Build usage could not be read: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func storeGrokBuildLocalHistory(_ history: GrokBuildLocalHistory?) -> Data? {
+        guard let history else {
+            userDefaults.removeObject(forKey: grokBuildLocalHistoryKey)
+            return nil
+        }
+        do {
+            let data = try Self.makeEncoder().encode(history)
+            userDefaults.set(data, forKey: grokBuildLocalHistoryKey)
+            return data
+        } catch {
+            AppLog.error(.cache, "local Grok Build usage could not be saved: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     /// Account data must match its permanent record. Skip identities already represented by a live card.
     func retainedHistories(
         presentedIDs: Set<String>,

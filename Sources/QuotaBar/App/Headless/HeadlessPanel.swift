@@ -25,14 +25,33 @@ final class HeadlessPanel {
         init(_ message: String) { errorDescription = message }
     }
 
+    struct Timing: Sendable {
+        let settlePollInterval: Duration
+        let settleRequiredSteady: Int
+        let hoverDwell: Duration
+
+        static let live = Timing(
+            settlePollInterval: .milliseconds(50),
+            settleRequiredSteady: 3,
+            hoverDwell: .milliseconds(600)
+        )
+        static let fast = Timing(
+            settlePollInterval: .milliseconds(15),
+            settleRequiredSteady: 2,
+            hoverDwell: .milliseconds(25)
+        )
+    }
+
     let screen = HeadlessScreen()
     private let window: NSPanel
     private let controller: NSHostingController<AnyView>
     /// Whether the last reading of the screen met a spinner.
     private var isBusy = false
+    private let timing: Timing
     private let show: (PopoverScreen) -> Void
 
-    init(rootView: AnyView, show: @escaping (PopoverScreen) -> Void) {
+    init(rootView: AnyView, timing: Timing = .live, show: @escaping (PopoverScreen) -> Void) {
+        self.timing = timing
         self.show = show
         controller = NSHostingController(rootView: rootView)
         window = NSPanel(
@@ -92,7 +111,9 @@ final class HeadlessPanel {
                              y: target.frame.maxY - target.frame.height * y), in: target)
             print("hovering \(target.line)")
             // Tooltips and detail popovers wait for the pointer to rest.
-            try await Task.sleep(for: .milliseconds(600))
+            if timing.hoverDwell > .zero {
+                try await Task.sleep(for: timing.hoverDwell)
+            }
             try await settle()
         case .list:
             elements().forEach { print($0.line) }
@@ -180,11 +201,11 @@ final class HeadlessPanel {
         var previous: [String] = []
         var steady = 0
         while ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(150))
+            try await Task.sleep(for: timing.settlePollInterval)
             let current = elements().map { "\($0.line)\($0.frame)" }
             steady = !isBusy && !current.isEmpty && current == previous ? steady + 1 : 0
             previous = current
-            if steady >= 3 { return }
+            if steady >= timing.settleRequiredSteady { return }
         }
         throw Failure("The screen hadn’t settled after \(timeout). It shows \(previous.count) elements"
             + (previous.isEmpty ? "." : ":\n" + previous.prefix(20).joined(separator: "\n")))

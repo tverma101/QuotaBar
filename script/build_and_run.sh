@@ -378,27 +378,45 @@ fi
 if [ "$RELEASE" = "1" ]; then
   ARM64_SCRATCH="$ROOT_DIR/.build/$CONFIG-arm64"
   X86_64_SCRATCH="$ROOT_DIR/.build/$CONFIG-x86_64"
+  CAP_CONFIG="$(tr '[:lower:]' '[:upper:]' <<< "${CONFIG:0:1}")${CONFIG:1}"
+  resolve_release_bin_dir() {
+    local scratch="$1" triple="$2" candidate
+    for candidate in "$scratch/out/Products/$CAP_CONFIG" "$scratch/arm64-apple-macosx/$CONFIG" "$scratch/x86_64-apple-macosx/$CONFIG"; do
+      if [ -x "$candidate/$TARGET_NAME" ] && [ -x "$candidate/quotabar-cli" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
+      --scratch-path "$scratch" --triple "$triple" --show-bin-path
+  }
   echo "==> swift build ($CONFIG arm64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  ARM64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 --show-bin-path)"
+  ARM64_BUILD_DIR="$(resolve_release_bin_dir "$ARM64_SCRATCH" arm64-apple-macosx15.0)"
   echo "==> swift build ($CONFIG x86_64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  X86_64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 --show-bin-path)"
+  X86_64_BUILD_DIR="$(resolve_release_bin_dir "$X86_64_SCRATCH" x86_64-apple-macosx15.0)"
+  unset CAP_CONFIG
   RESOURCE_BUILD_DIR="$ARM64_BUILD_DIR"
 else
+  LOCAL_SCRATCH_FLAGS=()
+  LOCAL_SCRATCH_DIR="$ROOT_DIR/.build"
   if [ "$FAST_LOCAL" = "1" ]; then
+    # Keep fast-local (-O -gnone) artifacts apart from `.build` so switching between
+    # `build_and_run.sh` and `swift test` never invalidates either build cache.
+    LOCAL_SCRATCH_DIR="$ROOT_DIR/.build/fast-local"
+    LOCAL_SCRATCH_FLAGS=(--scratch-path "$LOCAL_SCRATCH_DIR")
     echo "==> swift build (fast-local -O incremental, $BUILD_JOBS jobs, debug info & index store disabled)"
   else
     echo "==> swift build ($SWIFT_CONFIG, $BUILD_JOBS jobs, index store disabled)"
   fi
-  swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
+  swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store \
+    ${LOCAL_SCRATCH_FLAGS[@]+"${LOCAL_SCRATCH_FLAGS[@]}"} ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
   CAP_SWIFT_CONFIG="$(tr '[:lower:]' '[:upper:]' <<< "${SWIFT_CONFIG:0:1}")${SWIFT_CONFIG:1}"
   BUILD_DIR=""
-  for _candidate in "$ROOT_DIR/.build/out/Products/$CAP_SWIFT_CONFIG" "$ROOT_DIR/.build/arm64-apple-macosx/$SWIFT_CONFIG" "$ROOT_DIR/.build/x86_64-apple-macosx/$SWIFT_CONFIG"; do
+  for _candidate in "$LOCAL_SCRATCH_DIR/out/Products/$CAP_SWIFT_CONFIG" "$LOCAL_SCRATCH_DIR/arm64-apple-macosx/$SWIFT_CONFIG" "$LOCAL_SCRATCH_DIR/x86_64-apple-macosx/$SWIFT_CONFIG"; do
     if [ -x "$_candidate/$TARGET_NAME" ] && [ -x "$_candidate/quotabar-cli" ]; then
       BUILD_DIR="$_candidate"
       break
@@ -406,7 +424,8 @@ else
   done
   unset _candidate CAP_SWIFT_CONFIG
   if [ -z "$BUILD_DIR" ]; then
-    BUILD_DIR="$(swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
+    BUILD_DIR="$(swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store \
+      ${LOCAL_SCRATCH_FLAGS[@]+"${LOCAL_SCRATCH_FLAGS[@]}"} ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
   fi
   BUILD_BINARY="$BUILD_DIR/$TARGET_NAME"
   BUILD_CLI_BINARY="$BUILD_DIR/quotabar-cli"

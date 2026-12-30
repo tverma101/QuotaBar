@@ -31,6 +31,14 @@ When macOS blocks the sign-in, choose **Request Keychain Access** on the Grok Bu
 **Customize → Provider Health**, then choose **Always Allow**. If a second Keychain item also needs
 access, use the button again after the first request finishes.
 
+### Encrypted Desktop Login
+
+Newer Grok Build desktop versions encrypt their login with the **Cursor Safe Storage** Keychain
+item. On macOS, QuotaBar decrypts the current access token and only reads it. It never renews or
+rewrites that login. If macOS needs permission, use **Request Keychain Access**, then choose
+**Always Allow**. When the token expires, open Grok Build so it can renew its login. If the login
+can't be read or is rejected, QuotaBar tries the Grok Bot and Cursor CLI logins.
+
 ### Grok Bot login
 
 If you sign in only through the Grok Bot app, QuotaBar reads Grok Bot's saved login when Cursor's
@@ -53,6 +61,26 @@ The export only reaches back 30 days, so QuotaBar keeps the older days it has al
 If the export rejects your login, QuotaBar renews the login and tries once more. If the export still fails, your limits keep updating, saved history stays, and Provider Health shows a notice.
 
 In Usage History, Reported Only uses dollar amounts supplied in the export's Cost column and leaves missing amounts blank. Local estimates remain separate.
+
+### Usage Without a Sign-In
+
+On macOS, QuotaBar also checks both generations of T3 Code's saved account exports and Cursor SDK
+runs in `~/.cursor/projects`. This includes older days and activity on a second Grok Build account,
+even when the current login works. Shared requests are counted once across provider instances. An SDK
+run is skipped when the export already covers that session and time.
+
+For each day the card uses the larger of the combined saved accounts and the local total. It never
+adds those two overlapping totals. If you exclude a saved account, QuotaBar also leaves out the
+machine-wide copy because it can contain that account. Local costs are estimates. Reported Only
+keeps the amounts and token coverage supplied by the account export.
+
+On Windows and Linux, local usage is a fallback when the export is unavailable. Without it,
+QuotaBar falls back to estimates from agent transcripts. Plan limits still need a working sign-in.
+
+## Token Speed
+
+[Token Speed](../dashboard.md#token-speed) times Grok Build model calls from T3 Code's provider
+logs. Cursor SDK runs without those logs are timed across the whole run. No sign-in is needed.
 
 ## Enterprise and team plans
 

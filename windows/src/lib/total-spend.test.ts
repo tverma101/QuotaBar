@@ -31,6 +31,11 @@ describe("total-spend parsing", () => {
     expect(parseTokensFromValue("$2.50 · 100K tokens")).toBe(100_000)
     expect(parseTokensFromValue("1.2M tokens")).toBe(1_200_000)
     expect(parseDollarsFromValue("no money")).toBe(0)
+    expect(parseDollarsFromValue("$12,405.67 · 4B tokens")).toBe(12405.67)
+    expect(parseDollarsFromValue("$1.4K · 41M tokens")).toBe(1400)
+    expect(parseTokensFromValue("$13.00 · 4.2B tokens")).toBe(4_200_000_000)
+    expect(parseTokensFromValue("1.3T tokens")).toBe(1_300_000_000_000)
+    expect(parseTokensFromValue("2,345,000 tokens")).toBe(2_345_000)
   })
 
   it("parses billion-token values as emitted by local-history providers", () => {
@@ -74,6 +79,47 @@ describe("total-spend parsing", () => {
 })
 
 describe("aggregateTotalSpend", () => {
+  it("keeps unassigned tokens and fractional costs from the native receipt even with History off", () => {
+    const total = aggregateTotalSpend({
+      providers: [codex], period: "Today",
+      outputs: { codex: output([{
+        type: "text", label: "Today", value: "≥$1.25 · 4B tokens",
+        usage: { tokens: 4_000_000_009, costUsd: 1.249, costIncomplete: true },
+        modelBreakdown: [{ model: "route/model", tokens: 4_000_000_007, costUsd: 1.249, percent: 100 }],
+      }]) },
+    })
+    expect(total.slices[0]).toMatchObject({ amountUSD: 1.249, tokenCount: 4_000_000_009 })
+    expect(totalSpendRows(total, "tokens")[0]).toMatchObject({
+      tokens: { value: 4_000_000_009 }, cost: { value: 1.249, lowerBound: true },
+    })
+  })
+
+  it("combines live spend and turned-off history using the actual local dates", () => {
+    const row = (instanceId: string, dayKey: string, costUsd: number | null) => ({
+      instanceId, dayKey, displayName: instanceId, costUsd, totalTokens: 500,
+      inputTokens: null, outputTokens: null, source: "local_logs", ingestedAtMs: 0,
+    })
+    const args = {
+      providers: [claude],
+      outputs: { claude: output([{ type: "text", label: "Today", value: "$2.00" }]) },
+      dailyRows: [
+        row("claude", "2026-12-28", 1), row("codex", "2026-12-28", null),
+        row("codex", "2026-12-27", 4), row("codex", "2026-12-20", 77),
+        row("codex", "2026-12-15", 5), row("codex", "2026-12-14", 100),
+        row("codex", "2026-12-29", 200),
+      ],
+      now: new Date(2026, 11, 28),
+    }
+    const today = aggregateTotalSpend({ ...args, period: "Today" })
+    expect(today.slices.map(({ provider, amountUSD }) => [provider.id, amountUSD])).toEqual([["claude", 2], ["codex", 0]])
+    const codexWeek = totalSpendRows(aggregateTotalSpend({ ...args, period: "7 Days" }), "cost").find((entry) => entry.id === "codex")
+    expect(codexWeek).toMatchObject({ tokens: { value: 1000 }, cost: { value: 4, lowerBound: true } })
+    const fortnight = aggregateTotalSpend({ ...args, period: "14 Days" })
+    expect(fortnight.slices.map(({ provider, amountUSD }) => [provider.id, amountUSD])).toEqual([
+      ["claude", 1], ["codex", 86],
+    ])
+  })
+
   it("sums dollars and tokens across providers from modelBreakdown", () => {
     const outputs = {
       claude: output([
@@ -241,4 +287,26 @@ describe("aggregateTotalSpend", () => {
     const capable = spendCapableProviders([claude, codex], outputs)
     expect(capable.map((p) => p.id)).toEqual(["claude"])
   })
+})
+
+it("keeps precise local history through a rounded card, rotated logs and an expired account", () => {
+  const day = {
+    instanceId: "codex", dayKey: "2026-12-28", displayName: "Codex", totalTokens: 3_999_999_997,
+    costUsd: 2.25, costIncomplete: true, inputTokens: null, outputTokens: null, source: "local_logs", ingestedAtMs: 0,
+  }
+  for (const value of ["$2.25 · 4B tokens", "$1.00 · 100 tokens", null]) {
+    const result = aggregateTotalSpend({
+      period: "Today", dailyRows: [day], now: new Date(2026, 11, 28), providers: [codex],
+      outputs: { codex: value ? output([{ type: "text", label: "Today", value }]) : null },
+    })
+    expect(totalSpendRows(result, "tokens")[0]).toMatchObject({
+      tokens: { value: 3_999_999_997 }, cost: { value: 2.25, lowerBound: true },
+    })
+  }
+})
+
+it("distinguishes an explicit zero-dollar local day from unpriced usage", () => {
+  const outputs = { codex: output([{ type: "text", label: "Today", value: "$0.00 · 10 tokens" }]) }
+  const result = aggregateTotalSpend({ period: "Today", providers: [codex], outputs })
+  expect(totalSpendRows(result, "cost")[0]?.cost).toEqual({ value: 0 })
 })

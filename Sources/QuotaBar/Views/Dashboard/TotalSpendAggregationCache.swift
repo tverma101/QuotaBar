@@ -23,7 +23,7 @@ final class TotalSpendAggregationCache {
             calendarID: calendar.identifier,
             timeZoneID: calendar.timeZone.identifier,
             inputs: providers.map { provider in
-                Input(
+                TotalSpendAggregator.Input(
                     provider: provider,
                     source: TotalSpendAggregator.inputSource(
                         period: period, snapshot: snapshots[provider.id], dormantHistory: dormantHistories[provider.id],
@@ -35,9 +35,7 @@ final class TotalSpendAggregationCache {
         if key == self.key, let value { return value }
         let value = TotalSpendAggregator.total(
             for: period,
-            providers: providers,
-            snapshots: snapshots,
-            dormantHistories: dormantHistories,
+            inputs: key.inputs,
             now: now,
             calendar: calendar,
             selection: selection
@@ -57,13 +55,6 @@ final class TotalSpendAggregationCache {
         /// must carry the zone identity — matching `UsageHistoryWindow.DayKeysCacheKey`.
         let calendarID: Calendar.Identifier
         let timeZoneID: String
-        let inputs: [Input]
-    }
-
-    /// The aggregator's exact selected line or dated history, including its provenance fallback.
-    /// A change of history freshness can switch sources without changing the raw spend line.
-    private struct Input: Equatable {
-        let provider: Provider
-        let source: TotalSpendAggregator.InputSource
+        let inputs: [TotalSpendAggregator.Input]
     }
 }

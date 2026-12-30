@@ -1847,6 +1847,7 @@ pub fn patch_http_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
 /// Inject utility APIs (line builders, formatters, base64, jwt) onto __openusage_ctx
 pub fn inject_utils(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
     ctx.eval::<(), _>(
+        concat!(
         r#"
         (function() {
             var ctx = __openusage_ctx;
@@ -1857,6 +1858,7 @@ pub fn inject_utils(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
                     var line = { type: "text", label: opts.label, value: opts.value };
                     if (opts.color) line.color = opts.color;
                     if (opts.subtitle) line.subtitle = opts.subtitle;
+                    if (opts.usage) line.usage = opts.usage;
                     if (opts.modelBreakdown) line.modelBreakdown = opts.modelBreakdown;
                     if (opts.statusDot) line.statusDot = opts.statusDot;
                     if (opts.expiryTooltip) line.expiryTooltip = opts.expiryTooltip;
@@ -1884,6 +1886,12 @@ pub fn inject_utils(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
                     return line;
                 }
             };
+
+            var module = {};
+        "#,
+            include_str!("usage_line.cjs"),
+        r#"
+            ctx.line.usage = module.exports;
 
             // Formatters
             ctx.fmt = {
@@ -2173,7 +2181,7 @@ pub fn inject_utils(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
                 }
             };
         })();
-        "#
+        "#)
         .as_bytes(),
     )
 }
@@ -2746,6 +2754,17 @@ fn inject_cursor_logs<'js>(
                 } else {
                     since
                 };
+                let saved = serde_json::from_str::<serde_json::Value>(&opts_json)
+                    .ok()
+                    .is_some_and(|v| v.get("saved") == Some(&serde_json::Value::Bool(true)));
+                if saved {
+                    let daily = crate::cursor_usage_logs::saved_daily_since(&since);
+                    let status = if daily.is_empty() { "no_data" } else { "ok" };
+                    return Ok(
+                        serde_json::json!({ "status": status, "data": { "daily": daily } })
+                            .to_string(),
+                    );
+                }
                 let (status, daily) = crate::cursor_usage_logs::query_daily_since(&since);
                 let status_str = match status {
                     crate::cursor_usage_logs::CursorLogsStatus::Ok => "ok",

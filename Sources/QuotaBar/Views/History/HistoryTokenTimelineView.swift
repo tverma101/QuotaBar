@@ -24,6 +24,7 @@ struct HistoryTokenTimelineView: View {
     let report: HistoryReport
     let density: DensitySetting
     let calendar: Calendar
+    var onPeriodChange: ((HistoryReportPeriod?) -> Void)? = nil
 
     @Environment(LayoutStore.self) private var layout
     @Environment(\.colorScheme) private var colorScheme
@@ -32,7 +33,7 @@ struct HistoryTokenTimelineView: View {
 
     @AppStorage(HistoryTimelineRange.key) private var range = HistoryTimelineRange.all
     @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost
-    @State private var pinnedBucketID: Date?
+    @State private var pin: ClosedRange<Date>?
     /// Folds the timeline and its per-metric projection/chart once per (series, day, range,
     /// calendar, metric); hover and pin renders reuse it instead of refolding on every mouse move.
     @State private var derivedCache = HistoryTimelineDerivedCache()
@@ -43,7 +44,14 @@ struct HistoryTokenTimelineView: View {
         let derived = derivedCache.derived(series: report.tokenSeries, through: report.generatedAt,
                                            range: range, metric: metric, calendar: calendar)
         let timeline = derived.timeline
-        let pinned = bucket(pinnedBucketID, in: timeline)
+        let pinned = pin.flatMap { span in
+            timeline.buckets.first { $0.date == span.lowerBound && $0.end == span.upperBound }
+        }
+        let period = HistoryReportPeriod(range: range, bucket: pinned, through: report.generatedAt,
+                                         weekly: timeline.isWeekly, calendar: calendar)
+        let pinnedID = Binding<Date?>(get: { pinned?.id }, set: { id in
+            pin = timeline.buckets.first { $0.id == id }.map { $0.date...$0.end }
+        })
         // With nothing pinned the shown pair is the range pair folded into `derived`
         // above — computed once, not again per render.
         let shown = pinned.map { timeline.pair(for: $0, focusing: metric) } ?? derived.rangePair
@@ -65,7 +73,7 @@ struct HistoryTokenTimelineView: View {
                             derived: derived, calendar: calendar, metric: metric, range: range,
                             generation: report.generatedAt,
                             lifetimeSinceLabel: report.lifetimeSinceLabel, density: density,
-                            pinnedBucket: pinned, pinnedBucketID: $pinnedBucketID)
+                            pinnedBucket: pinned, pinnedBucketID: pinnedID)
                     }
                 }
             }
@@ -75,29 +83,14 @@ struct HistoryTokenTimelineView: View {
         .cardSurface()
         .animation(motionEnabled ? Motion.spring : nil, value: range)
         .animation(motionEnabled ? Motion.spring : nil, value: metric)
-        .animation(motionEnabled ? Motion.spring : nil, value: pinnedBucketID)
-        .onChange(of: range) { clearSelection() }
-        .onChange(of: metric) { clearSelection() }
-        // A refresh keeps a pin whose column still exists. Weekly boundaries can move, and a pin keyed
-        // to a boundary that's gone is dropped so it can't resurface when they realign. The hover
-        // clears itself in the chart section on the same generation change; the timeline lookup here
-        // is the cache's, so revalidating the pin costs no extra fold.
-        .onChange(of: report.generatedAt) {
-            let fresh = derivedCache.timeline(series: report.tokenSeries, through: report.generatedAt,
-                                              range: range, calendar: calendar)
-            if let pin = pinnedBucketID, !fresh.buckets.contains(where: { $0.id == pin }) {
-                pinnedBucketID = nil
-            }
+        .animation(motionEnabled ? Motion.spring : nil, value: pin)
+        .onChange(of: range) { pin = nil }
+        .onChange(of: period, initial: true) {
+            // A refresh may change weekly boundaries. Never silently retarget
+            // a pin to a day (or a longer week) with the same start date.
+            if pin != nil && pinned == nil { pin = nil }
+            onPeriodChange?(period)
         }
-    }
-
-    private func clearSelection() {
-        pinnedBucketID = nil
-    }
-
-    private func bucket(_ id: Date?, in timeline: HistoryTokenTimeline) -> HistoryTokenTimeline.Bucket? {
-        guard let id else { return nil }
-        return timeline.buckets.first { $0.id == id }
     }
 
     private func spanTitle(_ timeline: HistoryTokenTimeline, bucket: HistoryTokenTimeline.Bucket?) -> String {
@@ -199,14 +192,14 @@ private struct HistoryTimelineChartSection: View {
                     .foregroundStyle(Color.primary.opacity(0.08))
                     .accessibilityHidden(true)
             }
-            ForEach(model.segments) { segment in
-                RectangleMark(xStart: .value("Start", segment.xStart), xEnd: .value("End", segment.xEnd),
-                              yStart: .value("From", segment.yStart), yEnd: .value("To", segment.yEnd))
-                    .cornerRadius(model.cornerRadius)
-                    .foregroundStyle(segment.color)
-                    .opacity(pinnedBucketID == nil || segment.bucketID == pinnedBucketID ? 1 : 0.35)
-                    .accessibilityHidden(true)
-            }
+            RectanglePlot(
+                model.segments(highlighting: pinnedBucketID),
+                xStart: .value("Start", \.xStart), xEnd: .value("End", \.xEnd),
+                yStart: .value("From", \.yStart), yEnd: .value("To", \.yEnd)
+            )
+            .foregroundStyle(\.color)
+            .cornerRadius(model.cornerRadius)
+            .accessibilityHidden(true)
         }
         let scaled = plot
             .chartXScale(domain: model.domain)
@@ -310,6 +303,10 @@ private struct HistoryTimelineChartSection: View {
                 Text(detail)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+            } else if pinnedBucket != nil {
+                Button("Back to \(range.rawValue)") { pinnedBucketID = nil }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
             }
         }
         .lineLimit(1)

@@ -178,6 +178,22 @@ describe("opencode-go plugin", () => {
     }
   });
 
+  it("reuses local history while the database is unchanged", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-06T12:00:00.000Z"));
+    const ctx = makeCtx();
+    setHistoryQuery(ctx, [{ createdMs: Date.parse("2026-03-06T11:00:00.000Z"), cost: 3 }]);
+    const memo = withHistoryMemo(ctx);
+    const plugin = await loadPlugin();
+    const historyReads = () => ctx.host.sqlite.query.mock.calls.filter(([, sql]) => sql.includes("FROM message")).length;
+    const first = plugin.probe(ctx);
+    expect(plugin.probe(ctx)).toEqual(first);
+    expect(historyReads()).toBe(1);
+    memo.stamp = "two";
+    plugin.probe(ctx);
+    expect(historyReads()).toBe(2);
+  });
+
   it("throws when neither auth nor local history is present", async () => {
     const ctx = makeCtx();
     setHistoryQuery(ctx, []);

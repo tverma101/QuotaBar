@@ -239,7 +239,7 @@ final class FreebuffProvider: ProviderRuntime {
                     }
                 }
             }
-            let catalog = await modelCatalog.current()
+            let catalog = await modelCatalog.currentOrBundled()
             // A running run's hosted receipt trails steps a local TPS feeder already measured.
             // Extend only runs the hosted store knows, keeping the larger count per run.
             if let receiptLedger {

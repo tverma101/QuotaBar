@@ -25,20 +25,21 @@ type GenerationSpeedState = {
   /** When the kept report was read; every period ends here. */
   scannedAt: Date | null
   scannedSources: string
+  scannedDays: number
   loading: boolean
   failed: boolean
   focus: SpeedFocus
   period: SpeedPeriod
   modelLimit: TokenSpeedModelLimit | null
   /** Reads local timing unless the kept result is fresh and covers the same sources. */
-  load: (sources: SpeedSource[], force?: boolean) => Promise<void>
+  load: (sources: SpeedSource[], force?: boolean, days?: number) => Promise<void>
   restoreView: () => Promise<void>
   setFocus: (focus: SpeedFocus) => void
   setPeriod: (period: SpeedPeriod) => void
   setModelLimit: (limit: TokenSpeedModelLimit) => Promise<void>
 }
 
-type Scan = { key: string; sources: SpeedSource[]; now: Date; window: SpeedScanWindow }
+type Scan = { key: string; sources: SpeedSource[]; now: Date; days: number; window: SpeedScanWindow }
 
 /** Keeps the latest Token Speed report across visits, so reopening the screen shows it at once. */
 export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) => {
@@ -64,7 +65,7 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
       requested = undefined
       scanning = undefined
       if (result) {
-        set({ report: result, scannedAt: scan.now, scannedSources: scan.key, loading: false, failed: false })
+        set({ report: result, scannedAt: scan.now, scannedSources: scan.key, scannedDays: scan.days, loading: false, failed: false })
       } else {
         console.error("Read local timing:", failure)
         set({ loading: false, failed: true })
@@ -89,21 +90,22 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
     report: null,
     scannedAt: null,
     scannedSources: "",
+    scannedDays: 0,
     loading: false,
     failed: false,
     focus: "speed",
     period: "7 Days",
     modelLimit: null,
-    load: async (sources, force = false) => {
+    load: async (sources, force = false, days = 30) => {
       const now = new Date()
       const distinct = [...new Set(sources)]
       const key = [...distinct].sort().join()
-      const window = speedScanWindow(now)
-      if (requested?.key === key && requested.window.todayMs === window.todayMs) return scanning
+      const window = speedScanWindow(now, days)
+      if (requested?.key === key && requested.days >= days && requested.window.todayMs === window.todayMs) return scanning
 
-      const { scannedAt, scannedSources, failed } = get()
+      const { scannedAt, scannedSources, scannedDays, failed } = get()
       const fresh =
-        !failed && scannedAt != null && scannedSources === key &&
+        !failed && scannedAt != null && scannedSources === key && scannedDays >= days &&
         now.getTime() - scannedAt.getTime() < FRESH_MS && scannedAt.toDateString() === now.toDateString()
       if (fresh && !force) {
         // Reusing a cached result is also a new source selection. Drop a pending
@@ -115,7 +117,7 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
         return
       }
 
-      requested = { key, sources: distinct, now, window }
+      requested = { key, sources: distinct, now, days, window }
       set({ loading: true })
       scanning ??= Promise.resolve().then(runScans)
       return scanning

@@ -415,7 +415,7 @@ final class CodexRouterPricingDependencyTests: XCTestCase {
         let ledger = directory.appendingPathComponent("usage-events.jsonl")
         defer {
             CodexRouterUsageScanner.clearSharedTailCacheForTesting(path: ledger.path)
-            try? FileManager.default.trashItem(at: directory, resultingItemURL: nil)
+            try? FileManager.default.removeItem(at: directory)
         }
         try await body(ledger)
     }

@@ -514,16 +514,6 @@ fn i32_tokens(n: i64) -> Option<i32> {
     i32::try_from(n).ok().filter(|&v| v >= 0)
 }
 
-#[derive(Default)]
-struct DayUsage {
-    input: i32,
-    output: i32,
-    cache_read: i32,
-    total: i32,
-    cost: f64,
-    models: BTreeMap<String, (i32, f64)>,
-}
-
 fn aggregate(
     folds: impl IntoIterator<Item = impl AsRef<[GenerationEvent]>>,
     since: DateTime<Utc>,
@@ -533,40 +523,11 @@ fn aggregate(
     for fold in folds {
         accumulate_fold(&mut days, fold.as_ref(), since, pricing);
     }
-    days.into_iter()
-        .rev()
-        .map(|(date, day)| DailyUsageRow {
-            date: date.format("%Y-%m-%d").to_string(),
-            input_tokens: day.input,
-            output_tokens: day.output,
-            cache_creation_tokens: 0,
-            cache_read_tokens: day.cache_read,
-            total_tokens: day.total,
-            total_cost: Some(day.cost),
-            cost_usd: Some(day.cost),
-            models: day
-                .models
-                .into_iter()
-                .map(|(name, (tokens, cost))| {
-                    (
-                        name,
-                        ModelDayUsage {
-                            input_tokens: 0,
-                            output_tokens: tokens,
-                            cache_creation_tokens: 0,
-                            cache_read_tokens: 0,
-                            total_tokens: tokens,
-                            total_cost: Some(cost),
-                        },
-                    )
-                })
-                .collect(),
-        })
-        .collect()
+    days.into_values().rev().collect()
 }
 
 fn accumulate_fold(
-    days: &mut BTreeMap<NaiveDate, DayUsage>,
+    days: &mut BTreeMap<NaiveDate, DailyUsageRow>,
     events: &[GenerationEvent],
     since: DateTime<Utc>,
     pricing: &ModelPricing,
@@ -607,20 +568,12 @@ fn accumulate_fold(
         let Some(cost) = pricing.estimated_cost_dollars_at(&event.model, &tokens, ts) else {
             continue;
         };
-        let day = days
-            .entry(ts.with_timezone(&Local).date_naive())
-            .or_default();
-        day.input = day.input.saturating_add(input);
-        day.output = day.output.saturating_add(output);
-        day.cache_read = day.cache_read.saturating_add(cache_read);
-        day.total = day.total.saturating_add(total);
-        day.cost += cost;
-        if let Some((model_total, model_cost)) = day.models.get_mut(event.model.as_str()) {
-            *model_total = model_total.saturating_add(total);
-            *model_cost += cost;
-        } else {
-            day.models.insert(event.model.clone(), (total, cost));
-        }
+        let day = days.entry(ts.with_timezone(&Local).date_naive())
+            .or_insert_with_key(|date| DailyUsageRow {
+                date: date.format("%Y-%m-%d").to_string(),
+                ..Default::default()
+            });
+        day.record(&event.model, ModelDayUsage::from_tokens(&tokens, Some(cost)));
     }
 }
 
@@ -665,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn large_daily_token_totals_saturate_without_losing_cost() {
+    fn large_daily_token_totals_keep_every_event_and_its_cost() {
         let since = DateTime::from_timestamp(1_767_225_600, 0).unwrap();
         let pricing = ModelPricing::from_bundled();
         let event = GenerationEvent {
@@ -678,9 +631,9 @@ mod tests {
         let source = std::slice::from_ref(&event);
         let first = aggregate([source], since, &pricing);
         let both = aggregate([source, source], since, &pricing);
-        assert_eq!(both[0].input_tokens, i32::MAX);
-        assert_eq!(both[0].total_tokens, i32::MAX);
-        assert_eq!(both[0].models[&event.model].total_tokens, i32::MAX);
+        assert_eq!(both[0].input_tokens, 2 * i64::from(i32::MAX));
+        assert_eq!(both[0].total_tokens, 2 * i64::from(i32::MAX));
+        assert_eq!(both[0].models[&event.model].total_tokens, 2 * i64::from(i32::MAX));
         assert_eq!(
             both[0].total_cost,
             first[0].total_cost.map(|cost| cost * 2.0)
@@ -708,7 +661,7 @@ mod tests {
             .collect();
         let warm = aggregate([events.as_slice()], since, &pricing);
         let expected = serde_json::to_vec(&warm).unwrap();
-        assert_eq!(warm.iter().map(|row| row.total_tokens).sum::<i32>(), 2_400_000);
+        assert_eq!(warm.iter().map(|row| row.total_tokens).sum::<i64>(), 2_400_000);
         let mut times = Vec::new();
         for _ in 0..7 {
             let start = std::time::Instant::now();
@@ -976,7 +929,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            rows.iter().map(|row| row.total_tokens).sum::<i32>(),
+            rows.iter().map(|row| row.total_tokens).sum::<i64>(),
             185,
             "opening midnight counts, the day before does not"
         );

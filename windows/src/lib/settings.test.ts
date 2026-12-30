@@ -38,6 +38,8 @@ import {
   saveAlwaysUpdate,
   loadAutoUpdateInterval,
   loadDisplayMode,
+  loadLocalModelNames,
+  saveLocalModelNames,
   loadGlobalShortcut,
   loadMenubarIconStyle,
   loadModernLayout,
@@ -150,6 +152,21 @@ describe("settings", () => {
     await releaseAutoUpdate("1.2.0", false)
     expect(storeState.get("launchHiddenOnce")).toBe("1.3.0")
     expect(storeState.get("lastAutoUpdateVersion")).toBe("1.3.0")
+  })
+
+  it("serializes local label changes, rolls back a failed edit, and restores one default", async () => {
+    await Promise.all([
+      saveLocalModelNames("freebuff", "vendor/flash", "Desktop"),
+      saveLocalModelNames("custom/freebuff-work", "vendor/flash", "Work"),
+      saveLocalModelNames("freebuff", "\tvendor/flash", "Requested"),
+    ])
+    const all = await loadLocalModelNames()
+    expect(all.map(row => row.name)).toEqual(["Desktop", "Work", "Requested"])
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+    await expect(saveLocalModelNames("freebuff", "vendor/flash", "Wrong")).rejects.toThrow("disk full")
+    expect(await loadLocalModelNames()).toEqual(all)
+    await saveLocalModelNames("freebuff", "vendor/flash", null)
+    expect((await loadLocalModelNames()).map(row => row.name)).toEqual(["Work", "Requested"])
   })
 
   it("loads defaults when no settings stored", async () => {

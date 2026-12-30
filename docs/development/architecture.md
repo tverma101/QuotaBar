@@ -97,12 +97,15 @@ The UI reads from a few observable stores:
 Refresh runs on a timer in `AppContainer`; each pass respects the cache, so the network is only hit once a
 snapshot has actually expired.
 
-The AppKit panel remains mounted after it is ordered out, but time-driven SwiftUI content does not run in
-the background: `VisibilityGatedPeriodicTimeline` structurally mounts low-frequency countdown/age clocks
-only while `PopoverTransparencyStore.popoverShown` is true. Continuous easter-egg animation uses the same
-visibility gate. This keeps the panel responsive when opened without leaving display links or periodic
-timers consuming idle CPU while it is hidden. The menu-bar image observer separately coalesces rapid
-observable writes into one delayed render and skips reapplying the same memoized image.
+AppKit keeps the panel window between opens. Closing it detaches the SwiftUI dashboard, stops its
+clocks, and cancels pending Token Speed work. The menu-bar image observer separately coalesces rapid
+changes into one delayed render and skips reapplying the same memoized image.
+
+Token Speed waits 450 ms before a speculative scan. Opening the report starts any required read
+immediately. The store consumes a manual refresh once, even across screen changes. Visible cards
+derive their charts on demand and reuse up to three periods per source until the next report or panel
+close. History also builds provider cards as they come into view and sends the chart columns to
+Swift Charts in one plot.
 
 Figures that change use `figureTransition()`, a crossfade. Do not use SwiftUI's rolling-digit `numericText`
 transition, which can retain font-size-specific drawing caches during repeated updates. The crossfade
@@ -122,14 +125,19 @@ ends up unable to receive keystrokes until a second click. A non-activating `NSP
 shortcut recorder just work. `App/` owns that AppKit layer and hosts the SwiftUI views inside it, so
 the bulk of the UI can stay plain SwiftUI.
 
-SwiftUI measures each screen's content and drives panel resizing on the same animation clock as screen
-navigation. The panel's shadow updates once its size settles. The dashboard and Customize keep reorder
+The pager owns a single top bar and adds a footer on Usage and History. Each page reports the height
+of its scroll content directly to the panel height coordinator, keyed by screen. This keeps the two
+measurements distinct during a slide and avoids rebuilding provider rows as the measurements arrive.
+SwiftUI drives resizing and navigation on the same animation clock. The panel's shadow updates once
+its size settles. The dashboard and Customize keep reorder
 frames relative to the scrolling content. Each row reports changes directly and scrolling moves a
 single shared origin. Drag handlers use content coordinates for hit testing and panel coordinates
 for the floating preview. These measurements stay outside observable view state. The dashboard
 owns its scroll position locally. While it scrolls, the panel holds its height and applies the
 latest measured target when scrolling ends.
 Settings stays mounted after its first visit so returning to it reuses its native controls.
+A fresh panel starts at rest and adopts the stored navigation ID when it appears. It never mounts
+the previous session's outgoing page. A newer navigation supersedes pending animation callbacks.
 
 ## Windows app
 
