@@ -73,6 +73,10 @@ vi.mock("@tauri-apps/plugin-autostart", () => ({
   disable: autostartMocks.disable,
 }))
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  confirm: vi.fn(() => Promise.resolve(true)),
+}))
+
 vi.mock("@/lib/settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/settings")>()
   return {
@@ -807,7 +811,6 @@ describe("SettingsPage", () => {
 
   it("clears the OS global shortcut when resetting all settings", async () => {
     tauriMocks.isTauri.mockReturnValue(true)
-    vi.spyOn(window, "confirm").mockReturnValue(true)
     useAlwaysUpdateStore.setState({ alwaysUpdate: true })
     renderSettings({ ...defaultProps })
 

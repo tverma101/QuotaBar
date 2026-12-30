@@ -120,6 +120,49 @@ describe("kiro plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Open Kiro and sign in, then try again.")
   })
 
+  it("requires a saved credential for another Kiro account even when the editor is signed in", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "kiro:work" }
+    writeToken(ctx)
+    const plugin = await loadPlugin()
+
+    expect(() => plugin.probe(ctx)).toThrow("Save a Kiro refresh token for this account.")
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+  })
+
+  it("uses only the saved account token and profile for its quota", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "kiro:work" }
+    ctx.util.readProviderCredential = () => ({ refreshToken: "work-refresh" })
+    ctx.util.writeProviderCredential = vi.fn(() => true)
+    const profileArn = makeToken().profileArn.replace("FIXTURE12345", "WORK")
+    writeToken(ctx)
+    writeProfile(ctx)
+    writeUsageLog(ctx)
+    mockStateDb(ctx, makeStatePayload())
+    ctx.host.fs.writeText.mockClear()
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.endsWith("/refreshToken")) {
+        expect(JSON.parse(opts.bodyText)).toEqual({ refreshToken: "work-refresh" })
+        return { status: 200, bodyText: JSON.stringify({
+          accessToken: "work-access", refreshToken: "work-rotated", expiresIn: 3600, profileArn,
+        }) }
+      }
+      expect(new URL(opts.url).searchParams.get("profileArn")).toBe(profileArn)
+      expect(opts.headers.Authorization).toBe("Bearer work-access")
+      return { status: 200, bodyText: JSON.stringify(makeUsageOutput()) }
+    })
+
+    const plugin = await loadPlugin()
+    expect(plugin.probe(ctx).plan).toBe("Kiro Free")
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+    expect(ctx.util.writeProviderCredential).toHaveBeenCalledWith(expect.objectContaining({
+      accessToken: "work-access", refreshToken: "work-rotated",
+    }))
+  })
+
   it("uses local usage state and usage log metadata without hitting the network", async () => {
     const ctx = makeCtx()
     writeToken(ctx)

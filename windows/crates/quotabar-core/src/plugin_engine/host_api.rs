@@ -1496,6 +1496,7 @@ fn env_allowed_for_plugin(plugin_id: &str, name: &str) -> bool {
             ("openrouter", "OPENROUTER_API_KEY" | "OPENROUTER_KEY")
                 | ("copilot", "GH_CONFIG_DIR" | "LOCALAPPDATA" | "APPDATA")
                 | ("devin", "LOCALAPPDATA")
+                | ("hermes", "LOCALAPPDATA")
                 | ("kimi", "KIMI_CODE_HOME")
                 | ("amp", "AMP_API_KEY" | "AMP_DATA_DIR" | "LOCALAPPDATA")
                 | ("opencode-go", "OPENCODE_DB")

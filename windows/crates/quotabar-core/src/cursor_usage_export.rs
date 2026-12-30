@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::log_usage_types::TokenBreakdown;
+use crate::log_usage_types::{TokenBreakdown, local_midnight_on};
 use crate::model_pricing::default_pricing;
 use crate::provider_accounts::{
     self, ProviderAccount, ProviderAccountContext, ProviderCredential,
@@ -631,22 +631,12 @@ fn validate_yyyymmdd(s: &str) -> Result<()> {
 }
 
 pub fn to_epoch_range_ms(since: &str, until: &str) -> Result<(i64, i64)> {
-    let y1: i32 = since[0..4].parse()?;
-    let m1: u32 = since[4..6].parse()?;
-    let d1: u32 = since[6..8].parse()?;
-    let y2: i32 = until[0..4].parse()?;
-    let m2: u32 = until[4..6].parse()?;
-    let d2: u32 = until[6..8].parse()?;
-    let nd1 = NaiveDate::from_ymd_opt(y1, m1, d1).unwrap();
-    let nd2 = NaiveDate::from_ymd_opt(y2, m2, d2).unwrap();
-    let start = Local
-        .from_local_datetime(&nd1.and_hms_opt(0, 0, 0).unwrap())
-        .unwrap()
-        .timestamp_millis();
-    let end = Local
-        .from_local_datetime(&nd2.and_hms_opt(23, 59, 59).unwrap())
-        .unwrap()
-        .timestamp_millis();
+    let (since, until) = resolve_date_range(Some(since), Some(until))?;
+    let first = NaiveDate::parse_from_str(&since, "%Y%m%d")?;
+    let last = NaiveDate::parse_from_str(&until, "%Y%m%d")?;
+    let next = last.succ_opt().context("date range end is out of bounds")?;
+    let start = local_midnight_on(first).timestamp_millis();
+    let end = local_midnight_on(next).timestamp_millis() - 1;
     Ok((start, end))
 }
 
@@ -1659,6 +1649,16 @@ pub fn query_usage_stats_host_json_for_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_window_includes_the_final_millisecond_and_rejects_bad_dates() {
+        let day = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
+        let (start, end) = to_epoch_range_ms("20260308", "20260308").unwrap();
+        assert_eq!(start, local_midnight_on(day).timestamp_millis());
+        assert_eq!(end + 1, local_midnight_on(day.succ_opt().unwrap()).timestamp_millis());
+        assert!(to_epoch_range_ms("19000229", "20260308").is_err());
+        assert!(to_epoch_range_ms("20260309", "20260308").is_err());
+    }
 
     #[test]
     fn parse_tiny_csv() {

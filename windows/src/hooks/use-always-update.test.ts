@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 
-const { isVisible, claimAutoUpdate, releaseAutoUpdate, loadAlwaysUpdate, listenMock, listeners } = vi.hoisted(() => {
+const { isVisible, invoke, claimAutoUpdate, releaseAutoUpdate, loadAlwaysUpdate, listenMock, listeners } = vi.hoisted(() => {
   const listeners = new Map<string, Set<() => void>>()
   const listenMock = vi.fn(async (event: string, cb: () => void) => {
     let set = listeners.get(event)
@@ -17,6 +17,7 @@ const { isVisible, claimAutoUpdate, releaseAutoUpdate, loadAlwaysUpdate, listenM
   })
   return {
     isVisible: vi.fn(),
+    invoke: vi.fn(),
     claimAutoUpdate: vi.fn(),
     releaseAutoUpdate: vi.fn(async () => {}),
     loadAlwaysUpdate: vi.fn(),
@@ -24,7 +25,7 @@ const { isVisible, claimAutoUpdate, releaseAutoUpdate, loadAlwaysUpdate, listenM
     listeners,
   }
 })
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }))
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke }))
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }))
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ isVisible }) }))
 vi.mock("@/lib/settings", () => ({ claimAutoUpdate, releaseAutoUpdate, loadAlwaysUpdate, saveAlwaysUpdate: vi.fn() }))
@@ -51,6 +52,7 @@ describe("useAlwaysUpdate", () => {
     loadAlwaysUpdate.mockReset().mockResolvedValue(true)
     claimAutoUpdate.mockReset().mockResolvedValue(true)
     isVisible.mockReset().mockResolvedValue(false)
+    invoke.mockReset().mockResolvedValue(false)
   })
   afterEach(() => vi.useRealTimers())
 
@@ -69,6 +71,19 @@ describe("useAlwaysUpdate", () => {
     isVisible.mockResolvedValue(false)
     await act(() => vi.advanceTimersByTimeAsync(60_000))
     expect(install).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits for Codex browser sign-in to finish after the panel has hidden", async () => {
+    invoke.mockResolvedValue(true)
+    const { install } = await start()
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+    expect(invoke).toHaveBeenCalledWith("is_codex_sign_in_active")
+    expect(claimAutoUpdate).not.toHaveBeenCalled()
+    expect(install).not.toHaveBeenCalled()
+
+    invoke.mockResolvedValue(false)
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(install).toHaveBeenCalledExactlyOnceWith("1.2.0")
   })
 
   it("installs immediately when panel:did-hide fires instead of waiting for the 60s timer", async () => {

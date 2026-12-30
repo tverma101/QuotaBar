@@ -113,7 +113,12 @@ export function computeRollingRollup(
     }
   }
 
-  if (current.totalTokens === 0 && current.costUsd === 0 && prior.totalTokens === 0) {
+  if (
+    current.totalTokens === 0 &&
+    current.costUsd === 0 &&
+    prior.totalTokens === 0 &&
+    prior.costUsd === 0
+  ) {
     return null
   }
 

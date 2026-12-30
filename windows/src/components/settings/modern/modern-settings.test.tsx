@@ -7,8 +7,14 @@ import { SETTINGS_PAGES } from "@/lib/settings-pages"
 import { SettingsPage } from "@/pages/settings"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
-const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }))
+const { invoke, isTauri, confirm, resetAllUserPreferences } = vi.hoisted(() => ({
+  invoke: vi.fn(), isTauri: vi.fn(), confirm: vi.fn(), resetAllUserPreferences: vi.fn(),
+}))
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri }))
+vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm }))
+vi.mock("@/lib/settings", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/settings")>(), resetAllUserPreferences,
+}))
 
 type Props = ComponentProps<typeof SettingsPage>
 
@@ -151,5 +157,27 @@ describe("ModernSettings", () => {
     expect(screen.getByRole("button", { name: "Clear History…" })).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "View Saved History" }))
     expect(props.onOpenSettingsPage).toHaveBeenCalledWith("history")
+  })
+
+  it("waits for native confirmation before clearing saved history", async () => {
+    confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    renderPage("privacy")
+    const clearHistory = await screen.findByRole("button", { name: "Clear History…" })
+    await userEvent.click(clearHistory)
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(invoke).not.toHaveBeenCalledWith("clear_usage_history")
+    await userEvent.click(clearHistory)
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("clear_usage_history"))
+  })
+
+  it("waits for native confirmation before resetting settings", async () => {
+    confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    renderPage("tools")
+    const resetSettings = screen.getByRole("button", { name: "Reset All Settings…" })
+    await userEvent.click(resetSettings)
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(resetAllUserPreferences).not.toHaveBeenCalled()
+    await userEvent.click(resetSettings)
+    await waitFor(() => expect(resetAllUserPreferences).toHaveBeenCalledOnce())
   })
 })

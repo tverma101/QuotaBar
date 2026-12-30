@@ -1558,19 +1558,24 @@
   function pushCursorDailyCostLines(lines, ctx, daily, source) {
     if (!Array.isArray(lines) || !Array.isArray(daily) || !daily.length) return
 
+    var end = new Date()
+    var today = cursorYyyymmdd(end)
+    end.setDate(end.getDate() - 29)
+    var start = cursorYyyymmdd(end)
     var byDate = {}
     var overallCost = 0
     var hasCost = false
     for (var i = 0; i < daily.length; i += 1) {
       var row = daily[i]
       if (!row) continue
+      var key = cursorDayKey(row.date)
+      if (!key || key < start || key > today) continue
       var cost = Number(row.costUsd)
       if (!Number.isFinite(cost)) cost = 0
       if (cost > 0) hasCost = true
 
-      var key = cursorDayKey(row.date)
       // The export may split a date across models — accumulate, don't replace.
-      if (key) byDate[key] = (byDate[key] || 0) + cost
+      byDate[key] = (byDate[key] || 0) + cost
       overallCost += cost
     }
 
@@ -1580,7 +1585,7 @@
     // price-table estimate, so the framing says so.
     var framing = cursorSpendFraming(source, hasCost)
     var days = [
-      { label: "Today", cost: byDate[cursorYyyymmdd(new Date())] },
+      { label: "Today", cost: byDate[today] },
       { label: "Yesterday", cost: byDate[cursorYesterdayYyyymmdd()] },
     ]
     for (var d = 0; d < days.length; d += 1) {

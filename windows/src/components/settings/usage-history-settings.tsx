@@ -122,8 +122,13 @@ export function useUsageHistorySettings() {
   };
 
   const clear = async () => {
-    if (!window.confirm("Delete all saved usage history on this device?")) return;
+    if (!isTauri()) return;
     try {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      if (!(await confirm("Delete all saved usage history on this device?", {
+        title: "Clear History",
+        kind: "warning",
+      }))) return;
       await invoke("clear_usage_history");
       setRows([]);
       setDailyRows([]);

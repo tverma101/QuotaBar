@@ -58,8 +58,12 @@ describe("openrouter plugin", () => {
     const result = plugin.probe(ctx);
     expect(result.plan).toBe("Pay as you go");
     expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
-    expect(result.lines.find((l) => l.label === "Balance")).toBeTruthy();
-    expect(result.lines.find((l) => l.label === "Today")).toBeTruthy();
+    expect(result.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Balance", value: "$5.5" }),
+      expect.objectContaining({ label: "Today", value: "$1.25" }),
+      expect.objectContaining({ label: "This Week", value: "$3.5" }),
+      expect.objectContaining({ label: "This Month", value: "$8" }),
+    ]));
     expect(result.lines.find((l) => l.label === "Key Limit")).toMatchObject({
       used: 5,
       limit: 20,

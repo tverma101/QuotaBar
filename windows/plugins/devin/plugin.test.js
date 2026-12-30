@@ -591,8 +591,24 @@ describe("devin plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Devin quota data unavailable. Try again later.")
   })
 
+  it("prefers the Windows roaming CLI credentials over a legacy local copy", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const roaming = "D:/Redirected Roaming/devin/credentials.toml"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(relative => relative === "devin/credentials.toml" ? roaming : null)
+    ctx.host.fs.writeText(roaming, makeCredentialsToml({ apiKey: "roaming-credential" }))
+    ctx.host.fs.writeText("~/AppData/Local/devin/credentials.toml", makeCredentialsToml({ apiKey: "legacy-credential" }))
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(makeQuotaResponse()) })
+
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+
+    expect(JSON.parse(ctx.host.http.request.mock.calls[0][0].bodyText).metadata.apiKey).toBe("roaming-credential")
+  })
+
   it("uses the actual Windows local-data path and drops stale optional resets", async () => {
     const ctx = makeCtx()
+    ctx.app.platform = "windows"
     ctx.host.env.get.mockImplementation(name => name === "LOCALAPPDATA" ? "C:/Redirected" : null)
     ctx.host.fs.writeText("C:/Redirected/devin/credentials.toml", makeCredentialsToml())
     ctx.host.http.request.mockReturnValue({

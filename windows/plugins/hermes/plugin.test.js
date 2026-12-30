@@ -6,10 +6,9 @@ import "./plugin.js"
 
 const probe = globalThis.__openusage_plugin.probe
 
-function fixture() {
+function fixture(path = "C:\\Hermes Data/state.db") {
   const ctx = makeCtx()
   const db = new DatabaseSync(":memory:")
-  const path = "C:\\Hermes Data/state.db"
   ctx.nowIso = new Date(2026, 1, 4, 12).toISOString()
   ctx.host.env.get.mockImplementation(name => name === "HERMES_HOME" ? "C:\\Hermes Data" : null)
   ctx.host.fs.writeText(path, "")
@@ -24,6 +23,19 @@ function fixture() {
   )`)
   return { ctx, db }
 }
+
+it.each([
+  ["D:/Redirected", "D:/Redirected/hermes/state.db"],
+  [null, "~/AppData/Local/hermes/state.db"],
+  ["D:/Redirected", "~/.hermes/state.db"],
+])("finds the Windows database with Local AppData %s at %s", (local, path) => {
+  const { ctx, db } = fixture(path)
+  ctx.app.platform = "windows"
+  ctx.host.env.get.mockImplementation(name => name === "LOCALAPPDATA" ? local : null)
+  if (!path.startsWith("~/.hermes")) ctx.host.fs.writeText("~/.hermes/state.db", "")
+  expect(probe(ctx).lines).toEqual([expect.objectContaining({ label: "Status", text: "No Data" })])
+  db.close()
+})
 
 it("reads calendar periods, excludes gateway billing, and preserves missing estimates and active writes", () => {
   const { ctx, db } = fixture()

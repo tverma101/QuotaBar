@@ -1574,6 +1574,7 @@ pub fn run() {
             codex_auto_reset::codex_auto_reset_enabled,
             codex_auto_reset::set_codex_auto_reset_enabled,
             codex_registration::sign_in_to_codex,
+            codex_registration::is_codex_sign_in_active,
             codex_registration::cancel_codex_sign_in,
             codex_registration::register_codex_home,
             list_provider_accounts,

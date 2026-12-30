@@ -119,3 +119,5 @@ Response returns new `access_token`, and optionally new `refresh_token` and `id_
 ## Spend (log scan)
 
 Native Rust scanner reads `~/.codex/sessions` (and `archived_sessions`). Symlinked Codex homes are resolved (`canonicalize`); duplicate session files under the same home (including archived copies of the same relative path) are deduped. Pi coding-agent daily usage is merged into Codex spend tiles when present. `codex-auto-review` stays that slug and is priced as GPT-5.6 Luna from 2026-07-09; `gpt-reserve` stays that slug and is priced at Luna rates.
+
+Codex output tokens include reasoning tokens. QuotaBar counts them once in both tokens and estimated spend.

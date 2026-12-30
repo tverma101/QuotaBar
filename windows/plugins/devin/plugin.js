@@ -2,7 +2,7 @@
   var CLOUD_SERVICE = "exa.seat_management_pb.SeatManagementService"
   var DEFAULT_API_SERVER_URL = "https://server.codeium.com"
   var CLOUD_COMPAT_VERSION = "1.108.2"
-  // Devin CLI: ~/.local/share/devin/ (Linux/macOS); %LOCALAPPDATA%\devin\ on Windows.
+  // Windows uses Roaming AppData first. Keep older Local AppData and Unix paths as fallbacks.
   // Legacy cognition CLI dir kept during migration (docs.devin.ai/cli/changelog/stable).
   var CREDENTIALS_PATHS = [
     "~/.local/share/devin/credentials.toml",
@@ -136,6 +136,10 @@
   }
 
   function resolveCredentialsPath(ctx) {
+    if (ctx.app.platform === "windows" && typeof ctx.host.fs.firstExistingAppSupport === "function") {
+      var roaming = ctx.host.fs.firstExistingAppSupport("devin/credentials.toml")
+      if (roaming) return roaming
+    }
     var local = ctx.host.env.get("LOCALAPPDATA")
     var paths = local
       ? [

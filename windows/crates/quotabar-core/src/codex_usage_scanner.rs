@@ -299,7 +299,8 @@ impl RawUsage {
         let output = int(json, &["output_tokens", "completion_tokens", "output"]);
         let reasoning = int(json, &["reasoning_output_tokens", "reasoning_tokens"]);
         let reported = int(json, &["total_tokens"]);
-        let recomputed = input + output + reasoning;
+        // Codex reports reasoning tokens as a subset of output tokens.
+        let recomputed = input.saturating_add(output);
         let total = if reported > 0 || recomputed == 0 {
             reported
         } else {
@@ -722,7 +723,6 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
                     input: event.input,
                     cached: event.cached,
                     output: event.output,
-                    reasoning: event.reasoning,
                     is_fast: event.is_fast,
                     is_ultrafast: event.is_ultrafast,
                 },
@@ -735,13 +735,13 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
         let total = if event.total > 0 {
             event.total
         } else {
-            (event.input - event.cached).max(0) + event.cached + event.output + event.reasoning
+            event.input.saturating_add(event.output)
         };
         *tokens_by_day.entry(day.clone()).or_default() += total;
         *cost_by_day.entry(day.clone()).or_default() += cost;
         priced_days.insert(day.clone());
         *input_by_day.entry(day.clone()).or_default() += event.input;
-        *output_by_day.entry(day.clone()).or_default() += event.output + event.reasoning;
+        *output_by_day.entry(day.clone()).or_default() += event.output;
         let slot = models_by_day.entry(day.clone()).or_default();
         let e = slot.entry(event.model.clone()).or_insert((0, 0.0));
         e.0 += total;
@@ -815,6 +815,27 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].input, 10);
         assert_eq!(events[0].output, 4);
+    }
+
+    #[test]
+    fn reasoning_is_included_in_output_usage_and_cost() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("reasoning.jsonl");
+        let timestamp = Utc::now();
+        let context = json!({"type": "turn_context", "payload": {"model": "gpt-5.6-sol"}});
+        let usage = json!({"type": "event_msg", "timestamp": timestamp, "payload": {
+            "type": "token_count", "info": {"last_token_usage": {
+                "input_tokens": 100_000, "output_tokens": 100_000, "reasoning_output_tokens": 50_000
+            }}
+        }});
+        fs::write(&path, format!("{context}\n{usage}\n")).unwrap();
+
+        let events = parse_file(&path);
+        let rows = aggregate(&events, timestamp, &ModelPricing::from_bundled());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].output_tokens, 100_000);
+        assert_eq!(rows[0].total_tokens, 200_000);
+        assert!((rows[0].total_cost.unwrap() - 3.5).abs() < 0.01);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react"
 import { updaterEnabled } from "@/lib/updater-enabled"
+import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import type { InstallResult, UpdateStatus } from "@/hooks/use-app-update"
@@ -36,8 +37,13 @@ export function useAlwaysUpdate(
       return !cancelled && !done && state.alwaysUpdate && !state.saving
     }
 
+    const canInstall = async () => {
+      if (!allowed() || await invoke<boolean>("is_codex_sign_in_active")) return false
+      return !(await getCurrentWindow().isVisible()) && allowed()
+    }
+
     const tryInstall = async () => {
-      if (!allowed() || await getCurrentWindow().isVisible() || !allowed()) return
+      if (!(await canInstall()) || !allowed()) return
       if (!(await claimAutoUpdate(readyVersion))) {
         done = true
         return
@@ -46,7 +52,7 @@ export function useAlwaysUpdate(
       let installed = false
       try {
         // The user can reopen the window or change the preference during the disk write.
-        if (!allowed() || await getCurrentWindow().isVisible() || !allowed()) return
+        if (!(await canInstall()) || !allowed()) return
         const result = await installVersion(readyVersion)
         attempted = result !== "skipped"
         installed = result === "installed"

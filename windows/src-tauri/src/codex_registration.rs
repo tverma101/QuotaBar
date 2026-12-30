@@ -162,6 +162,11 @@ pub(crate) async fn sign_in_to_codex(
 }
 
 #[tauri::command]
+pub(crate) fn is_codex_sign_in_active() -> Result<bool, String> {
+    SIGN_IN.lock().map(|active| active.is_some()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub(crate) fn cancel_codex_sign_in() -> Result<(), String> {
     if let Some(active) = SIGN_IN.lock().map_err(|e| e.to_string())?.as_ref() {
         active.store(true, Ordering::Release);

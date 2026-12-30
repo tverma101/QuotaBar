@@ -71,7 +71,8 @@ downloads the installer from QuotaBar's GitHub repository and checks its signatu
 into the app. If the signature does not match, nothing is installed. The footer and Settings → General show
 download progress, then **Ready to update** / **Update Now**, which installs the update and restarts QuotaBar.
 A prompt also offers **Update Now**, **Always Update**, or **Later**. With **Always Update** on, a ready update
-installs as soon as the QuotaBar window is hidden or closed and restarts in the tray. Each version is tried
+installs when the QuotaBar window is hidden or closed and any Codex browser sign-in has finished. QuotaBar
+then restarts in the tray. Each version is tried
 automatically once; if it is offered again, QuotaBar asks instead. The downloaded installer stays
 available if a later check offers the same version again or temporarily cannot reach the feed.
 If the feed withdraws or supersedes it, the app releases that staged installer. A check result

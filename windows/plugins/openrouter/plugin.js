@@ -130,7 +130,7 @@
     lines.push(
       ctx.line.text({
         label: "Balance",
-        value: "$" + String(ctx.fmt.dollars(Math.max(0, totalCredits - used))),
+        value: "$" + String(ctx.fmt.dollars(Math.max(0, totalCredits - used) * 100)),
       }),
     );
     return lines;
@@ -142,7 +142,7 @@
     lines.push(
       ctx.line.text({
         label: label,
-        value: "$" + String(ctx.fmt.dollars(Math.max(0, amount))),
+        value: "$" + String(ctx.fmt.dollars(Math.max(0, amount) * 100)),
       }),
     );
   }
