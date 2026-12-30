@@ -1495,6 +1495,21 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
         .collect()
 }
 
+// Windows updater invokes cleanup_before_exit() and exits the process directly.
+// Tauri clears the app resource table there, before any RunEvent::Exit callback.
+#[cfg(target_os = "windows")]
+struct FlushCacheOnExit;
+
+#[cfg(target_os = "windows")]
+impl tauri::Resource for FlushCacheOnExit {}
+
+#[cfg(target_os = "windows")]
+impl Drop for FlushCacheOnExit {
+    fn drop(&mut self) {
+        local_http_api::flush_cache();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().manage(provider_customization::Pending::default());
@@ -1521,6 +1536,12 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_nspanel::init())
         .plugin(tauri_plugin_liquid_glass::init());
+
+    // Signed updates come from QuotaBar's own GitHub feed (see docs/development/releasing.md).
+    // Register before `.setup(...)` because Tauri creates the main webview beforehand; otherwise
+    // an early frontend `check()` call races plugin registration and fails.
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     builder
         .plugin(
@@ -1637,6 +1658,8 @@ pub fn run() {
             let known_plugin_ids: Vec<String> =
                 plugins.iter().map(|p| p.manifest.id.clone()).collect();
             local_http_api::init(&app_data_dir, known_plugin_ids);
+            #[cfg(target_os = "windows")]
+            app.resources_table().add(FlushCacheOnExit);
             local_http_api::start_server();
 
             app.manage(Mutex::new(AppState {
@@ -1668,12 +1691,6 @@ pub fn run() {
                     log::info!("startHidden is set; leaving the main window in the tray");
                 }
             }
-
-            // Signed updates come from QuotaBar's own GitHub feed (see docs/development/releasing.md). Only the
-            // Windows installer is published there, so other platforms skip the network check.
-            #[cfg(target_os = "windows")]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             // Register global shortcut from stored settings
             #[cfg(desktop)]

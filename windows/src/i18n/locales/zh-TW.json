@@ -85,6 +85,14 @@
       }
     }
   },
+  "appUpdate": {
+    "check": "檢查更新",
+    "install": "立即更新",
+    "checking": "正在檢查更新…",
+    "current": "QuotaBar 已是最新版本。",
+    "ready": "版本 {{version}} 已準備好安裝。",
+    "checkFailed": "無法檢查更新，請再試一次。"
+  },
   "footer": {
     "downloadingUpdate": "正在下載更新 {{progress}}%",
     "downloadingUpdatePending": "正在下載更新…",

@@ -324,6 +324,9 @@ export function ModernShell({
           viewOverride="settings"
           settingsPage={screen.page}
           onOpenSettingsPage={(page) => push({ id: "settings", page })}
+          updateStatus={updateStatus}
+          onUpdateCheck={onUpdateCheck}
+          onUpdateInstall={onUpdateInstall}
         />
       )
       break

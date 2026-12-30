@@ -1,54 +1,95 @@
 import { useEffect, useRef } from "react"
-import { isTauri } from "@tauri-apps/api/core"
+import { updaterEnabled } from "@/lib/updater-enabled"
+import { listen } from "@tauri-apps/api/event"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import type { UpdateStatus } from "@/hooks/use-app-update"
-import { claimAutoUpdate, clearLaunchHiddenOnce } from "@/lib/settings"
+import type { InstallResult, UpdateStatus } from "@/hooks/use-app-update"
+import { claimAutoUpdate, releaseAutoUpdate } from "@/lib/settings"
 import { useAlwaysUpdateStore } from "@/stores/always-update-store"
 
-const WINDOW_POLL_MS = 60 * 1000
+const WINDOW_POLL_MS = 60_000
 
-/** With Always Update on, installs a ready update once the QuotaBar window is closed. */
-export function useAlwaysUpdate(updateStatus: UpdateStatus, triggerInstall: () => void) {
-  const alwaysUpdate = useAlwaysUpdateStore((state) => state.alwaysUpdate)
+/** A manual update is always available from the prompt. Automatic installs wait for a hidden panel. */
+export function useAlwaysUpdate(
+  updateStatus: UpdateStatus,
+  installVersion: (version: string) => Promise<InstallResult>,
+  windows: boolean,
+) {
+  const enabled = updaterEnabled(windows)
+  const alwaysUpdate = useAlwaysUpdateStore((state) => state.alwaysUpdate && !state.saving)
   const load = useAlwaysUpdateStore((state) => state.load)
-  const triggerInstallRef = useRef(triggerInstall)
-  triggerInstallRef.current = triggerInstall
-  const claimedRef = useRef(false)
-  const failed = updateStatus.status === "error"
   const readyVersion = updateStatus.status === "ready" ? updateStatus.version : null
+  const pending = useRef<Promise<void> | null>(null)
 
   useEffect(() => {
-    if (isTauri()) void load()
-  }, [load])
+    if (enabled) void load()
+  }, [enabled, load])
 
   useEffect(() => {
-    if (!alwaysUpdate || !readyVersion) return
+    if (!enabled || !alwaysUpdate || !readyVersion) return
+    let cancelled = false
     let done = false
+    let unlistenHide: (() => void) | undefined
+    let requested = false
+
+    const allowed = () => {
+      const state = useAlwaysUpdateStore.getState()
+      return !cancelled && !done && state.alwaysUpdate && !state.saving
+    }
+
     const tryInstall = async () => {
-      if (done) return
-      try {
-        if (await getCurrentWindow().isVisible()) return
-        if (done) return
+      if (!allowed() || await getCurrentWindow().isVisible() || !allowed()) return
+      if (!(await claimAutoUpdate(readyVersion))) {
         done = true
-        if (await claimAutoUpdate(readyVersion)) {
-          claimedRef.current = true
-          triggerInstallRef.current()
-        } else console.warn(`Update ${readyVersion} was already installed automatically once; asking instead.`)
-      } catch (error) {
-        console.error("Automatic update failed:", error)
+        return
+      }
+      let attempted = false
+      let installed = false
+      try {
+        // The user can reopen the window or change the preference during the disk write.
+        if (!allowed() || await getCurrentWindow().isVisible() || !allowed()) return
+        const result = await installVersion(readyVersion)
+        attempted = result !== "skipped"
+        installed = result === "installed"
+        done = attempted
+      } finally {
+        if (!installed) await releaseAutoUpdate(readyVersion, attempted)
       }
     }
-    void tryInstall()
-    const timer = setInterval(() => void tryInstall(), WINDOW_POLL_MS)
+
+    const requestInstall = () => {
+      if (!allowed() || requested) return
+      requested = true
+      // Serialize the cleanup of an old claim with any replacement version.
+      const next = (pending.current ?? Promise.resolve()).then(async () => {
+        requested = false
+        await tryInstall()
+      }).catch((error) => console.error("Automatic update failed:", error))
+      pending.current = next
+      void next.finally(() => {
+        if (pending.current === next) pending.current = null
+      })
+    }
+
+    // WebView2 can throttle hidden-page timers. Subscribe before checking visibility
+    // and check again after registration so a hide during IPC cannot be missed.
+    void listen("panel:did-hide", requestInstall).then((unlisten) => {
+      if (cancelled) unlisten()
+      else {
+        unlistenHide = unlisten
+        requestInstall()
+      }
+    }).catch((error) => console.error("Could not listen for panel hide", error))
+    const onVisibilityChange = () => {
+      if (document.hidden) requestInstall()
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    const timer = setInterval(requestInstall, WINDOW_POLL_MS)
+    requestInstall()
     return () => {
-      done = true
+      cancelled = true
+      unlistenHide?.()
+      document.removeEventListener("visibilitychange", onVisibilityChange)
       clearInterval(timer)
     }
-  }, [alwaysUpdate, readyVersion])
-
-  useEffect(() => {
-    if (!failed || !claimedRef.current) return
-    claimedRef.current = false
-    void clearLaunchHiddenOnce().catch((error) => console.error("Clear hidden launch failed:", error))
-  }, [failed])
+  }, [enabled, alwaysUpdate, readyVersion, installVersion])
 }

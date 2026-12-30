@@ -29,6 +29,7 @@ import { TrayReadoutDialog } from "@/components/tray-readout-dialog";
 import { LayoutPreviewClassic, LayoutPreviewModern } from "@/components/ui-layout-preview";
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list";
 import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon";
+import type { UpdateStatus } from "@/hooks/use-app-update";
 import { useTranslatedSettingsOptions } from "@/hooks/use-translated-settings-options";
 import { FORK_REPO_URL } from "@/lib/fork-meta";
 import { LOG_LEVEL_OPTIONS } from "@/lib/log-level";
@@ -368,6 +369,9 @@ export interface SettingsPageProps {
   /** Modern only: the open Settings page, or undefined for the index. */
   settingsPage?: SettingsPageId;
   onOpenSettingsPage?: (page: SettingsPageId) => void;
+  updateStatus?: UpdateStatus;
+  onUpdateCheck?: () => void;
+  onUpdateInstall?: () => void;
 }
 
 export function SettingsPage(props: SettingsPageProps) {
@@ -435,6 +439,9 @@ function ClassicSettings({
   cursorRequestsLineAvailable,
   onSetTrayReadout,
   compactSettings = false,
+  updateStatus,
+  onUpdateCheck,
+  onUpdateInstall,
 }: SettingsPageProps) {
   const { t } = useTranslation();
   const {
@@ -822,7 +829,11 @@ function ClassicSettings({
           Start hidden
         </label>
       </section>
-      <AlwaysUpdateSection />
+      <AlwaysUpdateSection
+        updateStatus={updateStatus}
+        onUpdateCheck={onUpdateCheck}
+        onUpdateInstall={onUpdateInstall}
+      />
       <ScreenShareSection />
       <DisplayOptionsSection />
       <LocalApiSection />
