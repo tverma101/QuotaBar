@@ -841,6 +841,12 @@ final class AppContainer {
                             historyRefreshedAt[id] = refreshedAt
                         }
                     }
+                    let cursorFallback = dataStore.grokBuildFallback
+                    await localHistoryProbe.observeCursorFallback(
+                        isNeeded: cursorFallback.isNeeded,
+                        readAt: cursorFallback.readAt,
+                        exportUnavailable: cursorFallback.exportUnavailable
+                    )
                     let changedIDs = await localHistoryProbe.requestChangedProviderIDs(
                         .init(
                             enabledProviderIDs: enabledHistoryIDs,
@@ -852,6 +858,9 @@ final class AppContainer {
                         )
                     )
                     if !Task.isCancelled, !changedIDs.isEmpty {
+                        if changedIDs.contains(GrokBuildAccountHistory.providerID) {
+                            dataStore.allowGrokBuildFallbackRefresh()
+                        }
                         var group = pendingNarrowResumes[.panelAccounting]
                             ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.formUnion(changedIDs)
@@ -967,6 +976,41 @@ final class AppContainer {
                         }
                         if dataStore.hasEnabledProviderFamily("cursor") {
                             await localHistoryProbe.observeCursorSnapshot(dataStore.snapshots["cursor"])
+                            let cursorID = GrokBuildAccountHistory.providerID
+                            if automaticHistoryEnabled, accountingTask == nil, !pendingHistoryAccountingPass,
+                               dataStore.enabledHistoryScanProviderIDs.contains(cursorID),
+                               pendingNarrowResumes[.panelAccounting]?.providerIDs.contains(cursorID) != true {
+                                let onBatteryOrLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSourceInfo.isOnBattery
+                                let cursorFallback = dataStore.grokBuildFallback
+                                await localHistoryProbe.observeCursorFallback(
+                                    isNeeded: cursorFallback.isNeeded,
+                                    readAt: cursorFallback.readAt,
+                                    exportUnavailable: cursorFallback.exportUnavailable
+                                )
+                                var cursorHistoryRefreshedAt: [String: Date] = [:]
+                                if let refreshedAt = dataStore.localHistoryRefreshAt(for: cursorID) {
+                                    cursorHistoryRefreshedAt[cursorID] = refreshedAt
+                                }
+                                let cursorChanged = await localHistoryProbe.requestChangedProviderIDs(
+                                    .init(
+                                        enabledProviderIDs: [cursorID],
+                                        historyRefreshedAt: cursorHistoryRefreshedAt,
+                                        isVisible: transparency.popoverShown,
+                                        onBatteryOrLowPower: onBatteryOrLowPower,
+                                        now: Date(),
+                                        uptime: ProcessInfo.processInfo.systemUptime
+                                    )
+                                )
+                                if !Task.isCancelled, !cursorChanged.isEmpty {
+                                    dataStore.allowGrokBuildFallbackRefresh()
+                                    var group = pendingNarrowResumes[.panelAccounting]
+                                        ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
+                                    group.providerIDs.formUnion(cursorChanged)
+                                    group.bypassSnapshotCache = true
+                                    group.skipModelCatalogRefresh = false
+                                    pendingNarrowResumes[.panelAccounting] = group
+                                }
+                            }
                         }
                     }
 

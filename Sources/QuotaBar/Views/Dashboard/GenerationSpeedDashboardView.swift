@@ -8,7 +8,6 @@ struct GenerationSpeedDashboardView: View {
     @AppStorage(GenerationSpeedPeriodSettings.slotKey) private var slotRaw = 0
     @AppStorage(GenerationSpeedPeriodSettings.key) private var settingsData = Data()
     @State private var highlighted: GenerationSpeedReport.Section.ID?
-    @State private var handledRefreshRequest = 0
     @State private var editingSlot: GenerationSpeedPeriodSlot?
     private let store = GenerationSpeedStore.shared
 
@@ -20,8 +19,6 @@ struct GenerationSpeedDashboardView: View {
         (try? JSONDecoder().decode(GenerationSpeedPeriodSettings.self, from: settingsData))
             ?? GenerationSpeedPeriodSettings()
     }
-
-    private var selection: SpendPeriodSettings.Selection { settings[slot] }
 
     var body: some View {
         let orderedIDs = layout.presentedProviderIDs()
@@ -70,6 +67,7 @@ struct GenerationSpeedDashboardView: View {
                         report: store.report,
                         selection: selection,
                         sections: sections,
+                        analyticsCache: store.analyticsCache,
                         isLoading: store.isLoading,
                         highlighted: highlighted
                     )
@@ -98,11 +96,9 @@ struct GenerationSpeedDashboardView: View {
                 guard layout.screen == .generationSpeed else { return }
                 GenerationSpeedPeriodSettings.migrateLegacySlot()
                 UserDefaults.standard.set(true, forKey: GenerationSpeedStore.visitedKey)
-                let force = store.refreshRequest != handledRefreshRequest
-                handledRefreshRequest = store.refreshRequest
                 let homes = container.codexAccounts.registeredHomes
                 let required = Set(enabledSources)
-                await store.load(force: force, requiredSources: required, requiredDays: historyDays) {
+                await store.load(force: false, requiredSources: required, requiredDays: historyDays) {
                     try await GenerationSpeedScanner(
                         codexHomes: homes,
                         enabledSources: enabledSources,
@@ -110,13 +106,17 @@ struct GenerationSpeedDashboardView: View {
                         includePoints: true
                     ).scan()
                 }
-                guard let report = store.report, !Task.isCancelled else { return }
+                guard let report = store.report, store.focusedProviderID != nil, !Task.isCancelled else { return }
                 let loadedSections = GenerationSpeedReport.visibleSections(
                     for: report, providers: providers, enabledProviderIDs: enabledIDs
                 )
+                // Let SwiftUI commit newly-loaded LazyVStack cards before scrolling to one below the fold.
+                try? await Task.sleep(for: .milliseconds(30))
+                guard !Task.isCancelled else { return }
                 focus(in: loadedSections, proxy: proxy, selection: selection)
             }
             .onChange(of: store.focusedProviderID) { _, _ in
+                guard store.report != nil else { return }
                 focus(in: sections, proxy: proxy, selection: selection)
             }
         }
@@ -207,6 +207,7 @@ struct GenerationSpeedResults: View {
     let report: GenerationSpeedReport?
     let selection: SpendPeriodSettings.Selection
     var sections: [GenerationSpeedReport.Section]?
+    var analyticsCache = GenerationSpeedAnalyticsCache()
     var isLoading = false
     var highlighted: GenerationSpeedReport.Section.ID?
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
@@ -233,6 +234,7 @@ struct GenerationSpeedResults: View {
                     reading: timed.reading,
                     selection: selection,
                     now: now,
+                    analyticsCache: analyticsCache,
                     isHighlighted: highlighted == timed.id,
                     density: density
                 )
@@ -344,13 +346,14 @@ private struct GenerationSpeedTimedCard: View {
     let reading: GenerationSpeedReading
     let selection: SpendPeriodSettings.Selection
     let now: Date
+    let analyticsCache: GenerationSpeedAnalyticsCache
     let isHighlighted: Bool
     let density: DensitySetting
 
     var body: some View {
         GenerationSpeedProviderCard(
             section: section,
-            analytics: GenerationSpeedAnalytics(reading: reading, selection: selection, now: now),
+            analytics: analyticsCache.analytics(for: section.id, reading: reading, selection: selection, now: now),
             selection: selection,
             isHighlighted: isHighlighted,
             density: density

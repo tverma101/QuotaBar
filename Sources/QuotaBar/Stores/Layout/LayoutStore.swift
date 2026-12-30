@@ -29,6 +29,7 @@ final class LayoutStore {
     }
     /// A compact, temporary provider-order screen opened by dragging a dashboard header.
     var isProviderReorderMode = false
+    var showsQuickActions = false
 
     func showProviderReorder() {
         customizeProviderID = nil
@@ -80,6 +81,7 @@ final class LayoutStore {
 
     /// Close-path navigation reset (no screen-slide morph). See `PopoverNavigationStore.resetForPopoverClose`.
     func resetForPopoverClose() {
+        showsQuickActions = false
         endCoalescedEdit()
         isProviderReorderMode = false
         navigation.resetForPopoverClose()

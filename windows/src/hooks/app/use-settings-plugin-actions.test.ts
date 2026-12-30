@@ -232,7 +232,7 @@ describe("useSettingsPluginActions", () => {
       result.current.handleToggle("b")
     })
     expect(setLoadingForPlugins).toHaveBeenCalledWith(["b"])
-    expect(startBatch).toHaveBeenCalledWith(["b"])
+    expect(startBatch).toHaveBeenCalledWith(["b"], true)
     expect(setPluginSettings).toHaveBeenNthCalledWith(1, { order: ["a", "b"], disabled: [] })
 
     await act(async () => {

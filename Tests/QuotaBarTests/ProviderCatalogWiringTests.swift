@@ -27,7 +27,8 @@ final class ProviderCatalogWiringTests: XCTestCase {
             XCTAssertEqual(coverage[id]?["status"], "measured")
             XCTAssertTrue(GenerationSpeedReport.enabledSourceKeys(for: [id], includePi: false).contains(id))
         }
-        for id in ["cursor", "copilot", "grok", "hermes", "openrouter"] {
+        XCTAssertEqual(coverage["cursor"]?["status"], "noTimedResponses")
+        for id in ["copilot", "grok", "hermes", "openrouter"] {
             XCTAssertEqual(coverage[id]?["status"], "timingUnavailable")
         }
     }

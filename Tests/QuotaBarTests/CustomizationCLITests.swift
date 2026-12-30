@@ -16,14 +16,14 @@ final class CustomizationCLITests: XCTestCase {
 
     override func tearDown() async throws { defaults.removePersistentDomain(forName: suite) }
 
-    private func makeStores() -> CustomizationStores {
+    private func makeStores(oneCodexAccount: Bool = false) -> CustomizationStores {
         let providers = [
             Provider(id: "claude", displayName: "Claude — Work", icon: .providerMark("claude")),
             Provider(id: "claude@0000000a", displayName: "Claude — Home", icon: .providerMark("claude")),
             Provider(id: "codex@0000000a", displayName: "Codex — first@example.com", icon: .providerMark("codex")),
             Provider(id: "codex@0000000b", displayName: "Codex — second@example.com", icon: .providerMark("codex")),
             Provider(id: "zai", displayName: "Z.ai", icon: .providerMark("zai")),
-        ]
+        ].filter { !oneCodexAccount || $0.id != "codex@0000000b" }
         let registry = WidgetRegistry(providers: providers, descriptors: providers.flatMap { provider in
             [.percent(id: "\(provider.id).session", provider: provider, title: "Session"),
              .percent(id: "\(provider.id).weekly", provider: provider, title: "Weekly")]
@@ -45,6 +45,66 @@ final class CustomizationCLITests: XCTestCase {
     private func message(_ body: () throws -> Void) -> String {
         do { try body() } catch { return error.localizedDescription }
         return "no error"
+    }
+
+    func testPortableProfilePreviewsTheSharedFixtureAndKeepsLocalAccountChoices() throws {
+        let stores = makeStores()
+        let fixture = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/portable-layout-profile.json")
+        let document = try PortableLayoutProfile.read(fixture)
+        let before = stores.layout.orderedProviderIDs()
+        let preview = try PortableLayoutProfile.preview(document, for: stores)
+        XCTAssertEqual(preview.settings, 4)
+        XCTAssertEqual(preview.providers, 1)
+        XCTAssertEqual(preview.metrics, 2)
+        XCTAssertEqual(preview.skipped, 4, "Privacy, menu bar suppression, unknown row, ambiguous Codex account")
+        XCTAssertEqual(stores.layout.orderedProviderIDs(), before)
+        XCTAssertNil(defaults.string(forKey: DensitySetting.key), "Preview does not persist any settings")
+
+        _ = try preview.document.apply(to: stores)
+        XCTAssertEqual(defaults.string(forKey: DensitySetting.key), DensitySetting.compact.rawValue)
+        XCTAssertEqual(stores.dataStore.spendPeriods.middle.days, 14)
+        XCTAssertTrue(stores.layout.expandedMetricIDs.contains("claude.weekly"))
+        XCTAssertTrue(stores.layout.isPinned("claude.weekly"))
+        XCTAssertFalse(stores.layout.isMetricEnabled("claude.session"))
+        XCTAssertFalse(stores.layout.isMenuBarProviderVisible(for: "claude"))
+        XCTAssertFalse(stores.layout.suppressCodexMenuBar)
+        XCTAssertEqual(stores.layout.orderedProviderIDs().filter { $0.hasPrefix("codex") },
+                       before.filter { $0.hasPrefix("codex") })
+
+        let exported = try PortableLayoutProfile.export(from: stores)
+        let restored = try CustomizationDocument.read(exported)
+        XCTAssertEqual(restored.providers?.map(\.id), ["claude"])
+        XCTAssertNil(restored.allCodexAccountsHidden)
+        XCTAssertNil(restored.menuBarUsageShown)
+        XCTAssertNil(restored.settings?["hide-account-names"])
+        XCTAssertEqual(restored.settings?["middle-period"], "14-days")
+        XCTAssertTrue(restored.providers?.allSatisfy { $0.metrics.allSatisfy { $0.title == nil } } == true)
+    }
+
+    func testPortableProfileRejectsInvalidValuesBeforeEditing() throws {
+        let stores = makeStores()
+        var document = try CustomizationDocument.read(Data("""
+        {"schema":"quotabar.layout.v1","settings":{"density":"compact","last-period":"-5-days"}}
+        """.utf8))
+        XCTAssertThrowsError(try PortableLayoutProfile.preview(document, for: stores))
+        XCTAssertNil(defaults.string(forKey: DensitySetting.key))
+        document.schema = "quotabar.layout.v2"
+        XCTAssertThrowsError(try PortableLayoutProfile.preview(document, for: stores))
+    }
+
+    func testPortableProfileMatchesASingleAccountWithoutExportingItsIdentity() throws {
+        let stores = makeStores(oneCodexAccount: true)
+        let account = "codex@0000000a"
+        let exported = try PortableLayoutProfile.export(from: stores)
+        let document = try CustomizationDocument.read(exported)
+        let codex = try XCTUnwrap(document.providers?.first { $0.id == "codex" })
+        XCTAssertEqual(codex.metrics.map(\.id), ["codex.session", "codex.weekly"])
+        let text = String(decoding: exported, as: UTF8.self)
+        XCTAssertFalse(text.contains(account))
+        XCTAssertFalse(text.contains("example.com"))
+        let preview = try PortableLayoutProfile.preview(document, for: stores)
+        XCTAssertTrue(preview.document.providers?.contains { $0.id == account } == true)
     }
 
     // MARK: - Names

@@ -32,9 +32,12 @@ struct GenerationSpeedCall: Encodable, Sendable {
     let output: Int64
     let model: String
 
-    init?(_ receipt: CapyLocalHistory.Receipt) {
+    init?(_ receipt: CapyLocalHistory.Receipt, in window: GenerationSpeedScanWindow) {
         guard let duration = receipt.durationMs else { return nil }
         finishedMs = Int64(receipt.date.timeIntervalSince1970 * 1000) + Int64(duration)
+        // Match the engine's inclusive completion window before building model names
+        // and serializing a year of receipts for a seven-day report.
+        guard finishedMs >= min(window.weekMs, window.historyMs), finishedMs <= window.nowMs else { return nil }
         durationMs = Int64(duration)
         uncachedInput = Int64(receipt.input + receipt.cacheWrite)
         cachedInput = Int64(receipt.cacheRead)
@@ -58,14 +61,17 @@ struct GenerationSpeedScanner: Sendable {
 
     func scan(now: Date = Date(), calendar: Calendar = .current) async throws -> GenerationSpeedReport {
         try Task.checkCancellation()
+        let window = GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: historyDays)
         var capyCalls: [GenerationSpeedCall] = []
         var capyIsIncomplete = false
         if enabledSources == nil || enabledSources?.contains("capy") == true {
             let history = home.map(CapyLocalHistory.inside(home:)) ?? CapyLocalHistory()
-            if history.hasLocalHistory() {
-                let (receipts, isIncomplete) = await loadOffMainActor { history.receipts(now: now) }
-                capyCalls = receipts.compactMap(GenerationSpeedCall.init)
-                capyIsIncomplete = isIncomplete
+            (capyCalls, capyIsIncomplete) = try await loadOffMainActor {
+                try Task.checkCancellation()
+                guard history.hasLocalHistory() else { return ([], false) }
+                let (receipts, isIncomplete) = history.receipts(now: now)
+                try Task.checkCancellation()
+                return (receipts.compactMap { GenerationSpeedCall($0, in: window) }, isIncomplete)
             }
         }
         // Capy's blocking file read may already be running when the task is cancelled.
@@ -77,17 +83,35 @@ struct GenerationSpeedScanner: Sendable {
             codexHomes: codexHomes,
             enabledSources: enabledSources,
             capyCalls: capyCalls,
-            window: GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: historyDays),
+            window: window,
             includePoints: includePoints,
             inBackground: inBackground
         )
         try Task.checkCancellation()
         report.scannedAt = now
         if capyIsIncomplete { report.capy.issue = .unavailable }
-        if enabledSources == nil || enabledSources?.contains("freebuff") == true {
-            // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.
-            let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
-            report.freebuff = report.freebuff.withModelDisplayNames { names[$0]?.displayName }
+        let includesFreebuff = enabledSources == nil || enabledSources?.contains("freebuff") == true
+        let freebuffBundles = report.customProviders.indices.filter { index in
+            let id = report.customProviders[index].provider.id
+            return id == "freebuff" || id.hasPrefix("freebuff-") || id.hasPrefix("freebuff_")
+        }
+        if includesFreebuff || !freebuffBundles.isEmpty {
+            // Both native and custom Freebuff timing can contain legacy IDs. Only the catalog can
+            // resolve them, and display names leave the original sample IDs intact.
+            let entries = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).currentOrBundled()
+            var identities = FreebuffModelIdentity(entries: entries, pricing: .empty)
+            func label(_ model: String) -> String? {
+                identities.resolve(model, pricing: .empty).displayName
+            }
+            if includesFreebuff { report.freebuff = report.freebuff.withModelDisplayNames(label) }
+            for index in freebuffBundles {
+                var bundle = report.customProviders[index]
+                bundle.reading = bundle.reading.withModelDisplayNames(label)
+                bundle.subscriptionReadings = bundle.subscriptionReadings.mapValues {
+                    $0.withModelDisplayNames(label)
+                }
+                report.customProviders[index] = bundle
+            }
         }
         try Task.checkCancellation()
         return report

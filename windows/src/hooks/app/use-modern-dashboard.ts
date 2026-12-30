@@ -26,13 +26,14 @@ import { useModernLayoutStore } from "@/stores/modern-layout-store"
  */
 export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: number | null) {
   const dashboardActive = nowMs !== null
-  const { displayMode, resetTimerDisplayMode, timeFormatMode, displayCurrency, exchangeRatesRevision } = useAppPreferencesStore(
+  const { displayMode, resetTimerDisplayMode, timeFormatMode, displayCurrency, exchangeRatesRevision, showAccountIdentity } = useAppPreferencesStore(
     useShallow((s) => ({
       displayMode: s.displayMode,
       resetTimerDisplayMode: s.resetTimerDisplayMode,
       timeFormatMode: s.timeFormatMode,
       displayCurrency: s.displayCurrency,
       exchangeRatesRevision: s.exchangeRatesRevision,
+      showAccountIdentity: s.showAccountIdentity,
     })),
   )
   const { pluginsMeta, pluginSettings } = useAppPluginStore(
@@ -145,9 +146,15 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
 
   const spendProviders = useMemo(
     () => dashboardActive
-      ? displayPlugins.map((p) => ({ id: p.meta.id, displayName: p.meta.name, brandColor: p.meta.brandColor }))
+      ? displayPlugins.map(({ meta }) => ({
+        id: meta.id,
+        displayName: !showAccountIdentity && meta.instanceLabel
+          ? pluginsMeta.find((plugin) => plugin.id === meta.baseProviderId)?.name ?? meta.baseProviderId ?? meta.id
+          : meta.name,
+        brandColor: meta.brandColor,
+      }))
       : [],
-    [dashboardActive, displayPlugins],
+    [dashboardActive, displayPlugins, pluginsMeta, showAccountIdentity],
   )
 
   const spendOutputs = useMemo(() => {

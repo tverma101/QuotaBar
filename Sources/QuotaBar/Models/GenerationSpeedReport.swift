@@ -3,6 +3,7 @@ import Foundation
 enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case claude = "Claude"
     case codex = "Codex"
+    case cursor = "Grok Build"
     case antigravity = "Antigravity"
     case freebuff = "Freebuff"
     case devin = "Devin"
@@ -19,6 +20,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: "Timed from request start to the last streamed line."
         case .codex: "Timed from Codex’s recorded reasoning and message spans, through the usage record when a response ends in a tool call."
+        case .cursor: "Timed from the start of each model call to the end of its reply, including reading its prompt. Runs without call logs use the whole run."
         case .antigravity: "Timed from step creation to the end of generation."
         case .freebuff: "Timed from start to finish of each auto-run manager call, including reading its prompt. Chat turns record no timing."
         case .devin: "Timed from request start to the finished reply, including waiting for the first token."
@@ -35,7 +37,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     /// reads low next to tools that time only the writing.
     var timesWaiting: Bool {
         switch self {
-        case .claude, .freebuff, .devin, .capy, .muse, .pi: true
+        case .claude, .cursor, .freebuff, .devin, .capy, .muse, .pi: true
         case .codex, .antigravity, .factory, .opencode, .zcode: false
         }
     }
@@ -45,6 +47,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: "claude"
         case .codex: "codex"
+        case .cursor: "cursor"
         case .antigravity: "antigravity"
         case .freebuff: "freebuff"
         case .devin: "devin"
@@ -62,6 +65,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: "claude"
         case .codex: "codex"
+        case .cursor: "cursor"
         case .antigravity: "antigravity"
         case .freebuff: "freebuff"
         case .devin: "devin"
@@ -140,12 +144,7 @@ struct GenerationSpeedReading: Sendable {
             return displayName ?? Self.shortened(isRequested ? String(id.dropFirst()) : id)
         }
 
-        /// Drops routing/vendor prefixes before the model name (`openrouter/deepseek-v4-flash`,
-        /// `deepseek/deepseek-v4-flash`, `anthropic/opencode_go/deepseek-v4-flash` →
-        /// `deepseek-v4-flash`), since the card header already identifies the provider.
-        static func shortened(_ id: String) -> String {
-            ModelDisplayName.shortName(id)
-        }
+        static func shortened(_ id: String) -> String { UsageModelLabel.short(id) }
 
         var name: String { reportedName ?? "Unattributed" }
     }
@@ -295,7 +294,9 @@ struct GenerationSpeedReading: Sendable {
     }
 
     func models(for period: GenerationSpeedPeriod) -> [Model] {
-        modelTotals(for: period).map { Model(id: $0.key, totals: $0.value, displayName: modelDisplayNames?[$0.key]) }.sorted { left, right in
+        let values = modelTotals(for: period)
+        let names = UsageModelLabel.labels(for: values.keys, preferred: modelDisplayNames)
+        return values.map { Model(id: $0.key, totals: $0.value, displayName: names[$0.key]) }.sorted { left, right in
             if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
             if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
             return left.id < right.id
@@ -371,7 +372,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, devin, factory, muse, opencode, pi, zcode, capy
+        case customProviders, customUnavailable, claude, codex, cursor, antigravity, freebuff, devin, factory, muse, opencode, pi, zcode, capy
     }
 
     var customProviders: [CustomProvider] = []
@@ -379,6 +380,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
 
     var claude = GenerationSpeedReading()
     var codex = GenerationSpeedReading()
+    var cursor = GenerationSpeedReading()
     var antigravity = GenerationSpeedReading()
     var freebuff = GenerationSpeedReading()
     var devin = GenerationSpeedReading()
@@ -395,6 +397,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
         switch source {
         case .claude: claude
         case .codex: codex
+        case .cursor: cursor
         case .antigravity: antigravity
         case .freebuff: freebuff
         case .devin: devin
@@ -419,6 +422,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     mutating func removeChartPoints() {
         claude.removeChartPoints()
         codex.removeChartPoints()
+        cursor.removeChartPoints()
         antigravity.removeChartPoints()
         freebuff.removeChartPoints()
         devin.removeChartPoints()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
-  analyzeSpeed, formatReading, shownModel, speedScanWindow, speedSourceFor, speedUnit, type SpeedReading,
+  analyzeSpeed, customSpeedPeriod, formatReading, parseSpeedPeriod, shownModel, speedScanWindow, speedSourceFor, speedUnit, type SpeedReading,
 } from "@/lib/generation-speed"
 
 const NOW = new Date(2026, 6, 15, 15, 0)
@@ -13,6 +13,26 @@ const reading = (points: Point[], pointModels: string[], extra: Partial<SpeedRea
   ({ issue: null, points, pointModels, ...extra })
 
 describe("analyzeSpeed", () => {
+  it("keeps distinct routes readable without changing identity or timing", () => {
+    const ids = ["a/flash", "b/flash", "vendor/slow"]
+    const source = reading(whole([[at(0), 1000, 80, 0], [at(0), 2000, 80, 1], [at(0), 4000, 80, 2]]), ids)
+    const models = analyzeSpeed(source, "Today", NOW).models
+    expect(models.map(model => [model.id, model.name, model.speed])).toEqual([
+      ["a/flash", "a/flash", 80], ["b/flash", "b/flash", 40], ["vendor/slow", "slow", 20],
+    ])
+  })
+
+  it("applies catalog display names without altering raw model IDs or timing", () => {
+    const legacy = "deepseek/deepseek-v4-flash"
+    const source = reading(whole([[at(0), 2000, 160, 0], [at(0), 1000, 50, 1]]), [legacy, ""], {
+      modelDisplayNames: { [legacy]: "DeepSeek V4.1 Flash" },
+    })
+    const models = analyzeSpeed(source, "Today", NOW).models
+    expect(models.map(model => [model.id, model.name, model.speed])).toEqual([
+      [legacy, "DeepSeek V4.1 Flash", 80], ["", "Unattributed", 50],
+    ])
+  })
+
   it("measures each model on its own, most used first with unnamed replies last", () => {
     const result = analyzeSpeed(reading(whole([
       [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0],
@@ -34,6 +54,16 @@ describe("analyzeSpeed", () => {
     expect(analyzeSpeed(source, "7 Days", NOW).samples).toBe(2)
     expect(analyzeSpeed(source, "30 Days", NOW).samples).toBe(4)
     expect(speedScanWindow(NOW).historyMs).toBe(at(29, 0))
+  })
+
+  it("excludes today's replies from Yesterday and extends custom ranges to the scan boundary", () => {
+    const source = reading(whole([[at(0, 0), 1000, 10, 0], [at(1, 0), 1000, 20, 0], [at(44, 0), 1000, 30, 0], [at(45), 1000, 100, 0]]), ["m"])
+    expect(analyzeSpeed(source, "Yesterday", NOW).models[0]?.speed).toBe(20)
+    expect(analyzeSpeed(source, "45 Days", NOW).samples).toBe(3)
+    expect(speedScanWindow(NOW, 45).historyMs).toBe(at(44, 0))
+    expect(parseSpeedPeriod("90 Days")).toBe("90 Days")
+    expect(parseSpeedPeriod("91 Days")).toBeNull()
+    expect(customSpeedPeriod(1.5)).toBeNull()
   })
 
   it("compares only today, and only with enough replies yesterday", () => {
@@ -79,5 +109,5 @@ it("formats speeds and reply times", () => {
 
 it("maps provider cards to the tool that records their timing", () => {
   expect(["antigravity-ide", "zai", "opencode-go", "opencode", "devin", "factory", "cursor", "constructor"].map(speedSourceFor))
-    .toEqual(["antigravity", "zcode", "opencode", "opencode", "devin", "factory", null, null])
+    .toEqual(["antigravity", "zcode", "opencode", "opencode", "devin", "factory", "cursor", null])
 })

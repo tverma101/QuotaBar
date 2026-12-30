@@ -14,6 +14,11 @@ vi.mock("@tauri-apps/plugin-store", () => ({
     async save() {}
   },
 }))
+vi.mock("@/lib/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/settings")>()),
+  loadLocalModelNames: async () => [],
+  saveLocalModelNames: async (source: string, model: string, name: string | null) => name ? [{ source, model, name }] : [],
+}))
 
 import { TokenSpeedView } from "@/components/modern/token-speed-view"
 import { useGenerationSpeedStore } from "@/stores/generation-speed-store"
@@ -31,6 +36,7 @@ const report = async (_command: string, args: { window: { nowMs: number } }) => 
     },
     codex: { ...empty, issue: "unavailable" },
     antigravity: empty, freebuff: empty, muse: empty, opencode: empty, pi: empty, zcode: empty,
+    cursor: empty, devin: empty, factory: empty,
   }
 }
 const providers = ["Claude", "Codex", "Cursor", "Freebuff"].map((name) => ({ baseProviderId: name.toLowerCase(), name }))
@@ -42,7 +48,7 @@ beforeEach(() => {
   readView.mockReset().mockImplementation(async () => stored)
   writeView.mockReset().mockImplementation((view) => { stored = view })
   useGenerationSpeedStore.setState({
-    report: null, scannedAt: null, scannedSources: "", loading: false, failed: false, focus: "speed", period: "Today", modelLimit: null,
+    report: null, scannedAt: null, scannedSources: "", scannedDays: 0, loading: false, failed: false, focus: "speed", period: "Today", modelLimit: null,
   })
 })
 
@@ -50,7 +56,7 @@ it("shows one model at a time and switches when another is clicked", async () =>
   invoke.mockImplementation(report)
   render(<TokenSpeedView providers={providers} />)
   const card = await screen.findByRole("region", { name: "Claude" })
-  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff", "pi"] }))
+  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "cursor", "freebuff", "pi"] }))
   expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
 
   fireEvent.click(within(card).getByRole("button", { name: /haiku/ }))
@@ -65,18 +71,19 @@ it("shows one model at a time and switches when another is clicked", async () =>
 
 it("mounts providers without timed responses only while their disclosure is open", async () => {
   invoke.mockImplementation(report)
-  render(<TokenSpeedView providers={providers} />)
+  render(<TokenSpeedView providers={[...providers, { baseProviderId: "copilot", name: "Copilot" }]} />)
   await screen.findByRole("region", { name: "Claude" })
   const other = screen.getByRole("button", { name: "Other Providers" })
   expect(other).toHaveAttribute("aria-expanded", "false")
   expect(screen.queryByText("Freebuff")).not.toBeInTheDocument()
-  expect(screen.queryByText("Cursor")).not.toBeInTheDocument()
+  expect(screen.queryByText("Copilot")).not.toBeInTheDocument()
   expect(screen.queryByText("Couldn’t Read Timing")).not.toBeInTheDocument()
   fireEvent.click(other)
   expect(other).toHaveAttribute("aria-expanded", "true")
   expect(screen.getByText("Couldn’t Read Timing")).toBeInTheDocument()
   expect(screen.getByText("Freebuff").parentElement).toHaveTextContent("No Timed Responses")
-  expect(screen.getByText("Cursor").parentElement).toHaveTextContent("Timing Unavailable")
+  expect(screen.getByText("Grok Build").parentElement).toHaveTextContent("No Timed Responses")
+  expect(screen.getByText("Copilot").parentElement).toHaveTextContent("Timing Unavailable")
   expect(screen.queryByText("Pi")).toBeNull()
   fireEvent.click(other)
   expect(screen.queryByText("Freebuff")).not.toBeInTheDocument()
@@ -103,6 +110,34 @@ it("keeps the last results when a refresh fails", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Showing the previous results")
   expect(screen.getByRole("region", { name: "Claude" })).toBeInTheDocument()
   error.mockRestore()
+})
+
+it("shows grouped custom TPS and Pi from the same scan", async () => {
+  invoke.mockImplementation(async (command, args) => ({
+    ...await report(command, args),
+    pi: { ...empty, points: [[args.window.nowMs, 2000, 80, 0, 2000]], pointModels: ["pi-model"] },
+    customProviders: [{
+      provider: { id: "proxy", name: "Local Proxy", subscriptions: ["personal", "team"] },
+      reading: { ...empty, points: [[args.window.nowMs, 1000, 160, 0, 1000]], pointModels: ["remote/model"] },
+      subscriptionReadings: {
+        team: { ...empty, points: [[args.window.nowMs, 1000, 80, 0, 1000]], pointModels: ["team/served-model"] },
+        personal: empty,
+      },
+    }],
+  }))
+  render(<TokenSpeedView providers={[]} />)
+  const custom = await screen.findByRole("region", { name: "Local Proxy" })
+  expect(within(custom).getByText("160")).toBeInTheDocument()
+  expect(within(custom).getByText("tok/s")).toBeInTheDocument()
+  expect(within(screen.getByRole("region", { name: "Pi" })).getByText("tok/s incl. wait")).toBeInTheDocument()
+  const selector = within(custom).getByRole("combobox", { name: "Local Proxy Subscription" })
+  expect(within(selector).queryByText("team")).toBeNull()
+  fireEvent.change(selector, { target: { value: "team" } })
+  expect(within(custom).getByText("80.0")).toBeInTheDocument()
+  expect(within(custom).getByText("served-model")).toBeInTheDocument()
+  fireEvent.change(selector, { target: { value: "personal" } })
+  expect(screen.getByText("No Timed Responses in This Period")).toBeInTheDocument()
+  expect(invoke).toHaveBeenCalledTimes(1)
 })
 
 it("reuses a fresh result when the screen reopens", async () => {
@@ -167,6 +202,27 @@ it("keeps a pending manual refresh for the same source when reopening", async ()
   expect(invoke).toHaveBeenCalledTimes(2)
 })
 
+it("lets a user inspect, change and restore a model name without rescanning or merging its readings", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  const card = within(await screen.findByRole("region", { name: "Claude" }))
+  const rename = () => fireEvent.click(card.getByRole("button", { name: "Edit Model Name" }))
+  rename()
+  expect(card.getByText("Recorded Model ID")).toBeInTheDocument()
+  const input = card.getByRole("textbox", { name: "Display Name" })
+  expect(input).toHaveValue("opus")
+  fireEvent.change(input, { target: { value: "   " } })
+  expect(card.getByRole("button", { name: "Save" })).toBeDisabled()
+  fireEvent.change(input, { target: { value: "  My Fast Model  " } })
+  fireEvent.click(card.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(card.getAllByText("My Fast Model")).toHaveLength(2))
+  expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
+  expect(card.getByRole("button", { name: /haiku/ })).toBeInTheDocument()
+  rename()
+  fireEvent.click(card.getByRole("button", { name: "Use Default" }))
+  await waitFor(() => expect(card.getAllByText("opus")).toHaveLength(2))
+  expect(invoke).toHaveBeenCalledTimes(1)
+})
 
 it("merges an explicit click while an older hydration is delayed", async () => {
   let finish!: (view: unknown) => void
@@ -240,5 +296,18 @@ it("updates model row counts without remounting the screen or rescanning timing"
   await act(() => useGenerationSpeedStore.getState().setModelLimit(5))
   expect(within(card).getByRole("button", { name: /echo/ })).toBeVisible()
   expect(within(card).queryByRole("button", { name: /foxtrot/ })).toBeNull()
+})
+
+it("scans once for a longer saved period and shares a scan already running", async () => {
+  readView.mockResolvedValue({ focus: "speed", period: "60 Days" })
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  await screen.findByRole("region", { name: "Claude" })
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(useGenerationSpeedStore.getState().scannedDays).toBe(60)
+
+  invoke.mockClear()
+  const { load } = useGenerationSpeedStore.getState()
+  await act(async () => { await Promise.all([load(["claude"], false, 90), load(["claude"], false, 30)]) })
   expect(invoke).toHaveBeenCalledTimes(1)
 })

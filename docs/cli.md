@@ -248,13 +248,14 @@ and gives the link 30 days to upgrade. An expired link stops checking the accoun
 starts a new check and keeps a still-Free account hidden for a new 30-day window. These commands
 preserve the original Codex sign-in and files.
 
-## Custom Provider Usage on macOS
+## Custom Provider Usage
 
 Register a provider bundle once per subscription. Use the same provider ID for subscriptions you
 want grouped in Token Speed. The IDs are stable identifiers for scripts. The display name is optional.
 To link receipts to an existing provider card, use its provider ID, such as `cursor` or `devin`.
 Use the same ID you used to add a JSON provider card. For Claude and Codex, use the family ID
 `claude` or `codex`. A linked bundle follows the provider's enablement and display order.
+Use `quotabar` on macOS or `quotabar-cli.exe` on Windows with the same arguments.
 
 ```sh
 quotabar provider add my-provider personal --name "My Provider"
@@ -282,13 +283,17 @@ commits complete batches as they arrive, and prints recorded and duplicate count
 closes. On error it exits nonzero. Previous batches remain committed, so retrying a stream with
 the same response IDs is safe.
 
-Open **Speed** in QuotaBar and refresh Token Speed if it is already open. The bundle shows a
+Open **Token Speed** in QuotaBar and refresh it if it is already open. The bundle shows a
 combined reading with a model breakdown. When the provider also has native timing, the receipt
-reading has a **Receipts** label and keeps its own count. `quotabar --diagnose-tps` reports timing
+reading has a **Receipts** label and keeps its own count. On macOS, `quotabar --diagnose-tps` reports timing
 coverage for the installed provider IDs, the `receiptTargetID` each provider accepts, and separate
 receipt rates for each subscription. The receiver stores timing, model, and output counts in
 `~/.quotabar/provider-usage.sqlite3`. The agent or proxy continues to call its own endpoint.
 Receipts carry neither prompts nor API credentials.
+
+For Freebuff timing receipts, use the provider ID `freebuff` or an ID beginning with `freebuff-` or `freebuff_`.
+Token Speed uses the saved Freebuff catalog, or a built-in list until one is saved, to display known model names, including legacy IDs.
+Unknown IDs use their model slug. The original receipts stay intact.
 
 ## Provider Cards on macOS
 

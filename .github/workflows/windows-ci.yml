@@ -89,6 +89,13 @@ jobs:
         with:
           bun-version: '1.4.2'
 
+      - name: Cache Bun Dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('windows/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
 
@@ -162,6 +169,13 @@ jobs:
           if ($env:QUOTABAR_GOOGLE_PRIVATE_ACCESS) {
             throw "QUOTABAR_GOOGLE_PRIVATE_ACCESS is for private owner builds and must not be set in CI."
           }
+
+      - name: Cache Bun Dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('windows/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile

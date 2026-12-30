@@ -5,7 +5,16 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 
-use crate::usage_history::{init_schema, persist_usage_history_enabled, usage_history_db_path};
+use crate::usage_history::{
+    daily_cutoff, init_schema, persist_usage_history_enabled, usage_history_db_path,
+    usage_history_retention_days,
+};
+
+mod ingest;
+#[cfg(test)]
+mod model_tests;
+mod models;
+pub use models::DailyModel;
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +26,10 @@ pub struct UsageDailyRow {
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cost_incomplete: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<DailyModel>,
     pub source: String,
     pub ingested_at_ms: i64,
 }
@@ -37,7 +50,11 @@ struct DailyEntry {
     input_tokens: Option<i64>,
     output_tokens: Option<i64>,
     cost_usd: Option<f64>,
+    #[serde(rename = "costUSD")]
+    legacy_cost_usd: Option<f64>,
     total_cost: Option<f64>,
+    #[serde(default)]
+    models: serde_json::Value,
 }
 
 fn normalize_day_key(raw: &str) -> Option<String> {
@@ -70,16 +87,20 @@ fn normalize_day_key(raw: &str) -> Option<String> {
 }
 
 fn entry_cost(entry: &DailyEntry) -> Option<f64> {
-    entry
-        .cost_usd
-        .or(entry.total_cost)
-        .filter(|v| v.is_finite())
+    [entry.cost_usd, entry.legacy_cost_usd, entry.total_cost]
+        .into_iter()
+        .flatten()
+        .find(|v| v.is_finite() && *v >= 0.0)
 }
 
 /// Plugins call via `host.usageDaily.ingest` after a successful local log scan.
-pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -> rusqlite::Result<()> {
+pub fn ingest_json(
+    app_data_dir: &Path,
+    instance_id: &str,
+    payload_json: &str,
+) -> rusqlite::Result<bool> {
     if !persist_usage_history_enabled(app_data_dir) {
-        return Ok(());
+        return Ok(false);
     }
 
     let payload: IngestPayload = match serde_json::from_str(payload_json) {
@@ -90,12 +111,12 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
                 instance_id,
                 e
             );
-            return Ok(());
+            return Ok(false);
         }
     };
 
     if payload.daily.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let display_name = payload
@@ -108,84 +129,52 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         .unwrap_or_else(|| "local_logs".to_string());
 
     let path = usage_history_db_path(app_data_dir);
-    let conn = Connection::open(&path)?;
+    let mut conn = Connection::open(&path)?;
     init_schema(&conn)?;
 
+    let cutoff = daily_cutoff(usage_history_retention_days(app_data_dir));
     let now_ms: i64 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0);
 
-    // Merge contract: a projection measuring fewer token fields only fills gaps; it cannot
-    // shrink or erase measured values. NULL means "not measured here", never a retraction,
-    // so it never overwrites a stored value.
-    //
-    // A local log scan that counts fewer tokens for a day also only fills gaps: the logs were
-    // rotated or deleted, and the usage still happened. An equal or larger count replaces the
-    // row, so repricing may move cost down. Cursor billing is re-read from the server, so an
-    // equally complete billing row is a correction and may move a day down.
-    //
-    // Cursor emits transcript estimates before it tries the billing export.
-    // A billed day always stays intact when only an estimate arrives.
-    let replaces = "((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-            >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL)
-        AND (excluded.source = 'cursor_billing'
-            OR COALESCE(excluded.total_tokens, 0) >= COALESCE(usage_daily.total_tokens, 0)))";
-    let value = |column: &str| {
-        format!(
-            "{column} = CASE WHEN {replaces}
-                THEN COALESCE(excluded.{column}, usage_daily.{column})
-                ELSE COALESCE(usage_daily.{column}, excluded.{column}) END"
-        )
-    };
-    let label = |column: &str| {
-        format!(
-            "{column} = CASE WHEN {replaces}
-                AND (excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL)
-                THEN excluded.{column} ELSE usage_daily.{column} END"
-        )
-    };
-    let upsert = format!(
-        "INSERT INTO usage_daily (
-            instance_id, day_key, display_name, total_tokens, input_tokens,
-            output_tokens, cost_usd, source, ingested_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-        ON CONFLICT(instance_id, day_key) DO UPDATE SET {}
-        WHERE usage_daily.source != 'cursor_billing'
-           OR excluded.source != 'cursor_transcripts'",
-        [
-            label("display_name"),
-            value("total_tokens"),
-            value("input_tokens"),
-            value("output_tokens"),
-            value("cost_usd"),
-            label("source"),
-            label("ingested_at_ms"),
-        ]
-        .join(", ")
-    );
-
+    let tx = conn.transaction()?;
+    let mut stmt = tx.prepare(&ingest::UPSERT)?;
+    let mut changed = false;
     for entry in &payload.daily {
         let Some(day_key) = normalize_day_key(&entry.date) else {
             continue;
         };
-        conn.execute(
-            &upsert,
-            params![
-                instance_id,
-                day_key,
-                display_name,
-                entry.total_tokens,
-                entry.input_tokens,
-                entry.output_tokens,
-                entry_cost(entry),
-                source,
-                now_ms,
-            ],
-        )?;
+        if cutoff.as_ref().is_some_and(|first| day_key < *first) {
+            continue;
+        }
+        let detail = models::validated(&entry.models, entry.total_tokens);
+        let incomplete = detail.iter().any(|model| model.cost_incomplete);
+        let json = if detail.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::to_string(&detail)
+                    .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?,
+            )
+        };
+        changed |= stmt.execute(params![
+            instance_id,
+            day_key,
+            display_name,
+            entry.total_tokens,
+            entry.input_tokens,
+            entry.output_tokens,
+            entry_cost(entry),
+            source,
+            now_ms,
+            json,
+            incomplete,
+        ])? > 0;
     }
-
-    Ok(())
+    drop(stmt);
+    tx.commit()?;
+    Ok(changed)
 }
 
 pub fn list_recent(
@@ -207,7 +196,7 @@ pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<
     init_schema(&conn)?;
     let mut stmt = conn.prepare_cached(
         "SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
-                output_tokens, cost_usd, source, ingested_at_ms
+                output_tokens, cost_usd, source, ingested_at_ms, cost_incomplete, NULL
          FROM usage_daily WHERE day_key IN (
              SELECT DISTINCT day_key FROM usage_daily ORDER BY day_key DESC LIMIT ?1
          )
@@ -220,7 +209,24 @@ pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<
 /// Read retained daily totals for the dedicated History screen.
 pub fn list_all(app_data_dir: &Path) -> rusqlite::Result<Vec<UsageDailyRow>> {
     // SQLite treats a negative LIMIT as unbounded.
-    list_rows(app_data_dir, -1, None)
+    let mut rows = list_rows(app_data_dir, -1, None)?;
+    let has_freebuff_models = rows.iter().any(|row| {
+        (row.instance_id == "freebuff" || row.instance_id.starts_with("freebuff:"))
+            && !row.models.is_empty()
+    });
+    if has_freebuff_models {
+        let catalog = crate::freebuff_model_catalog::FreebuffModelCatalog::load(app_data_dir);
+        if !catalog.is_empty() {
+            for row in &mut rows {
+                if row.instance_id == "freebuff" || row.instance_id.starts_with("freebuff:") {
+                    for model in &mut row.models {
+                        model.display_name = catalog.resolve(&model.name);
+                    }
+                }
+            }
+        }
+    }
+    Ok(rows)
 }
 
 fn list_rows(
@@ -238,7 +244,7 @@ fn list_rows(
     if let Some(id) = instance_id {
         let mut stmt = conn.prepare_cached(
             "SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
-                    output_tokens, cost_usd, source, ingested_at_ms
+                    output_tokens, cost_usd, source, ingested_at_ms, 0, NULL
              FROM usage_daily WHERE instance_id = ?1
              ORDER BY day_key DESC LIMIT ?2",
         )?;
@@ -247,11 +253,18 @@ fn list_rows(
             out.push(row?);
         }
     } else {
-        let mut stmt = conn.prepare_cached(
+        // Only the desktop History view requests detail. The loopback API
+        // continues to serve the original aggregate-only response.
+        let detail = if limit < 0 {
+            "cost_incomplete, models_json"
+        } else {
+            "0, NULL"
+        };
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
-                    output_tokens, cost_usd, source, ingested_at_ms
-             FROM usage_daily ORDER BY day_key DESC, instance_id ASC LIMIT ?1",
-        )?;
+                    output_tokens, cost_usd, source, ingested_at_ms, {detail}
+             FROM usage_daily ORDER BY day_key DESC, instance_id ASC LIMIT ?1"
+        ))?;
         let rows = stmt.query_map([limit], map_daily_row)?;
         for row in rows {
             out.push(row?);
@@ -271,6 +284,14 @@ fn map_daily_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UsageDailyRow> {
         cost_usd: r.get(6)?,
         source: r.get(7)?,
         ingested_at_ms: r.get(8)?,
+        cost_incomplete: r.get(9)?,
+        models: models::decode(r.get_ref(10)?.as_str_or_null().map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                10,
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            )
+        })?),
     })
 }
 
@@ -289,7 +310,7 @@ mod tests {
     use super::*;
 
     fn write_settings(dir: &Path, persist: bool) {
-        let json = format!(r#"{{"persistUsageHistory":{persist}}}"#);
+        let json = format!(r#"{{"persistUsageHistory":{persist},"usageHistoryRetentionDays":0}}"#);
         std::fs::write(dir.join("settings.json"), json).unwrap();
     }
 
@@ -343,7 +364,8 @@ mod tests {
     fn ingest_skipped_when_persist_disabled() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_settings(dir.path(), false);
-        let payload = r#"{"displayName":"Claude","daily":[{"date":"2026-05-01","totalTokens":100}]}"#;
+        let payload =
+            r#"{"displayName":"Claude","daily":[{"date":"2026-05-01","totalTokens":100}]}"#;
         ingest_json(dir.path(), "claude", payload).unwrap();
         let rows = list_recent(dir.path(), 10, None).unwrap();
         assert!(rows.is_empty());
@@ -369,7 +391,10 @@ mod tests {
             assert_eq!(rows[0].total_tokens, Some(100));
             assert_eq!(rows[0].source, "local_logs");
         }
-        assert_eq!(std::fs::read_to_string(&external).unwrap(), external_payload);
+        assert_eq!(
+            std::fs::read_to_string(&external).unwrap(),
+            external_payload
+        );
     }
 
     #[test]
@@ -402,7 +427,10 @@ mod tests {
         ingest_json(dir.path(), "claude", payload).unwrap();
         let rows = list_recent(dir.path(), 10, None).unwrap();
         assert_eq!(rows.len(), 2);
-        let may1 = rows.iter().find(|r| r.day_key == "2026-05-01").expect("may1");
+        let may1 = rows
+            .iter()
+            .find(|r| r.day_key == "2026-05-01")
+            .expect("may1");
         assert_eq!(may1.total_tokens, Some(100));
         assert!((may1.cost_usd.unwrap() - 1.5).abs() < f64::EPSILON);
 
@@ -410,7 +438,10 @@ mod tests {
         ingest_json(dir.path(), "claude", payload2).unwrap();
         let rows2 = list_recent(dir.path(), 10, Some("claude")).unwrap();
         assert_eq!(rows2.len(), 2);
-        let updated = rows2.iter().find(|r| r.day_key == "2026-05-01").expect("updated");
+        let updated = rows2
+            .iter()
+            .find(|r| r.day_key == "2026-05-01")
+            .expect("updated");
         assert_eq!(updated.total_tokens, Some(150));
         assert_eq!(updated.input_tokens, Some(50));
         assert_eq!(updated.output_tokens, Some(100));
@@ -461,7 +492,8 @@ mod tests {
         write_settings(dir.path(), true);
         let complete_without_cost = r#"{"daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400}]}"#;
         ingest_json(dir.path(), "claude", complete_without_cost).unwrap();
-        let partial_with_cost = r#"{"daily":[{"date":"2026-05-01","totalTokens":300,"totalCost":2.5}]}"#;
+        let partial_with_cost =
+            r#"{"daily":[{"date":"2026-05-01","totalTokens":300,"totalCost":2.5}]}"#;
         ingest_json(dir.path(), "claude", partial_with_cost).unwrap();
 
         let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
@@ -506,7 +538,8 @@ mod tests {
     fn billing_replaces_a_larger_transcript_estimate() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_settings(dir.path(), true);
-        let estimate = r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":3000}]}"#;
+        let estimate =
+            r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":3000}]}"#;
         ingest_json(dir.path(), "cursor", estimate).unwrap();
         let billing = r#"{"source":"cursor_billing","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
         ingest_json(dir.path(), "cursor", billing).unwrap();
@@ -568,7 +601,8 @@ mod tests {
     fn cursor_transcript_estimate_cannot_replace_a_billed_day() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_settings(dir.path(), true);
-        let transcripts = r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":300}]}"#;
+        let transcripts =
+            r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":300}]}"#;
         let billing = r#"{"source":"cursor_billing","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
         ingest_json(dir.path(), "cursor", transcripts).unwrap();
         ingest_json(dir.path(), "cursor", billing).unwrap();

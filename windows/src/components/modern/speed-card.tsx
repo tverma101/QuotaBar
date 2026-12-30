@@ -1,4 +1,6 @@
-import { useState } from "react"
+import { ModelName } from "@/components/modern/model-name"
+import { useModelLabels } from "@/stores/model-name-store"
+import { useState, type ReactNode } from "react"
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Info } from "lucide-react"
 import { FocusFigures, type FocusFigure } from "@/components/modern/focus-figures"
 import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
@@ -26,30 +28,41 @@ import { useGenerationSpeedStore } from "@/stores/generation-speed-store"
 /** One tool's speed, one model at a time: tap a model's row to show its figures and line. */
 export function SpeedCard({
   source,
+  customTitle,
+  customId,
   iconUrl,
   issue,
   analytics,
   focus,
   compact,
+  controls,
   onSwap,
 }: {
-  source: SpeedSource
+  source?: SpeedSource
+  customTitle?: string
+  customId?: string
   iconUrl?: string
   issue: SpeedReading["issue"]
   analytics: SpeedAnalytics
   focus: SpeedFocus
   compact?: boolean
+  controls?: ReactNode
   onSwap: () => void
 }) {
   const modelLimit = useGenerationSpeedStore((state) => state.modelLimit) ?? DEFAULT_TOKEN_SPEED_MODEL_LIMIT
   const [pickedId, setPickedId] = useState<string | null>(null)
   const [showsAll, setShowsAll] = useState(false)
+  const nameSource = customId ? `custom/${customId}` : source === "zcode" ? "zai" : source ?? ""
+  const label = useModelLabels(nameSource)
   const { models } = analytics
   const hasEstimates = models.some((model) => model.estimated)
   const shown = shownModel(models, pickedId)
   if (!shown) return null
 
-  const { title, timing } = SPEED_SOURCES[source]
+  const { title, timing } = source ? SPEED_SOURCES[source] : {
+    title: customTitle,
+    timing: "Timed from the first output token to completion in locally submitted receipts.",
+  }
   const typical = shown[focus]
   const highest = Math.max(...models.map((model) => model[focus] ?? 0))
   const figure = (metric: SpeedFocus): FocusFigure => ({
@@ -83,12 +96,13 @@ export function SpeedCard({
             <TooltipContent side="top" className="max-w-[240px] text-xs">{note}</TooltipContent>
           </Tooltip>
         </header>
+        {controls}
         {issue === "unavailable" ? (
           <p className="mt-0.5 text-[12px] text-amber-600 dark:text-amber-400">Some history couldn’t be read.</p>
         ) : null}
 
         <div className="mt-2 flex items-baseline justify-between gap-2 text-[12px] text-muted-foreground">
-          <span className="truncate" title={shown.name}>{shown.name}{shown.requested ? " · requested" : ""}</span>
+          <ModelName key={nameSource + shown.id} source={nameSource} model={shown.id} automatic={shown.name} requested={shown.requested} />
           <ChangeBadge change={shown.change} />
         </div>
         <FocusFigures
@@ -101,7 +115,7 @@ export function SpeedCard({
         {models.length > 1 ? (
           <div className={cn("mt-[10px] flex flex-col", compact ? "gap-[6px]" : "gap-[8px]")}>
             {(showsAll ? models : models.slice(0, modelLimit)).map((model) => (
-              <ModelRow key={model.id} model={model} focus={focus} highest={highest} shown={model.id === shown.id}
+              <ModelRow key={model.id} model={model} label={label(model.id, model.name)} focus={focus} highest={highest} shown={model.id === shown.id}
                 countsWaiting={hasEstimates && !model.estimated}
                 onPick={() => setPickedId(model.id)} />
             ))}
@@ -132,6 +146,7 @@ export function SpeedCard({
 /** One model on one line, over a bar that places it against the card's highest. */
 function ModelRow({
   model,
+  label,
   focus,
   highest,
   shown,
@@ -139,6 +154,7 @@ function ModelRow({
   onPick,
 }: {
   model: SpeedModel
+  label: string
   focus: SpeedFocus
   highest: number
   shown: boolean
@@ -155,7 +171,7 @@ function ModelRow({
       onClick={onPick}
     >
       <span className="flex items-baseline gap-2 text-[13px] tabular-nums">
-        <span className={cn("min-w-0 truncate", shown && "font-semibold")} title={model.name}>{model.name}</span>
+        <span className={cn("min-w-0 truncate", shown && "font-semibold")} title={label}>{label}</span>
         <span className="shrink-0 text-[12px] text-muted-foreground">
           {formatCountNumber(model.samples)}{model.requested ? " · requested" : ""}{countsWaiting ? " · incl. wait" : ""}
         </span>

@@ -14,6 +14,8 @@ struct HistoryProviderCard: View {
     /// two lower bounds reads as an exact percent, so it is suppressed when either side is
     /// incomplete instead of printed as a precise "N% of cost".
     var periodCostIsIncomplete: Bool = false
+    var periodTitle: String?
+    var onModel: ((HistoryModelSelection) -> Void)?
 
     @Environment(LayoutStore.self) private var layout
     @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost
@@ -42,16 +44,27 @@ struct HistoryProviderCard: View {
             if !section.rows.isEmpty {
                 Divider()
                 if range == .allTime {
-                    Text("Models (All Time)")
+                    Text("Models (\(periodTitle ?? "All Time"))")
                         .font(.system(size: density.supportingPointSize - 1, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
-                HistoryModelList(rows: section.rows, density: density, metric: metric)
+                HistoryModelList(rows: section.rows, density: density, metric: metric, onModel: onModel)
+                if let missing = unattributedTokens {
+                    Text("\(HistoryFormat.compactTokens(missing, saturated: false)) tokens without model detail")
+                        .font(.system(size: density.supportingPointSize - 2))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
+    }
+
+    private var unattributedTokens: Int? {
+        guard !section.tokenCountSaturated, !section.rows.contains(where: \.tokenCountSaturated) else { return nil }
+        let attributed = section.rows.reduce(0) { ProviderParse.addingSaturating($0, $1.tokens) }
+        return section.tokens > attributed ? section.tokens - attributed : nil
     }
 
     private var header: some View {
@@ -88,7 +101,8 @@ struct HistoryProviderCard: View {
                 }
                 if metric == .cost, let share {
                     Text("·")
-                    Text(range == .allTime ? "\(share) of all-time cost" : "\(share) of 30-day cost")
+                    Text(periodTitle != nil ? "\(share) of selected cost"
+                         : range == .allTime ? "\(share) of all-time cost" : "\(share) of 30-day cost")
                 }
             }
             .font(.system(size: density.supportingPointSize - 1))

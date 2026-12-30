@@ -22,6 +22,8 @@ struct PopoverKeyReader: NSViewRepresentable {
     var onReturn: @MainActor () -> Bool = { false }
     /// Called on ⌘, to open or close Settings from the popover.
     var onSettings: @MainActor () -> Bool = { false }
+    var onQuickActions: @MainActor () -> Bool = { false }
+    var quickActionsPresented = false
     /// Called on plain ⌘Z (undo). Rides this monitor — same reasons as Esc/Return: a hidden SwiftUI
     /// shortcut only fires when the popover is the key window, which the panel isn't always for. By the
     /// time this runs the monitor has already confirmed the panel owns the keystroke and no text field is
@@ -39,6 +41,8 @@ struct PopoverKeyReader: NSViewRepresentable {
         view.onEscape = onEscape
         view.onReturn = onReturn
         view.onSettings = onSettings
+        view.onQuickActions = onQuickActions
+        view.quickActionsPresented = quickActionsPresented
         view.onUndo = onUndo
         view.onScreenShortcut = onScreenShortcut
         view.onHorizontalArrow = onHorizontalArrow
@@ -50,6 +54,8 @@ struct PopoverKeyReader: NSViewRepresentable {
         view.onEscape = onEscape
         view.onReturn = onReturn
         view.onSettings = onSettings
+        view.onQuickActions = onQuickActions
+        view.quickActionsPresented = quickActionsPresented
         view.onUndo = onUndo
         view.onScreenShortcut = onScreenShortcut
         view.onHorizontalArrow = onHorizontalArrow
@@ -72,6 +78,8 @@ struct PopoverKeyReader: NSViewRepresentable {
         var onEscape: (@MainActor () -> Bool)?
         var onReturn: (@MainActor () -> Bool)?
         var onSettings: (@MainActor () -> Bool)?
+        var onQuickActions: (@MainActor () -> Bool)?
+        var quickActionsPresented = false
         var onUndo: (@MainActor () -> Bool)?
         var onScreenShortcut: (@MainActor (Int) -> Bool)?
         var onHorizontalArrow: (@MainActor (Int) -> Bool)?
@@ -93,7 +101,9 @@ struct PopoverKeyReader: NSViewRepresentable {
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let keyCode = event.keyCode
-                guard keyCode == MonitorView.escapeKeyCode
+                let isQuickActions = event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.command]
+                    && event.charactersIgnoringModifiers?.lowercased() == "k"
+                guard isQuickActions || keyCode == MonitorView.escapeKeyCode
                     || keyCode == MonitorView.returnKeyCode
                     || keyCode == MonitorView.commaKeyCode
                     || keyCode == MonitorView.zKeyCode
@@ -139,9 +149,11 @@ struct PopoverKeyReader: NSViewRepresentable {
                     ) else { return false }
                     // A text control is editing, or the Settings shortcut recorder is capturing a
                     // combo: the key belongs to it (insert / cancel / record), not to popover nav.
-                    if window.firstResponder is NSText || ShortcutRecorderField.isRecordingActive {
-                        return false
-                    }
+                    guard !ShortcutRecorderField.isRecordingActive else { return false }
+                    if isQuickActions, self.quickActionsPresented { return self.onQuickActions?() ?? false }
+                    if window.firstResponder is NSText { return false }
+                    if isQuickActions { return self.onQuickActions?() ?? false }
+                    if self.quickActionsPresented && keyCode != MonitorView.escapeKeyCode { return false }
                     if let screenDigit {
                         return self.onScreenShortcut?(screenDigit) ?? false
                     }

@@ -7,13 +7,7 @@ final class FreebuffCustomQuotaTests: XCTestCase {
     func testRegisteredRecipeDrivesTheExistingCardAndIsReadOnEachRefresh() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        defer {
-            let command = Process()
-            command.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-            command.arguments = [root.path]
-            try? command.run()
-            if command.isRunning { command.waitUntilExit() }
-        }
+        defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("quota.json")
         try """
         {

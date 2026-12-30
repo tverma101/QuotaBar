@@ -1,11 +1,15 @@
+import type { LocalModelName } from "@/stores/model-name-store";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { SPEED_PERIODS, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
+import { parseSpeedPeriod, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import { migrateModernPlacedToTrayLines, normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
 import { DEFAULT_MODERN_APPEARANCE, normalizeModernAppearance, type ModernAppearance } from "@/lib/modern-appearance";
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
+import { DEFAULT_TRAY_SNOOZE, normalizeTraySnooze, type TraySnoozePreferences } from "@/lib/tray-snooze-preferences";
+import { normalizeSpendPeriods, type SpendPeriods } from "@/lib/spend-periods";
+import type { SavedLayoutLibrary } from "@/lib/saved-layouts";
 import {
   DEFAULT_APP_LOCALE,
   DEFAULT_DISPLAY_CURRENCY,
@@ -81,6 +85,7 @@ export type UsageAlertSound =
   | "Sosumi";
 
 const SETTINGS_STORE_PATH = "settings.json";
+const SAVED_LAYOUTS_KEY = "savedLayouts.v1";
 const PLUGIN_SETTINGS_KEY = "plugins";
 const AUTO_UPDATE_SETTINGS_KEY = "autoUpdateInterval";
 const THEME_MODE_KEY = "themeMode";
@@ -114,6 +119,10 @@ const REDUCE_ANIMATIONS_KEY = "reduceAnimations";
 const SHOW_TRAY_ICON_KEY = "showTrayIcon";
 const SHOW_TRAY_INSIGHT_KEY = "showTrayInsight";
 const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
+const ALWAYS_SHOW_PACING_KEY = "alwaysShowPacing";
+const TOTAL_SPEND_PERIODS_KEY = "totalSpendPeriods";
+const SHOW_TURNED_OFF_USAGE_KEY = "showTurnedOffUsage";
+const TRAY_SNOOZE_KEY = "traySnooze";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
 const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
 const TOKEN_SPEED_MODEL_LIMIT_KEY = "tokenSpeedModelLimit";
@@ -373,6 +382,59 @@ export function savePluginSettings(settings: PluginSettings): Promise<void> {
     }
     return changes;
   });
+}
+
+export type ProfilePreferences = {
+  themeMode: ThemeMode;
+  modernDensity: ModernDensity;
+  modernAppearance: ModernAppearance;
+  displayMode: DisplayMode;
+  resetTimerDisplayMode: ResetTimerDisplayMode;
+  timeFormatMode: TimeFormatMode;
+  reduceAnimations: boolean;
+  showTotalSpend: boolean;
+  totalSpendMetric: string;
+};
+
+export type ProfileUsagePreferences = {
+  alwaysShowPacing: boolean;
+  showTurnedOffUsage: boolean;
+  spendPeriods: SpendPeriods | null;
+};
+
+export function saveProfileSettings(
+  preferences: Partial<ProfilePreferences>,
+  usage: Partial<ProfileUsagePreferences>,
+  plugins?: PluginSettings,
+  layout?: ModernLayoutState,
+  savedLayouts?: SavedLayoutLibrary,
+): Promise<void> {
+  const entries: SettingChange[] = [
+    [THEME_MODE_KEY, preferences.themeMode],
+    [MODERN_DENSITY_KEY, preferences.modernDensity],
+    [MODERN_APPEARANCE_KEY, preferences.modernAppearance],
+    [DISPLAY_MODE_KEY, preferences.displayMode],
+    [RESET_TIMER_DISPLAY_MODE_KEY, preferences.resetTimerDisplayMode],
+    [TIME_FORMAT_MODE_KEY, preferences.timeFormatMode],
+    [REDUCE_ANIMATIONS_KEY, preferences.reduceAnimations],
+    [SHOW_TOTAL_SPEND_KEY, preferences.showTotalSpend],
+    [TOTAL_SPEND_METRIC_KEY, preferences.totalSpendMetric],
+    [ALWAYS_SHOW_PACING_KEY, usage.alwaysShowPacing],
+    [SHOW_TURNED_OFF_USAGE_KEY, usage.showTurnedOffUsage],
+    [TOTAL_SPEND_PERIODS_KEY, usage.spendPeriods],
+    [PLUGIN_SETTINGS_KEY, plugins],
+    [MODERN_LAYOUT_KEY, layout],
+    [SAVED_LAYOUTS_KEY, savedLayouts],
+  ];
+  return saveSettings(entries.filter(([, value]) => value !== undefined));
+}
+
+export function loadSavedLayouts(): Promise<unknown> {
+  return store.get<unknown>(SAVED_LAYOUTS_KEY);
+}
+
+export function saveSavedLayouts(value: SavedLayoutLibrary): Promise<void> {
+  return saveSettingWithRollback(SAVED_LAYOUTS_KEY, value);
 }
 
 // TODO(remove after 2026-09-01): One-time Windsurf -> Devin settings migration.
@@ -1150,6 +1212,38 @@ export async function saveShowTotalSpend(value: boolean): Promise<void> {
   await saveSettingWithRollback(SHOW_TOTAL_SPEND_KEY, value);
 }
 
+export async function loadAlwaysShowPacing(): Promise<boolean> {
+  return (await store.get<unknown>(ALWAYS_SHOW_PACING_KEY)) === true;
+}
+
+export async function saveAlwaysShowPacing(value: boolean): Promise<void> {
+  await saveSettingWithRollback(ALWAYS_SHOW_PACING_KEY, value);
+}
+
+export async function loadShowTurnedOffUsage(): Promise<boolean> {
+  return (await store.get<unknown>(SHOW_TURNED_OFF_USAGE_KEY)) !== false;
+}
+
+export async function saveShowTurnedOffUsage(value: boolean): Promise<void> {
+  await saveSettingWithRollback(SHOW_TURNED_OFF_USAGE_KEY, value);
+}
+
+export async function loadTotalSpendPeriods(): Promise<SpendPeriods | null> {
+  return normalizeSpendPeriods(await store.get<unknown>(TOTAL_SPEND_PERIODS_KEY));
+}
+
+export function saveTotalSpendPeriods(value: SpendPeriods | null): Promise<void> {
+  return saveSettingWithRollback(TOTAL_SPEND_PERIODS_KEY, value);
+}
+
+export async function loadTraySnooze(): Promise<TraySnoozePreferences> {
+  return normalizeTraySnooze(await store.get<Partial<TraySnoozePreferences>>(TRAY_SNOOZE_KEY));
+}
+
+export async function saveTraySnooze(value: TraySnoozePreferences): Promise<void> {
+  await saveSettingWithRollback(TRAY_SNOOZE_KEY, value);
+}
+
 export async function loadTotalSpendMetric(): Promise<string> {
   const stored = await store.get<unknown>(TOTAL_SPEND_METRIC_KEY);
   if (stored === "apiSpend" || stored === "tokens") {
@@ -1162,11 +1256,31 @@ export async function saveTotalSpendMetric(value: string): Promise<void> {
   await saveSettingWithRollback(TOTAL_SPEND_METRIC_KEY, value);
 }
 
+// Display labels can contain private names. Never add these to portable profiles.
+const MODEL_NAMES_KEY = "localModelNames";
+
+export async function loadLocalModelNames(): Promise<LocalModelName[]> {
+  return (await store.get<LocalModelName[]>(MODEL_NAMES_KEY)) ?? [];
+}
+
+export async function saveLocalModelNames(source: string, model: string, name: string | null): Promise<LocalModelName[]> {
+  let entries: LocalModelName[] = [];
+  // Read inside the serialized settings operation so two open editors cannot
+  // overwrite one another. A failed write is rolled back before the next edit.
+  await saveSettings(async () => {
+    const prior = await loadLocalModelNames();
+    entries = prior.filter(entry => entry.source !== source || entry.model !== model);
+    if (name != null) entries.push({ source, model, name });
+    return [[MODEL_NAMES_KEY, entries]];
+  });
+  return entries;
+}
+
 async function readTokenSpeedView(): Promise<TokenSpeedView> {
   const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
   return {
     focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
-    period: SPEED_PERIODS.find((period) => period === stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
+    period: parseSpeedPeriod(stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
   };
 }
 
@@ -1211,6 +1325,10 @@ export async function loadPersistUsageHistory(): Promise<boolean> {
 
 export async function savePersistUsageHistory(value: boolean): Promise<void> {
   await saveSettingWithRollback(PERSIST_USAGE_HISTORY_KEY, value);
+}
+
+export function watchPersistUsageHistory(onChange: () => void): Promise<() => void> {
+  return store.onKeyChange(PERSIST_USAGE_HISTORY_KEY, onChange);
 }
 
 export async function loadUsageHistoryRetentionDays(): Promise<number> {
@@ -1350,6 +1468,10 @@ export async function resetAllUserPreferences(): Promise<void> {
     [SHOW_TRAY_ICON_KEY, DEFAULT_SHOW_TRAY_ICON],
     [SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT],
     [SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND],
+    [TOTAL_SPEND_PERIODS_KEY, null],
+    [ALWAYS_SHOW_PACING_KEY, false],
+    [SHOW_TURNED_OFF_USAGE_KEY, true],
+    [TRAY_SNOOZE_KEY, DEFAULT_TRAY_SNOOZE],
     [TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC],
     [TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW],
     [TOKEN_SPEED_MODEL_LIMIT_KEY, DEFAULT_TOKEN_SPEED_MODEL_LIMIT],

@@ -6,7 +6,7 @@ final class ClaudeAccountingBoundaryTests: XCTestCase {
         let home = try ClaudeLogFixture.makeHome(files: ["project/session.jsonl":
             #"{"type":"assistant","timestamp":"2026-02-20T12:00:00Z","usage":{"input_tokens":10,"output_tokens":2}}"#
         ])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let scanner = ClaudeLogFixture.scanner(home: home)
         let now = OpenUsageISO8601.date(from: "2026-02-20T16:00:00Z")!
         guard case .incomplete = await scanner.scanResult(now: now, pricing: .empty) else {
@@ -22,7 +22,7 @@ final class ClaudeAccountingBoundaryTests: XCTestCase {
         let home = try ClaudeLogFixture.makeHome(files: ["project/session.jsonl":
             #"{"type":"assistant","timestamp":"2026-02-20T12:00:00Z","message":{"usage":null}}"#
         ])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let scanner = ClaudeLogFixture.scanner(home: home)
         let now = OpenUsageISO8601.date(from: "2026-02-20T16:00:00Z")!
         guard case .incomplete = await scanner.scanResult(now: now, pricing: .empty) else {
