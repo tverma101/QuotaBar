@@ -153,8 +153,20 @@ pub fn run(args: RunArgs) -> Result<()> {
     let sleep = Duration::from_secs(args.interval_sec.max(5));
 
     loop {
+        // Settings can turn combined Antigravity history off while the daemon runs.
+        let watched: Vec<&LoadedPlugin> = selected
+            .iter()
+            .copied()
+            .filter(|plugin| {
+                quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(
+                    &args.app_data,
+                    &plugin.manifest.id,
+                    !args.plugin_ids.is_empty(),
+                )
+            })
+            .collect();
         let outputs = crate::batch_probe::run_probes_parallel(
-            &selected,
+            &watched,
             &args.app_data,
             &args.version,
             None,
@@ -231,7 +243,7 @@ pub fn run(args: RunArgs) -> Result<()> {
             &format!(
                 "[{}] polled {} plugins {}\n",
                 chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
-                selected.len(),
+                watched.len(),
                 summary
             ),
         )?;

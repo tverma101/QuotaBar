@@ -144,3 +144,12 @@ it("shows resolved Freebuff catalog names in Usage History while keeping the rec
   await user.click(screen.getByRole("button", { name: "Edit Model Name" }))
   expect(screen.getByText(legacy)).toBeInTheDocument()
 })
+
+it.each([1_050_000,1_099_999])("uses conservative overlap counts and uncertain cost throughout History (%s)", async tokens => {
+  retainedRows.splice(0,retainedRows.length,{...row("antigravity_legacy_overlap",0.12),instanceId:"antigravity",displayName:"Antigravity",totalTokens:tokens})
+  const { container } = render(<UsageHistoryView nowMs={nowMs} onOpenSettings={()=>{}} />)
+  expect(await screen.findByText(/Overlapping older Antigravity records differ/)).toBeInTheDocument()
+  expect(container.textContent).toContain("≥1M")
+  expect(container.textContent).toContain("~$0.12")
+  expect(container.textContent).not.toContain("≥1.1M")
+})

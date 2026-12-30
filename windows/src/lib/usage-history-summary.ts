@@ -11,6 +11,8 @@ export type UsagePeriodTotal = {
   costKnown: boolean
   /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
   costIncomplete: boolean
+  /** Differing overlapping historical Antigravity observations: token lower bound, uncertain cost. */
+  historyOverlap?: boolean
   /** A retained count is saturated, or the aggregate reached the JSON precision ceiling. */
   tokensLowerBound?: true
 }
@@ -68,7 +70,7 @@ function daysBack(now: Date, days: number): string {
   return timelineDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
 }
 
-function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated">) {
+function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated"> & { source?: string }) {
   const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
   const tokens = row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
   total.cost += knownCost ?? 0
@@ -81,6 +83,7 @@ function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "tota
     total.tokensLowerBound = true
   }
   if ((tokens > 0 && knownCost == null) || row.costIncomplete || total.tokensLowerBound) total.costIncomplete = true
+  if (row.source === "antigravity_legacy_overlap") total.historyOverlap = true
 }
 
 const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
@@ -97,6 +100,7 @@ function merge(totals: UsagePeriodTotal[]): UsagePeriodTotal {
     costKnown: totals.some((total) => total.costKnown),
     costIncomplete: tokensLowerBound || totals.some((total) => total.costIncomplete),
     ...(tokensLowerBound ? { tokensLowerBound: true } : {}),
+    ...(totals.some(total => total.historyOverlap) ? { historyOverlap: true } : {}),
   }
 }
 
@@ -217,12 +221,22 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
   }
 }
 
+/** Above the safe integer boundary the native JSON bridge can round upward.
+ * A marked lower bound is conservative at that boundary rather than claiming extra tokens. */
+export function conservativeTokenDisplayValue(tokens: number, lowerBound: boolean): number {
+  return lowerBound ? Math.floor(Math.min(tokens, Number.MAX_SAFE_INTEGER)) : tokens
+}
+
 /** "35M", "23.3M", "940K" — the macOS compact token style. */
-export function formatCompactTokens(tokens: number): string {
-  const trim = (value: number) => value.toFixed(1).replace(/\.0$/, "")
-  if (tokens >= 1_000_000_000_000) return `${trim(tokens / 1_000_000_000_000)}T`
-  if (tokens >= 1_000_000_000) return `${trim(tokens / 1_000_000_000)}B`
-  if (tokens >= 1_000_000) return `${trim(tokens / 1_000_000)}M`
-  if (tokens >= 1_000) return `${trim(tokens / 1_000)}K`
-  return String(Math.round(tokens))
+export function formatCompactTokens(tokens: number, lowerBound = false): string {
+  tokens = conservativeTokenDisplayValue(tokens, lowerBound)
+  // A displayed lower bound must never round above the measured count. Truncate
+  // in integer-token units (one tenth of the selected magnitude) before formatting.
+  const trim = (unit: number) => (lowerBound ? Math.floor(tokens / (unit / 10)) / 10 : tokens / unit)
+    .toFixed(1).replace(/\.0$/, "")
+  if (tokens >= 1_000_000_000_000) return `${trim(1_000_000_000_000)}T`
+  if (tokens >= 1_000_000_000) return `${trim(1_000_000_000)}B`
+  if (tokens >= 1_000_000) return `${trim(1_000_000)}M`
+  if (tokens >= 1_000) return `${trim(1_000)}K`
+  return String(lowerBound ? Math.floor(tokens) : Math.round(tokens))
 }

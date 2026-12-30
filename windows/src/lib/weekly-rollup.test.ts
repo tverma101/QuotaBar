@@ -104,3 +104,19 @@ describe("weekly-rollup", () => {
     expect(computeRollingRollup(rows, 30, new Date(2026, 5, 10))).toBeNull()
   })
 })
+
+it("does not claim exact growth between overlapping historical observations", () => {
+  const fixture: UsageDailyRow = { instanceId:"antigravity", displayName:"Antigravity", dayKey:"2026-06-10",
+    totalTokens:255, inputTokens:200, outputTokens:50, costUsd:0.12, source:"antigravity_legacy_overlap", ingestedAtMs:0 }
+  const rollup = computeWeeklyRollup([fixture, {...fixture, dayKey:"2026-06-03", source:"local_logs", totalTokens:100}], new Date(2026,5,10))!
+  expect(rollup.tokenDeltaPct).toBeNull()
+  expect(rollup.costDeltaPct).toBeNull()
+  expect(formatWeeklyRollupSummary(rollup)).toContain("≥255 tokens")
+  expect(formatWeeklyRollupSummary(rollup)).toContain("cost uncertain")
+})
+
+it.each([1_050_000,1_099_999])("floors overlapping weekly token lower bound (%s)", tokens => {
+  const fixture: UsageDailyRow = {instanceId:"antigravity",displayName:"Antigravity",dayKey:"2026-06-10",
+    totalTokens:tokens,inputTokens:null,outputTokens:null,costUsd:0.12,source:"antigravity_legacy_overlap",ingestedAtMs:0}
+  expect(formatWeeklyRollupSummary(computeWeeklyRollup([fixture],new Date(2026,5,10))!)).toContain("≥1.0M tokens")
+})
