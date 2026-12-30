@@ -63,6 +63,7 @@ Expected payload fields:
 - Treat `current_interval_usage_count` as remaining prompts (MiniMax remains API behavior).
 - If only remaining aliases are provided, compute `used = total - remaining`.
 - If explicit used-count fields are provided, prefer them.
+- Use the first displayable count row with a usable used or remaining count; skip incomplete count rows without combining data from different rows.
 - If count totals are missing or too small to display after CN scaling, fall back to a valid `current_interval_remaining_percent`.
 - Plan name is taken from explicit plan/title fields when available.
 - If plan fields are missing in GLOBAL mode, infer plan tier from known limits (`100/300/1000/2000` prompts or `1500/4500/15000/30000` model-call equivalents).
