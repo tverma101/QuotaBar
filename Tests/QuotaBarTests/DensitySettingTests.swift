@@ -14,6 +14,7 @@ final class DensitySettingTests: XCTestCase {
             ("sectionSpacing", \.sectionSpacing),
             ("headerToCardSpacing", \.headerToCardSpacing),
             ("cardGutter", \.cardGutter),
+            ("spendStripPadding", \.spendStripPadding),
             ("controlRowPadding", \.controlRowPadding),
             ("contentTopPadding", \.contentTopPadding),
             ("meterHeight", \.meterHeight),
