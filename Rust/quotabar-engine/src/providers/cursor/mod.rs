@@ -99,7 +99,7 @@ pub struct CursorProvider {
     /// Persisted spend-cache file. Only `live` providers (and tests that opt in) set one;
     /// `new` providers reuse within their own process only.
     spend_cache_file: Option<PathBuf>,
-    /// Home folder searched for usage saved on this computer when the export is unavailable.
+    /// Home folder searched for usage across local Grok Build instances.
     local_home: Option<PathBuf>,
 }
 
@@ -141,8 +141,8 @@ impl CursorProvider {
         self
     }
 
-    /// Adds usage saved on this computer when this pass could not read the account's export.
-    fn with_local_fallback(
+    /// Keep machine-wide usage separate from the signed-in account, including on a successful export.
+    fn with_local_usage(
         &self,
         mut snapshot: ProviderSnapshot,
         ctx: &RefreshContext,
@@ -150,18 +150,12 @@ impl CursorProvider {
         let Some(home) = self.local_home.as_deref() else {
             return snapshot;
         };
-        let missing = snapshot.is_error() || snapshot.history_warning.is_some();
-        if !missing
-            || snapshot.usage_history.is_some()
-            || snapshot.error_category == Some(ErrorCategory::Cancelled)
+        if snapshot.error_category == Some(ErrorCategory::Cancelled)
             || ctx.scope.skips_local_accounting()
             || ctx.is_cancelled()
         {
             return snapshot;
         }
-        let Some(start) = usage_export_start(ctx.now, &Local) else {
-            return snapshot;
-        };
         let owned_pricing;
         let pricing = match self.pricing_override.as_deref() {
             Some(p) => p,
@@ -170,13 +164,11 @@ impl CursorProvider {
                 &owned_pricing
             }
         };
-        match local::usage_rows(home, start, ctx.now, pricing, &ctx.cancel) {
-            Ok(rows) if !rows.is_empty() => {
-                snapshot.local_fallback_history =
-                    Some(append_spend_lines(&rows, ctx.now, pricing, &mut Vec::new()));
+        match local::history(home, pricing, ctx) {
+            Ok(history) => {
+                snapshot.local_fallback_history = history;
                 snapshot
             }
-            Ok(_) => snapshot,
             Err(_) => cancelled_snapshot(&self.info, ctx),
         }
     }
@@ -811,7 +803,7 @@ impl ProviderRuntime for CursorProvider {
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         let snapshot = self.refresh_account(ctx);
-        self.with_local_fallback(snapshot, ctx)
+        self.with_local_usage(snapshot, ctx)
     }
 }
 
@@ -882,13 +874,17 @@ fn note_unpriced_grok_bot_rows(count: usize) {
 }
 
 fn usage_export_start(now: f64, zone: &impl TimeZone) -> Option<f64> {
+    window_start(now, zone, UsageHistoryWindow::PREVIOUS_DAYS)
+}
+
+fn window_start(now: f64, zone: &impl TimeZone, previous_days: usize) -> Option<f64> {
     if !now.is_finite() {
         return None;
     }
     let date = DateTime::from_timestamp(now.floor() as i64, 0)?
         .with_timezone(zone)
         .date_naive()
-        .checked_sub_days(Days::new(UsageHistoryWindow::PREVIOUS_DAYS as u64))?;
+        .checked_sub_days(Days::new(previous_days as u64))?;
     let midnight = date.and_hms_opt(0, 0, 0)?;
     // Some local zones skip midnight on a clock transition.
     (0..=24 * 60)

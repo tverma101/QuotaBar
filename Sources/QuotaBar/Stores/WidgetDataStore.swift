@@ -202,7 +202,10 @@ final class WidgetDataStore {
     private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
         let id = GrokBuildAccountHistory.providerID
         let others = otherGrokBuildHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
-        let local = grokBuildLocalHistory
+        // The machine-wide ledger cannot be attributed to a particular login. An excluded
+        // account must never come back through that ledger, even after another sign-in switch.
+        let accountExcluded = excludedRetainedHistoryIDs.contains { ProviderAccountID.family(of: $0) == id }
+        let local = accountExcluded ? nil : grokBuildLocalHistory
         guard let latest = (others.map(\.refreshedAt) + [local?.refreshedAt].compactMap { $0 }).max(),
               let provider = registry.provider(id: id) else { return values }
         let card = values[id] ?? ProviderSnapshot(
@@ -250,7 +253,10 @@ final class WidgetDataStore {
         let id = GrokBuildAccountHistory.providerID
         let unavailable = providerErrors[id] != nil || localSnapshots[id]?.historyWarning != nil
         let readAt = [grokBuildLocalHistory?.refreshedAt, grokBuildLocalAttemptAt].compactMap { $0 }.max()
-        return (unavailable || grokBuildLocalHistory != nil, readAt, unavailable)
+        // A supplemental local ledger alongside a healthy export is normal. Treating it as a
+        // failed export would force another full refresh on every cooldown.
+        let waiting = grokBuildLocalHistory.map { $0.awaitingExport ?? true } ?? false
+        return (unavailable || waiting, readAt, unavailable)
     }
 
     /// New local Grok Build usage should not wait out the backoff from its failed sign-in.
@@ -259,17 +265,23 @@ final class WidgetDataStore {
         failureRetryAfter[FailureBackoffKey(providerID: GrokBuildAccountHistory.providerID, domain: .accounting)] = nil
     }
 
-    /// Keeps local Grok Build usage out of the account's snapshot. A completed export replaces it.
+    /// Keep local usage out of the current account's snapshot, including after sign-in recovers.
     private func updateGrokBuildLocalHistory(from snapshot: ProviderSnapshot, local: ProviderUsageHistory?) {
         if !ProviderRefreshContext.scope.skipsLocalAccounting { grokBuildLocalAttemptAt = snapshot.refreshedAt }
-        let next: GrokBuildLocalHistory?
+        let exported = snapshot.usageHistory != nil && snapshot.historyWarning == nil && Self.errorMessage(in: snapshot) == nil
+        let next: GrokBuildLocalHistory
         if let local {
-            next = GrokBuildLocalHistory(usage: local.retainingHistory(through: now()), refreshedAt: snapshot.refreshedAt)
-        } else if snapshot.usageHistory != nil, Self.errorMessage(in: snapshot) == nil, grokBuildLocalHistory != nil {
-            next = nil
+            next = .recording(
+                local, over: grokBuildLocalHistory, refreshedAt: snapshot.refreshedAt,
+                now: now(), awaitingExport: !exported
+            )
+        } else if exported, var prior = grokBuildLocalHistory, prior.awaitingExport != false {
+            prior.awaitingExport = false
+            next = prior
         } else {
             return
         }
+        guard next != grokBuildLocalHistory else { return }
         grokBuildLocalHistoryData = cache.storeGrokBuildLocalHistory(next)
         grokBuildLocalHistory = next
         historyPresentationRevision &+= 1

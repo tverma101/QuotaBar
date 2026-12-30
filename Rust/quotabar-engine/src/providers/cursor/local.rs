@@ -1,6 +1,6 @@
 //! Grok Build usage already saved on this computer, read without a sign-in.
 //!
-//! T3 Code keeps a copy of the account's usage export in `usage-cursor-account-cache-v2.json`, and
+//! T3 Code keeps a copy of the account's usage export in per-account caches, and
 //! the Cursor SDK records each run's tokens in `~/.cursor/projects/*/sdk-agent-store/*/index.db`.
 
 use super::csv::{is_opaque_grok_bot_product_label, CursorUsageCSVRow, FUTURE_TOLERANCE_SECONDS};
@@ -10,30 +10,13 @@ use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::time::parse_iso8601;
 use crate::{qlog, sqlite};
 use serde::Deserialize;
-use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const T3_USAGE_CACHE: &str = ".t3/userdata/usage-cursor-account-cache-v2.json";
-const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
-#[derive(Deserialize)]
-struct Cache {
-    version: u32,
-    strings: Vec<String>,
-    accounts: HashMap<String, Account>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Account {
-    until_ms: f64,
-    records: Vec<Record>,
-}
-
-/// Timestamp, model index, session index, uncached input, cache read, cache write, output,
-/// reported cost, and a deduplication key.
-type Record = (f64, usize, usize, i64, i64, i64, i64, Option<f64>, String);
+mod exports;
+mod history;
+pub(super) use history::history;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -152,26 +135,6 @@ pub fn sdk_runs(db: &Path) -> Result<Vec<SdkRun>, sqlite::SqliteError> {
     Ok(runs)
 }
 
-fn read_cache(path: &Path) -> Result<Option<Cache>, String> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut bytes = Vec::new();
-    file.take(MAX_CACHE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_CACHE_BYTES {
-        return Err("file is too large".into());
-    }
-    let cache: Cache = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    if cache.version != 2 {
-        return Err(format!("unsupported version {}", cache.version));
-    }
-    Ok(Some(cache))
-}
-
 fn usage_row(
     date: f64,
     model: &str,
@@ -219,52 +182,7 @@ pub fn usage_rows(
     let latest = now + FUTURE_TOLERANCE_SECONDS;
     let in_window = |date: f64| (start..=latest).contains(&date);
     let mut rows = Vec::new();
-    // How far the saved export covers each session.
-    let mut covered: HashMap<String, f64> = HashMap::new();
-
-    match read_cache(&home.join(T3_USAGE_CACHE)) {
-        Ok(Some(cache)) => {
-            let mut seen = std::collections::HashSet::new();
-            for account in cache.accounts.values() {
-                let until = account.until_ms / 1000.0;
-                for record in &account.records {
-                    cancel.check()?;
-                    let (at_ms, model, session, input, cache_read, cache_write, output, _, key) =
-                        record;
-                    let date = at_ms / 1000.0;
-                    if let Some(session) = cache.strings.get(*session) {
-                        match covered.get_mut(session.as_str()) {
-                            Some(entry) => *entry = entry.max(until),
-                            None => {
-                                covered.insert(session.clone(), until);
-                            }
-                        }
-                    }
-                    let Some(model) = cache.strings.get(*model) else {
-                        continue;
-                    };
-                    if !in_window(date) || !seen.insert(key.as_str()) {
-                        continue;
-                    }
-                    let tokens = TokenBreakdown {
-                        input: *input,
-                        cache_write_5m: *cache_write,
-                        cache_read: *cache_read,
-                        output: *output,
-                        ..TokenBreakdown::default()
-                    };
-                    rows.extend(usage_row(date, model, tokens, pricing));
-                }
-            }
-        }
-        Ok(None) => {}
-        Err(error) => qlog!(
-            Warn,
-            plugin_tag("cursor"),
-            "could not read T3 Code's saved Grok Build usage: {error}"
-        ),
-    }
-
+    let covered = exports::append(home, start..=latest, pricing, cancel, &mut rows)?;
     let mut seen_runs = std::collections::HashSet::new();
     for db in sdk_stores(home) {
         cancel.check()?;
@@ -284,9 +202,7 @@ pub fn usage_rows(
         };
         for run in runs {
             if !in_window(run.finished)
-                || covered
-                    .get(&run.agent_id)
-                    .is_some_and(|until| run.finished <= *until)
+                || covered.contains(&run.agent_id, run.finished)
                 || !seen_runs.insert(run.run_id)
             {
                 continue;
@@ -433,5 +349,119 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn copies_across_instances_and_cache_generations_are_reconciled_by_session() {
+        let home = tempfile::tempdir().unwrap();
+        let ms = 1_800_000_000_000_i64;
+        let path = home.path().join(T3_USAGE_CACHE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Two real, otherwise identical receipts in one session. A different provider
+        // instance saved the same pair with different receipt IDs and one distinct session.
+        let current = json!({
+            "version": 2, "strings": ["model", "session", "other"],
+            "accounts": {
+                "first": {"untilMs": ms, "records": [
+                    [ms, 0, 1, 10, 20, 0, 5, null, "a"],
+                    [ms, 0, 1, 10, 20, 0, 5, null, "a"],
+                    [ms, 0, 1, 10, 20, 0, 5, null, "b"]
+                ]},
+                "second": {"untilMs": ms, "records": [
+                    [ms, 0, 1, 10, 20, 0, 5, null, "alias-a"],
+                    [ms, 0, 1, 10, 20, 0, 5, null, "alias-b"],
+                    [ms, 0, 2, 10, 20, 0, 5, null, "different-session"]
+                ]},
+                "empty": {"untilMs": ms, "records": []}
+            }
+        });
+        let legacy = json!({
+            "version": 1, "strings": ["session", "model"],
+            "accounts": {"old": {"untilMs": ms, "records": [
+                [ms, 1, 0, 10, 20, 0, 5, 0.1, "renamed"],
+                [ms - 10, 1, 0, 1, 0, 0, 1, null, "legacy-only"],
+                [ms, 1, 0, 10, 0, 0, 5, null, "different-counts"]
+            ]}}
+        });
+        std::fs::write(&path, current.to_string()).unwrap();
+        std::fs::write(home.path().join(exports::EXPORTS[1].0), legacy.to_string()).unwrap();
+        let now = ms as f64 / 1000.0;
+        let read = || {
+            usage_rows(
+                home.path(),
+                now - 10.0,
+                now,
+                &ModelPricing::default(),
+                &CancelToken::new(),
+            )
+            .unwrap()
+        };
+        let rows = read();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            rows.iter().map(|r| r.tokens.total_tokens()).sum::<i64>(),
+            122
+        );
+
+        // Partial replacement of one cache must not hide the other account.
+        std::fs::write(path, "{").unwrap();
+        assert_eq!(read().len(), 3);
+    }
+
+    #[test]
+    fn an_export_does_not_suppress_earlier_runs_in_the_same_session() {
+        let home = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().timestamp() as f64;
+        let ms = (now * 1000.0) as i64;
+        write_cache(
+            home.path(),
+            ms,
+            json!([[ms, 0, 1, 1, 0, 0, 2, null, "export"]]),
+        );
+        let path = home.path().join(T3_USAGE_CACHE);
+        let mut cache: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cache["accounts"]["key"]["sinceMs"] = json!(ms - 20_000);
+        std::fs::write(path, cache.to_string()).unwrap();
+        write_store(
+            home.path(),
+            &[
+                (
+                    "old",
+                    "agent-covered",
+                    "grok-4.7",
+                    now - 60.0,
+                    now - 50.0,
+                    10,
+                ),
+                (
+                    "included",
+                    "agent-covered",
+                    "grok-4.7",
+                    now - 15.0,
+                    now - 10.0,
+                    20,
+                ),
+                (
+                    "other",
+                    "agent-other",
+                    "grok-4.7",
+                    now - 15.0,
+                    now - 10.0,
+                    30,
+                ),
+            ],
+        );
+        let rows = usage_rows(
+            home.path(),
+            now - 90.0,
+            now,
+            &ModelPricing::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let mut outputs = rows.iter().map(|row| row.tokens.output).collect::<Vec<_>>();
+        outputs.sort();
+        assert_eq!(outputs, [2, 10, 30]);
     }
 }

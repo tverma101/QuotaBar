@@ -546,7 +546,9 @@ struct LocalHistoryChangeSchedule: Sendable {
             cursorStores = (uptime, databases)
         }
         let cache = home.appendingPathComponent(".t3/userdata/usage-cursor-account-cache-v2.json")
-        return (cursorStores?.databases ?? []).reduce(Self.modifiedAt(cache)) { newest, database in
+        let legacy = home.appendingPathComponent(".t3/userdata/usage-cursor-account-cache-v1.json")
+        let exported = Self.latest(Self.modifiedAt(cache), Self.modifiedAt(legacy))
+        return (cursorStores?.databases ?? []).reduce(exported) { newest, database in
             Self.latest(newest, Self.sqliteWithSidecarsModifiedAt(database))
         }
     }

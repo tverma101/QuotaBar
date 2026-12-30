@@ -651,6 +651,21 @@ final class LocalHistoryChangeScheduleTests: XCTestCase {
             ),
             []
         )
+
+        let legacy = home.appendingPathComponent(".t3/userdata/usage-cursor-account-cache-v1.json")
+        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeFile(legacy, modifiedAt: start.addingTimeInterval(1_500))
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in self.start.addingTimeInterval(1_200) },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(1_800),
+                uptime: 1_800
+            ),
+            ["cursor"]
+        )
     }
 
     private func emptySources(openCodeDirs: [String] = []) -> LocalHistoryChangeSchedule.Sources {

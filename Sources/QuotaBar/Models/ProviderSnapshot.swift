@@ -62,7 +62,7 @@ struct ProviderSnapshot: Hashable, Sendable, Codable {
     /// nil leaves this portion of quota state untouched in a partial update. An empty array
     /// records that the provider verified there are no account rows to show.
     var accountQuotas: [ProviderAccountQuota]? = nil
-    /// Usage saved on this Mac, sent when the account's own history could not be read. The store
+    /// Usage saved across local instances, independent of the current account's export. The store
     /// takes it before saving and shows it beside saved account history.
     var localFallbackHistory: ProviderUsageHistory? = nil
 

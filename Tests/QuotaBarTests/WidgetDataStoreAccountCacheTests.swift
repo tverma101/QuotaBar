@@ -204,6 +204,19 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
             XCTAssertEqual(try history("cursor", "include").map(\.included), [true])
             XCTAssertEqual(tokens(store), 507)
             XCTAssertThrowsError(try history("claude", "exclude"))
+
+            // The local ledger sees both accounts and one additional SDK run. Neither
+            // account's own usage nor the active plan is replaced by the displayed total.
+            runtime.snapshot.localFallbackHistory = usage(550)
+            _ = await store.refresh(providerID: "cursor", force: true)
+            XCTAssertEqual(tokens(store), 550)
+            XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalTokens, 550)
+            XCTAssertEqual(store.localSnapshots["cursor"]?.usageHistory, usage(7))
+            XCTAssertFalse(store.grokBuildFallback.isNeeded, "a healthy export must not trigger a retry loop")
+            XCTAssertEqual(try history("cursor", "exclude").map(\.included), [false])
+            XCTAssertEqual(tokens(store), 7, "the ledger cannot reintroduce an excluded account")
+            XCTAssertEqual(try history("cursor", "include").map(\.included), [true])
+            XCTAssertEqual(tokens(store), 550)
         }
     }
 
@@ -250,8 +263,35 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
 
         runtime.snapshot = recorded
         _ = await store.refresh(providerID: "cursor", force: true)
-        XCTAssertEqual(tokens(store), 600, "a completed export replaces local usage")
-        XCTAssertNil(makeCache().grokBuildLocalHistoryData())
+        XCTAssertEqual(tokens(store), 860, "a completed export only covers the selected account")
+        XCTAssertFalse(store.grokBuildFallback.isNeeded)
+        XCTAssertEqual(tokens(makeStore()), 860)
+
+        // A shorter local export retains earlier days, even after the active login recovers.
+        runtime.snapshot.localFallbackHistory = usage([("2026-11-28", 80)])
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertEqual(tokens(store), 880)
+        XCTAssertEqual(tokens(makeStore()), 880)
+        XCTAssertEqual(store.localSnapshots["cursor"]?.usageHistory, recorded.usageHistory)
+        XCTAssertFalse(store.grokBuildFallback.isNeeded)
+    }
+
+    func testGrokBuildSupplementPreservesReportedCostCoverageAndUsesTheFullerDay() throws {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        let day = "2026-11-28"
+        let account = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: day, totalTokens: 100, costUSD: 1.5,
+                            reportedCost: ReportedUsageCost(dollars: 0.4, coveredTokens: 90))
+        ]))
+        let supplemental = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: day, totalTokens: 150, costUSD: 2)
+        ]))
+        let ledger = GrokBuildLocalHistory(usage: supplemental, refreshedAt: now)
+        let filled = try XCTUnwrap(ledger.filling([account], now: now).series.daily.first)
+        XCTAssertEqual(filled.totalTokens, 150)
+        XCTAssertEqual(filled.costUSD, 2)
+        XCTAssertEqual(filled.reportedCost, ReportedUsageCost(dollars: 0.4, coveredTokens: 90))
+        XCTAssertEqual(ledger.filling([account, account], now: now).series.daily.first?.totalTokens, 200)
     }
 
     func testLocalGrokBuildFallbackClearsStaleHistoryOutdatedHint() async {

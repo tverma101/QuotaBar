@@ -54,7 +54,8 @@ not replace that message.
 
 ## Spend history
 
-Today, Yesterday, Last 30 Days, and Usage Trend come from Cursor's usage export. QuotaBar requests its current 30-day CSV window, so Usage History can include only the rows Cursor returns in that export. Cached history is stamped with a one-way hash of the selected Cursor account subject or credential; the stamp keeps each account's saved history separate, so a switch never overwrites it. QuotaBar uses exported token counts and shared model pricing to estimate cost locally. Daily estimates keep sub-cent precision as they roll up into longer periods. Only displayed amounts are rounded. Cursor may label Grok Bot work as a product (`grok-bot-*` or legacy `sand-*`) without naming its serving model. QuotaBar keeps those rows in measured token totals, folds them into one **Grok Bot** row in the model breakdown, and does not guess which model ran: their cost stays unpriced, the period's dollar figure shows a lower-bound (≥) marker, and no unknown-model warning fires because the product name is known — only the price is missing. If a future export names the actual model, that model's row is priced normally. A model row no source can price at all still raises the unknown-model warning. The separate Grok Bot quota meter is unaffected. Genuine model rows such as `grok-4.7` continue to count and price normally. Cursor's export may occasionally arrive late, so the newest figures can lag behind current activity. Consecutive routine refreshes within five minutes reuse the last completed export when the account, local day, and pricing are unchanged — including across the short-lived history-scan worker — while **Refresh Now** always downloads a fresh export. If any row is malformed or contains a token count above 1 quadrillion, QuotaBar withholds that refresh's spend export rather than publishing a partial subtotal. A failed download, invalid export schema, or broken CSV structure likewise leaves spend history unavailable for that refresh. Each failure is recorded in the diagnostic log without including the exported usage data.
+QuotaBar requests the current account's 30-day usage export. Each account has its own saved history,
+so switching logins keeps previously recorded usage. QuotaBar uses exported token counts and shared model pricing to estimate cost locally. Daily estimates keep sub-cent precision as they roll up into longer periods. Only displayed amounts are rounded. Cursor may label Grok Bot work as a product (`grok-bot-*` or legacy `sand-*`) without naming its serving model. QuotaBar keeps those rows in measured token totals, folds them into one **Grok Bot** row in the model breakdown, and does not guess which model ran: their cost stays unpriced, the period's dollar figure shows a lower-bound (≥) marker, and no unknown-model warning fires because the product name is known — only the price is missing. If a future export names the actual model, that model's row is priced normally. A model row no source can price at all still raises the unknown-model warning. The separate Grok Bot quota meter is unaffected. Genuine model rows such as `grok-4.7` continue to count and price normally. Cursor's export may occasionally arrive late, so the newest figures can lag behind current activity. Consecutive routine refreshes within five minutes reuse the last completed export when the account, local day, and pricing are unchanged — including across the short-lived history-scan worker — while **Refresh Now** always downloads a fresh export. If any row is malformed or contains a token count above 1 quadrillion, QuotaBar withholds that refresh's spend export rather than publishing a partial subtotal. A failed download, invalid export schema, or broken CSV structure likewise leaves spend history unavailable for that refresh. Each failure is recorded in the diagnostic log without including the exported usage data.
 
 The export only reaches back 30 days, so QuotaBar keeps the older days it has already recorded, separately for each account. If a refresh cannot find your login, or you switch accounts, its usage stays on the Grok Build card. Grok Build is always one card and one row in Total Spend and Usage History: limits come from the account you are signed in to, and usage covers every account you have used. To leave out the earlier accounts, run `quotabar customize history "grok build" exclude`. Usage saved under a login that doesn't name its account stays out until a refresh verifies that login again, because it could be counted twice.
 
@@ -64,15 +65,18 @@ In Usage History, Reported Only uses dollar amounts supplied in the export's Cos
 
 ### Usage Without a Sign-In
 
-When Grok Build's sign-in or usage export is unavailable, QuotaBar still shows usage saved on this
-computer. It reads the copy of your usage that T3 Code keeps and the runs recorded by the Cursor
-SDK in `~/.cursor/projects`. A run already in T3 Code's copy is counted once. Cost is estimated
-with the same model pricing.
+On macOS, QuotaBar also checks both generations of T3 Code's saved account exports and Cursor SDK
+runs in `~/.cursor/projects`. This includes older days and activity on a second Grok Build account,
+even when the current login works. Shared requests are counted once across provider instances. An SDK
+run is skipped when the export already covers that session and time.
 
-On macOS, this usage fills in days that saved history doesn't cover or covers only in part. It
-updates when those files change and gives way once a usage export succeeds again. On Windows and
-Linux, the card shows that local usage with a notice. Without it, QuotaBar falls back to estimates
-from agent transcripts. Plan limits still need a working sign-in.
+For each day the card uses the larger of the combined saved accounts and the local total. It never
+adds those two overlapping totals. If you exclude a saved account, QuotaBar also leaves out the
+machine-wide copy because it can contain that account. Local costs are estimates. Reported Only
+keeps the amounts and token coverage supplied by the account export.
+
+On Windows and Linux, local usage is a fallback when the export is unavailable. Without it,
+QuotaBar falls back to estimates from agent transcripts. Plan limits still need a working sign-in.
 
 ## Token Speed
 

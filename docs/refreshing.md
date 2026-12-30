@@ -142,7 +142,9 @@ checkpoints. A database or journal change triggers a source
 read. Antigravity applies current prices and local dates when it builds history.
 Cursor reuses its completed 30-day spend export for five minutes across routine refreshes —
 including between scan-worker processes — when the account, local day, and pricing are
-unchanged. Refresh Now always downloads a fresh export.
+unchanged. Refresh Now always downloads a fresh export. Grok Build checks saved account exports
+and local SDK runs separately. Changes to either source can update the combined totals while the
+current account's export is still cached.
 
 Claude and Codex cache entries also remember which account produced them. If you swap the account
 signed in at the provider's default home between launches, the previous account's cached values are
