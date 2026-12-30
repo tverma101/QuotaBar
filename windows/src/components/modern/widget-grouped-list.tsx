@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { ChevronDown, Loader2, RotateCw, TriangleAlert } from "lucide-react"
 import type { PluginMeta, PluginOutput } from "@/lib/plugin-types"
 import type { DisplayMode } from "@/lib/settings"
@@ -9,11 +9,18 @@ import type { WidgetData } from "@/lib/widget-data"
 import { placeholderWidgetData } from "@/lib/widget-data"
 import { descriptorLabel } from "@/lib/metric-registry"
 import { cn } from "@/lib/utils"
+import { CopyUsageCard } from "@/components/modern/copy-usage-card"
+import { meterFillFraction, meterSeverity, meterState } from "@/lib/meter-state"
+import { displayMetricLabel } from "@/lib/metric-display"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+import type { ShareRow } from "@/lib/usage-share-card"
 
 export type ProviderGroupStatus = "ready" | "loading" | "error"
 
 export type ProviderWidgetGroup = {
   pluginId: string
+  /** Why live data is missing or stale, such as a rate limit. */
+  warning?: string | null
   name: string
   instanceLabel?: string
   iconUrl?: string
@@ -40,6 +47,7 @@ type WidgetGroupedListProps = {
   displayMode?: DisplayMode
   nowMs?: number
   onRefreshPlugin?: (pluginId: string) => void
+  onToggleResetTime?: () => void
   onFocusProvider?: (pluginId: string) => void
   onOpenCustomize?: () => void
 }
@@ -51,6 +59,7 @@ export function WidgetGroupedList({
   displayMode,
   nowMs,
   onRefreshPlugin,
+  onToggleResetTime,
   onFocusProvider,
   onOpenCustomize,
 }: WidgetGroupedListProps) {
@@ -82,6 +91,7 @@ export function WidgetGroupedList({
           displayMode={displayMode}
           nowMs={nowMs}
           onRefreshPlugin={onRefreshPlugin}
+          onToggleResetTime={onToggleResetTime}
           onFocusProvider={onFocusProvider}
           index={index}
         />
@@ -96,6 +106,7 @@ function MetricRows({
   displayMode,
   nowMs,
   onRefreshPlugin,
+  onToggleResetTime,
   previousIsText = false,
 }: {
   metrics: WidgetData[]
@@ -103,6 +114,7 @@ function MetricRows({
   displayMode?: DisplayMode
   nowMs?: number
   onRefreshPlugin?: (pluginId: string) => void
+  onToggleResetTime?: () => void
   previousIsText?: boolean
 }) {
   return metrics.map((m, i) => {
@@ -118,6 +130,7 @@ function MetricRows({
         nowMs={nowMs}
         condensedTop={isText && prevText}
         onRefreshPlugin={onRefreshPlugin}
+        onToggleResetTime={onToggleResetTime}
       />
     )
   })
@@ -129,6 +142,7 @@ function ProviderSection({
   displayMode,
   nowMs,
   onRefreshPlugin,
+  onToggleResetTime,
   onFocusProvider,
   index = 0,
 }: {
@@ -137,12 +151,30 @@ function ProviderSection({
   displayMode?: DisplayMode
   nowMs?: number
   onRefreshPlugin?: (pluginId: string) => void
+  onToggleResetTime?: () => void
   onFocusProvider?: (pluginId: string) => void
   index?: number
 }) {
   const [expanded, setExpanded] = useState(false)
+  const showIdentity = useAppPreferencesStore((state) => state.showAccountIdentity)
   const last = group.metrics[group.metrics.length - 1]
   const lastIsText = Boolean(last && !last.bounded && last.kind !== "barChart")
+  const shareRows = [...group.metrics, ...(expanded ? group.onDemandMetrics : [])].flatMap<ShareRow>((metric) => {
+    if (metric.loading || !metric.textValue) return []
+    const label = displayMetricLabel(metric.label)
+    if (metric.bounded && metric.used != null && metric.limit != null) {
+      const severity = meterSeverity(meterState(metric, nowMs))
+      return [{
+        label, value: metric.textValue, detail: metric.textSecondary ?? undefined,
+        bar: { fraction: meterFillFraction(metric, displayMode ?? "left"),
+          color: severity === "critical" ? "#e6575c" : severity === "warning" ? "#d18b19" : "#4987e7" },
+      }]
+    }
+    // Only export quantities from text rows. Provider messages and identity labels can contain account data.
+    return /^(?:[≥~]\s*)?(?:[$€£¥]\s*)?[\d.,]+\s*[KMBT]?\s*(?:tokens?|credits?|hours?|available)?(?:\s*·\s*[\d.,]+\s*[KMBT]?\s*tokens?)?$/i.test(metric.textValue)
+      ? [{ label, value: metric.textValue }]
+      : []
+  })
 
   return (
     <section
@@ -164,11 +196,7 @@ function ProviderSection({
             {group.plan}
           </span>
         ) : null}
-        {group.instanceLabel ? (
-          <span className="min-w-0 max-w-[120px] truncate rounded-full bg-control px-2 py-px text-[10px] font-medium text-muted-foreground">
-            {group.instanceLabel}
-          </span>
-        ) : null}
+        {group.instanceLabel ? <ProviderAccountName label={group.instanceLabel} showIdentity={showIdentity} /> : null}
         {group.status === "loading" ? (
           <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="Refreshing" />
         ) : null}
@@ -190,11 +218,23 @@ function ProviderSection({
             ) : null}
           </>
         ) : null}
+        {group.status !== "error" && shareRows.length > 0 ? (
+          <CopyUsageCard label={`Copy ${group.name} Screenshot`} card={() => ({
+            title: group.name,
+            subtitle: useAppPreferencesStore.getState().showAccountIdentity ? group.instanceLabel : undefined,
+            rows: shareRows,
+          })} />
+        ) : null}
       </header>
       <GroupCard className={compact ? "py-[3px]" : "py-[5px]"}>
         {group.status === "error" && group.error ? (
           <p className={cn("px-[14px] text-muted-foreground", compact ? "py-[4px] text-[11px]" : "py-[6px] text-[12px]")} role="alert">
             {group.error}
+          </p>
+        ) : null}
+        {group.warning && group.status !== "error" ? (
+          <p className={cn("px-[14px] text-muted-foreground", compact ? "py-[4px] text-[11px]" : "py-[6px] text-[12px]")} role="status">
+            {group.warning}
           </p>
         ) : null}
         <MetricRows
@@ -203,6 +243,7 @@ function ProviderSection({
           displayMode={displayMode}
           nowMs={nowMs}
           onRefreshPlugin={onRefreshPlugin}
+          onToggleResetTime={onToggleResetTime}
         />
         {expanded ? (
           <MetricRows
@@ -211,6 +252,7 @@ function ProviderSection({
             displayMode={displayMode}
             nowMs={nowMs}
             onRefreshPlugin={onRefreshPlugin}
+            onToggleResetTime={onToggleResetTime}
             previousIsText={lastIsText}
           />
         ) : null}
@@ -230,6 +272,32 @@ function ProviderSection({
         ) : null}
       </GroupCard>
     </section>
+  )
+}
+
+function ProviderAccountName({ label, showIdentity }: { label: string; showIdentity: boolean }) {
+  const [revealed, setRevealed] = useState(false)
+  useEffect(() => {
+    if (!revealed) return
+    const hide = () => setRevealed(false)
+    const timer = window.setTimeout(hide, 5000)
+    window.addEventListener("blur", hide)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener("blur", hide)
+    }
+  }, [revealed])
+  const className = "min-w-0 max-w-[120px] truncate rounded-full bg-control px-2 py-px text-[10px] font-medium text-muted-foreground"
+  if (showIdentity) return <span className={className}>{label}</span>
+  return (
+    <button type="button" className={cn(className, "hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring")}
+      aria-label={revealed ? `${label}. Hide Account Name` : "Reveal Account Name"}
+      aria-pressed={revealed} onClick={(event) => {
+        event.stopPropagation()
+        setRevealed((value) => !value)
+      }}>
+      {revealed ? label : "Account"}
+    </button>
   )
 }
 
@@ -321,6 +389,7 @@ export function buildProviderWidgetGroups(args: {
         plan: state?.data?.plan,
         status,
         error,
+        warning: state?.data?.warning ?? null,
         metrics,
         onDemandMetrics,
       }

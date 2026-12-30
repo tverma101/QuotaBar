@@ -170,19 +170,8 @@ extension HTTPClientError: CategorizedError {
 extension AntigravityError: CategorizedError {
     var errorCategory: ErrorCategory {
         switch self {
-        case .notSignedIn: .notLoggedIn
         // Like a missing sign-in, it is a setup state rather than a failure.
         case .noLocalHistory: .notLoggedIn
-        case .credentialStoreUnreadable: .credentialAccess
-        // Same category as an unreadable store — both are "macOS would not give us the item" — but
-        // the remedy differs, which the message now carries.
-        case .credentialPermissionRequired: .credentialAccess
-        case .invalidCredentialData: .authInvalid
-        case .oauthClientConfigurationInvalid: .authInvalid
-        case .authExpired: .authExpired
-        case .accessDenied: .http4xx
-        case .quotaEndpointUnavailable: .notAvailable
-        case .unavailable: .network
         }
     }
 }

@@ -80,4 +80,22 @@ describe("buildProviderWidgetGroups", () => {
     expect(group.metrics.map((row) => row.metricId)).toEqual([requests, credits])
     expect(group.onDemandMetrics).toEqual([])
   })
+
+  it("carries the provider warning to the dashboard card", () => {
+    const groups = buildProviderWidgetGroups({
+      placedMetricIds: [metricId("cursor:work", "Credits")],
+      providerOrder: ["cursor:work"],
+      metricOrderByProvider: {},
+      widgetDataById: new Map(),
+      getMeta: () => cursorMeta,
+      getState: () => ({
+        data: { providerId: "cursor:work", displayName: "Cursor", iconUrl: "", lines: [], warning: "Rate limited" },
+        loading: false,
+        error: null,
+        lastManualRefreshAt: null,
+        lastUpdatedAt: null,
+      }),
+    })
+    expect(groups[0]?.warning).toBe("Rate limited")
+  })
 })

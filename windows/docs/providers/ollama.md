@@ -17,13 +17,15 @@ Ollama documents per-request generation metrics such as `prompt_eval_count`, `ev
 
 ## Authentication
 
-The plugin tries credentials in this order:
+An explicitly saved account API key uses the API endpoints on its own, including for the base account. If it is missing on an additional account, or the API rejects it or provides no usage, QuotaBar reports an error rather than borrowing another account's browser session or environment key.
+
+For the base account with no saved API key, the plugin tries machine credentials in this order:
 
 1. `OLLAMA_SESSION_COOKIE`: raw `__Secure-session` value.
 2. `OLLAMA_COOKIE`: full Cookie header containing `__Secure-session=...`.
 3. macOS Keychain item `OpenUsage Ollama Session` for the current user.
 4. macOS Keychain item `OpenUsage Ollama Cookie` for the current user.
-5. Firefox or LibreWolf `cookies.sqlite` when signed in to `ollama.com`.
+5. Firefox or LibreWolf `cookies.sqlite` when signed in to `ollama.com` (checking `%APPDATA%\Mozilla\Firefox\Profiles` and `%APPDATA%\LibreWolf\Profiles` on Windows).
 
 Manual Keychain setup:
 
@@ -31,7 +33,7 @@ Manual Keychain setup:
 security add-generic-password -U -a "$(id -un)" -s "OpenUsage Ollama Session" -w "PASTE_SESSION_COOKIE"
 ```
 
-If Ollama later ships `GET /api/account/usage`, the plugin can use it with `OLLAMA_API_KEY` when no settings-page cookie is available. Today that endpoint is expected to be absent, so `/settings` is the primary source.
+When no settings-page cookie is available, the base account can try the API with `OLLAMA_API_KEY`. The API path checks `GET /api/balance` followed by `GET /api/account/usage`.
 
 ## Data Mapping
 
@@ -59,3 +61,5 @@ Settings HTML is parsed for:
 | Network failure | `Could not reach ollama.com. Check your connection.` |
 
 This plugin never sends prompt text or model requests. It only reads the account settings page.
+
+For legacy credit windows, a missing or nonnumeric used fraction does not override a valid remaining percentage. A measured zero is still treated as zero.

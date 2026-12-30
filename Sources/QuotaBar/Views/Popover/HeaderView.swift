@@ -57,6 +57,11 @@ struct HeaderView: View {
 
     @ViewBuilder
     private var menuItems: some View {
+        Button {
+            MenuHostSafeNavigation.afterMenuDismiss { layout.showsQuickActions = true }
+        } label: {
+            Label("Quick Actions    ⌘K", systemImage: "magnifyingglass")
+        }
         shareScreenshotMenu
 
         Divider()

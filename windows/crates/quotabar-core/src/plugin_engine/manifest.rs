@@ -300,6 +300,19 @@ mod tests {
     }
 
     #[test]
+    fn bundled_cursor_nightly_loads_the_matching_cursor_mark() {
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let stable = load_single_plugin(&plugins.join("cursor")).expect("Cursor plugin");
+        let nightly = load_single_plugin(&plugins.join("cursor-nightly")).expect("Cursor Nightly plugin");
+        assert_eq!(stable.manifest.id, "cursor");
+        assert_eq!(nightly.manifest.id, "cursor-nightly");
+        assert!(nightly.icon_data_url.starts_with("data:image/svg+xml;base64,"));
+        assert_eq!(nightly.icon_data_url, stable.icon_data_url);
+        assert_eq!(nightly.manifest.brand_color.as_deref(), Some("#E85D3A"));
+        assert_ne!(stable.manifest.brand_color, nightly.manifest.brand_color);
+    }
+
+    #[test]
     fn sanitize_plugin_links_filters_invalid_entries() {
         let links = vec![
             PluginLink {

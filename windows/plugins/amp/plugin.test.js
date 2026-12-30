@@ -69,6 +69,66 @@ describe("amp plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Amp not installed")
   })
 
+  it("accepts a standalone AMP_API_KEY without a CLI secrets file", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "amp", baseProviderId: "amp" }
+    ctx.host.env.get.mockImplementation(name => name === "AMP_API_KEY" ? "  fixture-env-key  " : null)
+    ctx.host.fs.exists = vi.fn(() => false)
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-env-key")
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+  })
+
+  it("uses AMP_API_KEY before the saved CLI account", async () => {
+    const ctx = makeCtx()
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.env.get.mockImplementation(name => name === "AMP_API_KEY" ? "fixture-env-key" : null)
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-env-key")
+  })
+
+  it("keeps the CLI key when AMP_API_KEY is blank", async () => {
+    const ctx = makeCtx()
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.env.get.mockReturnValue("  ")
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-base-key")
+  })
+
+  it.each(["amp", "amp:work"])("uses the explicit saved key first for %s", async (instanceId) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId, baseProviderId: "amp" }
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.fs.exists = vi.fn(() => true)
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    ctx.util.providerApiKey = vi.fn(() => "fixture-explicit-key")
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-explicit-key")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+  })
+
+  it("does not borrow env or CLI credentials for an extra account with no saved key", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "amp:work", baseProviderId: "amp" }
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.fs.exists = vi.fn(() => true)
+    ctx.host.fs.readText = vi.fn(() => JSON.stringify({ [SECRETS_KEY]: "fixture-base-key" }))
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    ctx.util.providerApiKey = vi.fn(() => null)
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Amp API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
   // --- API request ---
 
   it("sends POST with Bearer auth to api/internal", async () => {
@@ -375,5 +435,41 @@ describe("amp plugin", () => {
     var result = plugin.probe(ctx)
     expect(result.lines[0].limit).toBe(2000)
     expect(result.lines[0].used).toBeCloseTo(999.50, 2)
+  })
+
+  it("keeps an explicit missing AMP_DATA_DIR isolated from default secrets", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.env.get.mockImplementation(name => name === "AMP_DATA_DIR" ? "D:\\Missing" : null)
+    ctx.host.fs.writeText("~/.local/share/amp/secrets.json", JSON.stringify({ [SECRETS_KEY]: "fixture-other" }))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("loads secrets from AMP_DATA_DIR and Windows LOCALAPPDATA paths", async () => {
+    var ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "LOCALAPPDATA" ? "C:\\Users\\Alice\\AppData\\Local" : null
+    )
+    var obj = {}
+    obj[SECRETS_KEY] = "win-local-key"
+    ctx.host.fs.writeText("C:\\Users\\Alice\\AppData\\Local/amp/secrets.json", JSON.stringify(obj))
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    var plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer win-local-key")
+
+    var ctxOverride = makeCtx()
+    ctxOverride.host.env.get.mockImplementation((name) =>
+      name === "AMP_DATA_DIR" ? "D:\\AmpData" : null
+    )
+    var obj2 = {}
+    obj2[SECRETS_KEY] = "env-override-key"
+    ctxOverride.host.fs.writeText("D:\\AmpData/secrets.json", JSON.stringify(obj2))
+    ctxOverride.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    plugin.probe(ctxOverride)
+    expect(ctxOverride.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer env-override-key")
   })
 })

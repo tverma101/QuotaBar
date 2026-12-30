@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
+import { setLocaleFormatContext } from "@/lib/locale-format"
 import {
   claimBannerText,
   creditIdForExpiry,
+  formatExpiryTime,
   isCodexResetClaimPlugin,
   outcomeFromConsume,
   parseAvailableCount,
@@ -70,6 +72,24 @@ describe("isCodexResetClaimPlugin", () => {
     expect(isCodexResetClaimPlugin("claude")).toBe(false)
     expect(isCodexResetClaimPlugin("claude:personal")).toBe(false)
     expect(isCodexResetClaimPlugin(undefined)).toBe(false)
+  })
+})
+
+describe("formatExpiryTime", () => {
+  it("uses the app language for expiry times", () => {
+    setLocaleFormatContext({ appLocale: "de", displayCurrency: "auto" })
+    try {
+      const iso = new Date(2026, 6, 12, 15, 45, 0).toISOString()
+      const expected = new Intl.DateTimeFormat("de", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(Date.parse(iso))
+      expect(formatExpiryTime(iso, Date.parse("2026-07-01T00:00:00.000Z"))).toBe(expected)
+    } finally {
+      setLocaleFormatContext({ appLocale: "auto", displayCurrency: "auto" })
+    }
   })
 })
 

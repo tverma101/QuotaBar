@@ -14,17 +14,19 @@ import { useTranslatedSettingsOptions } from "@/hooks/use-translated-settings-op
 import { PANEL_STYLES, SHADOW_COLORS } from "@/lib/modern-appearance"
 import { USAGE_ALERT_SOUND_OPTIONS } from "@/lib/settings"
 import type { SettingsPageProps } from "@/pages/settings"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
+import { SpendPeriodSettings } from "./spend-period-settings"
 
 const titled = <Value extends string>(values: readonly Value[]) =>
   values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
 
 export function GeneralPage({
   startOnLogin, onStartOnLoginChange, startOnLoginError, startHidden, onStartHiddenChange,
-  globalShortcut, onGlobalShortcutChange,
+  globalShortcut, onGlobalShortcutChange, updateStatus, onUpdateCheck, onUpdateInstall,
 }: SettingsPageProps) {
   const { t } = useTranslation()
   const platform = usePlatform()
-  const update = useAlwaysUpdateSetting()
+  const update = useAlwaysUpdateSetting(platform, updateStatus)
   const [shortcutError, setShortcutError] = useState<string | null>(null)
   return (
     <SettingsGroup title={t("modern.settingsPages.general.title")}>
@@ -36,9 +38,15 @@ export function GeneralPage({
       {update.available ? (
         <>
           <SettingsSwitchRow label="Always Update" checked={update.alwaysUpdate === true}
-            disabled={update.alwaysUpdate === null} onChange={(value) => void update.onChange(value)} />
+            disabled={update.saving || update.alwaysUpdate === null} onChange={(value) => void update.onChange(value)} />
           <SettingsCaption>Installs new versions while the window is closed, then restarts in the tray.</SettingsCaption>
           <SettingsNotice error>{update.error}</SettingsNotice>
+          {update.ready && onUpdateInstall ? (
+            <SettingsButton onClick={onUpdateInstall}>{t("appUpdate.install")}</SettingsButton>
+          ) : onUpdateCheck ? (
+            <SettingsButton disabled={update.busy} onClick={onUpdateCheck}>{t("appUpdate.check")}</SettingsButton>
+          ) : null}
+          <SettingsNotice error={update.note?.error}>{update.note?.text}</SettingsNotice>
         </>
       ) : null}
       <SettingsRow label="Global Shortcut">
@@ -92,6 +100,11 @@ export function UsagePage({
   const options = useTranslatedSettingsOptions()
   const { currencyOptions } = useLanguageRegionOptions()
   const { showTotalSpend, onTotalSpendChange } = useDisplayOptions()
+  const alwaysShowPacing = useUsagePresentationStore((state) => state.alwaysShowPacing)
+  const setAlwaysShowPacing = useUsagePresentationStore((state) => state.setAlwaysShowPacing)
+  const showTurnedOffUsage = useUsagePresentationStore((state) => state.showTurnedOffUsage)
+  const setShowTurnedOffUsage = useUsagePresentationStore((state) => state.setShowTurnedOffUsage)
+  const [failed, setFailed] = useState<string | null>(null)
   return (
     <SettingsGroup title={t("modern.settingsPages.usage.title")}>
       <SettingsSelectRow label={t("settings.rows.showUsageAs")} value={displayMode} options={options.displayModeOptions} onChange={onDisplayModeChange} />
@@ -101,9 +114,25 @@ export function UsagePage({
           { value: "absolute" as const, label: t("settings.rows.exactTime") },
         ]} />
       <SettingsSelectRow label={t("settings.rows.refreshEvery")} value={autoUpdateInterval} options={options.autoUpdateOptions} onChange={onAutoUpdateIntervalChange} />
+      <SettingsSwitchRow label="Always Show Pacing" checked={alwaysShowPacing} onChange={(value) => {
+        setFailed(null)
+        void setAlwaysShowPacing(value).catch((error) => {
+          console.error("Save Always Show Pacing:", error)
+          setFailed("Couldn’t save Always Show Pacing.")
+        })
+      }} />
       <SettingsSelectRow label={t("settings.rows.currency")} value={displayCurrency} options={currencyOptions} onChange={onDisplayCurrencyChange} />
       {displayCurrency === "auto" ? <SettingsCaption>{t("settings.languageRegion.currencyAutoHint")}</SettingsCaption> : null}
       <SettingsSwitchRow label="Show Total Spend" checked={showTotalSpend} onChange={(value) => void onTotalSpendChange(value)} />
+      {showTotalSpend && <SpendPeriodSettings />}
+      <SettingsSwitchRow label="Show Turned-Off Providers" checked={showTurnedOffUsage} onChange={(value) => {
+        setFailed(null)
+        void setShowTurnedOffUsage(value).catch((error) => {
+          console.error("Save Show Turned-Off Providers:", error)
+          setFailed("Couldn’t save Show Turned-Off Providers.")
+        })
+      }} />
+      <SettingsNotice error>{failed}</SettingsNotice>
     </SettingsGroup>
   )
 }

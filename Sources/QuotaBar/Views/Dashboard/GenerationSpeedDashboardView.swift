@@ -8,9 +8,7 @@ struct GenerationSpeedDashboardView: View {
     @AppStorage(GenerationSpeedPeriodSettings.slotKey) private var slotRaw = 0
     @AppStorage(GenerationSpeedPeriodSettings.key) private var settingsData = Data()
     @State private var highlighted: GenerationSpeedReport.Section.ID?
-    @State private var handledRefreshRequest = 0
     @State private var editingSlot: GenerationSpeedPeriodSlot?
-    @State private var analyticsCache = AnalyticsCache()
     private let store = GenerationSpeedStore.shared
 
     private var slot: GenerationSpeedPeriodSlot {
@@ -22,22 +20,19 @@ struct GenerationSpeedDashboardView: View {
             ?? GenerationSpeedPeriodSettings()
     }
 
-    private var selection: SpendPeriodSettings.Selection { settings[slot] }
-
     var body: some View {
-        let orderedIDs = layout.orderedProviderIDs()
+        let orderedIDs = layout.presentedProviderIDs()
         let enabledIDs = Set(orderedIDs.filter { layout.isProviderEnabled($0) })
+        let providers = orderedIDs.compactMap { layout.registry.provider(id: $0) }
         let enabledSources = Self.enabledSources(for: enabledIDs)
         let settings = self.settings
         let selection = settings[slot]
         let historyDays = settings.historyDays
         let sections = GenerationSpeedReport.visibleSections(
             for: store.report,
-            enabledProviderIDs: enabledIDs,
-            orderedProviderIDs: orderedIDs,
-            selection: selection
+            providers: providers,
+            enabledProviderIDs: enabledIDs
         )
-        let analyticsByID = cachedAnalytics(for: sections, report: store.report, selection: selection)
         ScrollViewReader { proxy in
             PopoverScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -72,7 +67,7 @@ struct GenerationSpeedDashboardView: View {
                         report: store.report,
                         selection: selection,
                         sections: sections,
-                        analyticsByID: analyticsByID,
+                        analyticsCache: store.analyticsCache,
                         isLoading: store.isLoading,
                         highlighted: highlighted
                     )
@@ -101,11 +96,9 @@ struct GenerationSpeedDashboardView: View {
                 guard layout.screen == .generationSpeed else { return }
                 GenerationSpeedPeriodSettings.migrateLegacySlot()
                 UserDefaults.standard.set(true, forKey: GenerationSpeedStore.visitedKey)
-                let force = store.refreshRequest != handledRefreshRequest
-                handledRefreshRequest = store.refreshRequest
                 let homes = container.codexAccounts.registeredHomes
                 let required = Set(enabledSources)
-                await store.load(force: force, requiredSources: required, requiredDays: historyDays) {
+                await store.load(force: false, requiredSources: required, requiredDays: historyDays) {
                     try await GenerationSpeedScanner(
                         codexHomes: homes,
                         enabledSources: enabledSources,
@@ -113,17 +106,18 @@ struct GenerationSpeedDashboardView: View {
                         includePoints: true
                     ).scan()
                 }
-                if let section = store.focusedSection, !Task.isCancelled { focus(section, proxy: proxy) }
+                guard let report = store.report, store.focusedProviderID != nil, !Task.isCancelled else { return }
+                let loadedSections = GenerationSpeedReport.visibleSections(
+                    for: report, providers: providers, enabledProviderIDs: enabledIDs
+                )
+                // Let SwiftUI commit newly-loaded LazyVStack cards before scrolling to one below the fold.
+                try? await Task.sleep(for: .milliseconds(30))
+                guard !Task.isCancelled else { return }
+                focus(in: loadedSections, proxy: proxy, selection: selection)
             }
-            .onChange(of: store.focusedSection) { _, section in
-                if let section, store.report != nil { focus(section, proxy: proxy) }
-            }
-            .onChange(of: AnalyticsCacheKey(
-                scannedAt: store.report?.scannedAt,
-                selection: selection,
-                sectionIDs: sections.map(\.id)
-            ), initial: true) { _, key in
-                analyticsCache.update(key: key, sections: sections, now: store.report?.scannedAt ?? Date())
+            .onChange(of: store.focusedProviderID) { _, _ in
+                guard store.report != nil else { return }
+                focus(in: sections, proxy: proxy, selection: selection)
             }
         }
     }
@@ -165,52 +159,6 @@ struct GenerationSpeedDashboardView: View {
         return GenerationSpeedReport.enabledSourceKeys(for: enabledProviderIDs, includePi: includePi)
     }
 
-    private func cachedAnalytics(
-        for sections: [GenerationSpeedReport.Section],
-        report: GenerationSpeedReport?,
-        selection: SpendPeriodSettings.Selection
-    ) -> [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics] {
-        let key = AnalyticsCacheKey(
-            scannedAt: report?.scannedAt,
-            selection: selection,
-            sectionIDs: sections.map(\.id)
-        )
-        if analyticsCache.key == key { return analyticsCache.values }
-        return AnalyticsCache.compute(sections: sections, selection: selection, now: report?.scannedAt ?? Date())
-    }
-
-    private struct AnalyticsCacheKey: Equatable {
-        var scannedAt: Date?
-        var selection: SpendPeriodSettings.Selection
-        var sectionIDs: [GenerationSpeedReport.Section.ID]
-    }
-
-    private struct AnalyticsCache {
-        var key: AnalyticsCacheKey?
-        var values: [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics] = [:]
-
-        mutating func update(key: AnalyticsCacheKey, sections: [GenerationSpeedReport.Section], now: Date) {
-            guard self.key != key else { return }
-            self.key = key
-            values = Self.compute(sections: sections, selection: key.selection, now: now)
-        }
-
-        static func compute(
-            sections: [GenerationSpeedReport.Section],
-            selection: SpendPeriodSettings.Selection,
-            now: Date
-        ) -> [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics] {
-            var map: [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics] = [:]
-            map.reserveCapacity(sections.count)
-            for section in sections {
-                if let reading = section.reading {
-                    map[section.id] = GenerationSpeedAnalytics(reading: reading, selection: selection, now: now)
-                }
-            }
-            return map
-        }
-    }
-
     private struct ScanTrigger: Hashable {
         var isActive: Bool
         var request: Int
@@ -218,11 +166,26 @@ struct GenerationSpeedDashboardView: View {
         var historyDays: Int
     }
 
-    /// Scrolls a source's card into view and outlines it briefly.
-    private func focus(_ section: GenerationSpeedReport.Section.ID, proxy: ScrollViewProxy) {
-        store.focusedSection = nil
+    /// Prefer the provider's section with timing in the selected period when it also has a quiet section.
+    private func focus(
+        in sections: [GenerationSpeedReport.Section],
+        proxy: ScrollViewProxy,
+        selection: SpendPeriodSettings.Selection
+    ) {
+        guard let providerID = store.focusedProviderID else { return }
+        let matches = sections.filter { $0.dashboardProviderID == providerID }
+        let timedSection = matches.first {
+            guard let reading = $0.reading else { return false }
+            return selection.hasSamples(in: reading, now: store.report?.scannedAt ?? Date())
+        }
+        guard let section = (timedSection ?? matches.first)?.id else { return }
+        store.focusedProviderID = nil
         withAnimation(Motion.spring) {
-            proxy.scrollTo(section, anchor: .top)
+            if timedSection == nil {
+                proxy.scrollTo(GenerationSpeedResults.otherProvidersID, anchor: .top)
+            } else {
+                proxy.scrollTo(section, anchor: .top)
+            }
             highlighted = section
         }
         Task { @MainActor in
@@ -233,60 +196,58 @@ struct GenerationSpeedDashboardView: View {
 }
 
 struct GenerationSpeedResults: View {
+    static let otherProvidersID = "token-speed-other-providers"
+
+    private struct TimedSection: Identifiable {
+        let section: GenerationSpeedReport.Section
+        let reading: GenerationSpeedReading
+        var id: GenerationSpeedReport.Section.ID { section.id }
+    }
+
     let report: GenerationSpeedReport?
     let selection: SpendPeriodSettings.Selection
     var sections: [GenerationSpeedReport.Section]?
-    var analyticsByID: [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics]?
+    var analyticsCache = GenerationSpeedAnalyticsCache()
     var isLoading = false
     var highlighted: GenerationSpeedReport.Section.ID?
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-
-    private struct Entry: Identifiable {
-        let section: GenerationSpeedReport.Section
-        let analytics: GenerationSpeedAnalytics?
-        var id: GenerationSpeedReport.Section.ID { section.id }
-    }
+    @State private var showsOtherProviders = false
 
     var body: some View {
         let now = report?.scannedAt ?? Date()
         let resolvedSections = sections ?? GenerationSpeedReport.sections(for: report)
-        let entries = resolvedSections.map { section in
-            Entry(
-                section: section,
-                analytics: analyticsByID?[section.id] ?? section.reading.map {
-                    GenerationSpeedAnalytics(reading: $0, selection: selection, now: now)
-                }
-            )
+        let active = resolvedSections.compactMap { section -> TimedSection? in
+            guard let reading = section.reading, selection.hasSamples(in: reading, now: now) else { return nil }
+            return TimedSection(section: section, reading: reading)
         }
-        let active = entries.filter { $0.analytics?.hasResponses == true }
-        let quiet = entries.filter { $0.analytics?.hasResponses != true }
-        VStack(alignment: .leading, spacing: density.sectionSpacing) {
+        let activeIDs = Set(active.map(\.id))
+        let quiet = resolvedSections.filter { !activeIDs.contains($0.id) }
+        LazyVStack(alignment: .leading, spacing: density.sectionSpacing) {
             if report == nil {
                 placeholder
             } else if active.isEmpty {
                 emptyState(for: resolvedSections)
             }
-            ForEach(active) { entry in
-                if let analytics = entry.analytics {
-                    GenerationSpeedProviderCard(
-                        section: entry.section,
-                        analytics: analytics,
-                        selection: selection,
-                        isHighlighted: highlighted == entry.id,
-                        density: density
-                    )
-                    .id(entry.id)
-                }
+            ForEach(active) { timed in
+                GenerationSpeedTimedCard(
+                    section: timed.section,
+                    reading: timed.reading,
+                    selection: selection,
+                    now: now,
+                    analyticsCache: analyticsCache,
+                    isHighlighted: highlighted == timed.id,
+                    density: density
+                )
+                .id(timed.id)
             }
             if report != nil, !quiet.isEmpty {
                 quietSources(quiet)
+                    .id(Self.otherProvidersID)
             }
-            if !active.isEmpty {
-                Text("Rates use timed output tokens. Speeds marked incl. wait count waiting too, so they read lower.")
-                    .font(.system(size: density.supportingPointSize - 1))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
+        }
+        .onChange(of: highlighted, initial: true) { _, id in
+            if let id, quiet.contains(where: { $0.id == id }) {
+                showsOtherProviders = true
             }
         }
     }
@@ -326,36 +287,77 @@ struct GenerationSpeedResults: View {
     }
 
     /// Sources with nothing timed in this period, each with why.
-    private func quietSources(_ entries: [Entry]) -> some View {
+    private func quietSources(_ sections: [GenerationSpeedReport.Section]) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            ForEach(entries) { entry in
-                HStack(spacing: 8) {
-                    GenerationSpeedSourceIcon(section: entry.section)
-                        .frame(width: 14, height: 14)
-                    Text(entry.section.title)
-                        .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(status(entry.section.reading))
-                        .font(.system(size: density.supportingPointSize - 0.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            Button {
+                showsOtherProviders.toggle()
+            } label: {
+                HStack {
+                    Text("Other Providers")
+                        .font(.system(size: density.supportingPointSize, weight: .medium))
+                    Spacer()
+                    Image(systemName: showsOtherProviders ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .accessibilityHidden(true)
                 }
-                .accessibilityElement(children: .combine)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showsOtherProviders ? "Hide Other Providers" : "Show Other Providers")
+
+            if showsOtherProviders {
+                ForEach(sections) { section in
+                    HStack(spacing: 8) {
+                        GenerationSpeedSourceIcon(section: section)
+                            .frame(width: 14, height: 14)
+                        Text(section.title)
+                            .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(status(section))
+                            .font(.system(size: density.supportingPointSize - 0.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .id(section.id)
+                }
             }
         }
-        .padding(.horizontal, WidgetRowView.horizontalInset)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
     }
 
-    private func status(_ reading: GenerationSpeedReading?) -> String {
-        switch reading?.issue {
+    private func status(_ section: GenerationSpeedReport.Section) -> String {
+        if case .provider = section.id { return "Receipts Required" }
+        return switch section.reading?.issue {
         case .unsupported: "Timing Unavailable"
         case .unavailable: "Couldn’t Read Timing"
-        case nil: reading?.hasAnySamples == true ? "None This Period" : "No Timed Responses"
+        case nil: section.reading?.hasAnySamples == true ? "None This Period" : "No Timed Responses"
         }
+    }
+}
+
+/// Keep the model and curve analysis inside the lazy card's body.
+private struct GenerationSpeedTimedCard: View {
+    let section: GenerationSpeedReport.Section
+    let reading: GenerationSpeedReading
+    let selection: SpendPeriodSettings.Selection
+    let now: Date
+    let analyticsCache: GenerationSpeedAnalyticsCache
+    let isHighlighted: Bool
+    let density: DensitySetting
+
+    var body: some View {
+        GenerationSpeedProviderCard(
+            section: section,
+            analytics: analyticsCache.analytics(for: section.id, reading: reading, selection: selection, now: now),
+            selection: selection,
+            isHighlighted: isHighlighted,
+            density: density
+        )
     }
 }
 

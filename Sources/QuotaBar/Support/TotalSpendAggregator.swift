@@ -301,6 +301,61 @@ struct TotalSpendPair: Equatable {
 /// never fetches. A provider contributes when its snapshot carries a `.values` line with the period's
 /// label *and* that line has dollars and/or tokens — idle periods (no line) are excluded, never zero.
 enum TotalSpendAggregator {
+    /// The exact input used for this provider and window. Cache and computation must agree.
+    enum InputSource: Equatable {
+        case history(ProviderUsageHistory, legacyCostsEstimated: Bool)
+        case line(MetricLine)
+        case unavailable
+    }
+
+    struct Input: Equatable {
+        let provider: Provider
+        let source: InputSource
+    }
+
+    private static func legacyCostsEstimated(
+        for history: ProviderUsageHistory, snapshot: ProviderSnapshot?
+    ) -> Bool {
+        // Explicit per-day provenance (even an empty set) overrides the legacy fallback.
+        guard history.estimatedCostDays == nil else { return false }
+        guard let snapshot, snapshot.usageHistory == history else { return true }
+        let costs = TotalSpendPeriod.allCases.flatMap { period -> [MetricValue] in
+            guard let line = snapshot.line(label: period.lineLabel),
+                  case .values(_, let values, _, _, _, _) = line else { return [] }
+            return values.filter { $0.kind == .dollars }
+        }
+        // Without compatible source evidence, do not silently claim measured dollars.
+        return costs.isEmpty || costs.contains(where: \.estimated)
+    }
+
+    static func inputSource(
+        period: TotalSpendPeriod,
+        snapshot: ProviderSnapshot?,
+        dormantHistory: ProviderUsageHistory?,
+        now: Date,
+        calendar: Calendar,
+        selection: SpendPeriodSettings.Selection?
+    ) -> InputSource {
+        if let history = dormantHistory {
+            return .history(history, legacyCostsEstimated: legacyCostsEstimated(for: history, snapshot: snapshot))
+        }
+        guard let snapshot else { return .unavailable }
+        let usesCustomWindow = selection.map { $0.legacyLineLabel == nil } ?? false
+        let stamp = snapshot.historyRefreshedAt ?? snapshot.refreshedAt
+        if usesCustomWindow || !calendar.isDate(stamp, inSameDayAs: now) {
+            if let history = snapshot.usageHistory {
+                return .history(history, legacyCostsEstimated: legacyCostsEstimated(for: history, snapshot: snapshot))
+            }
+            if usesCustomWindow { return .unavailable }
+        }
+        // A current-day legacy line stays authoritative. Providers without dated history
+        // retain the existing line-only behavior, even when their snapshot is old.
+        guard let line = snapshot.line(label: selection?.legacyLineLabel ?? period.lineLabel) else {
+            return .unavailable
+        }
+        return .line(line)
+    }
+
     /// Build a period's slice from a provider's retained daily history instead of its spend tiles.
     ///
     /// Used for **dormant** providers — spend-capable providers the user has turned off. Their last
@@ -318,7 +373,8 @@ enum TotalSpendAggregator {
         history: ProviderUsageHistory,
         now: Date = Date(),
         calendar: Calendar = .current,
-        selection: SpendPeriodSettings.Selection? = nil
+        selection: SpendPeriodSettings.Selection? = nil,
+        legacyCostsEstimated: Bool = false
     ) -> TotalSpendSlice? {
         let days = selection?.dayKeys(through: now, calendar: calendar)
             ?? windowDayKeys(for: period, now: now, calendar: calendar)
@@ -336,7 +392,7 @@ enum TotalSpendAggregator {
             ) {
                 flags |= UInt8(QB_SPEND_COST_UNEXPLAINED)
             }
-            if history.estimatedCostDays?.contains(day) == true {
+            if history.estimatedCostDays?.contains(day) ?? legacyCostsEstimated {
                 flags |= UInt8(QB_SPEND_COST_ESTIMATED)
             }
             return QbSpendDay(tokens: Int64(entry.totalTokens), dollars: entry.costUSD ?? .nan, flags: flags)
@@ -415,22 +471,27 @@ enum TotalSpendAggregator {
         calendar: Calendar = .current,
         selection: SpendPeriodSettings.Selection? = nil
     ) -> TotalSpend {
-        let lineLabel = selection?.legacyLineLabel ?? period.lineLabel
-        let slices = providers.compactMap { provider -> TotalSpendSlice? in
-            // Dormant providers are keyed in `dormantHistories` whether or not they have a retained
-            // history — presence is what marks them as turned off, so their frozen spend tiles are
-            // never trusted for a period. An empty history contributes nothing.
-            if let history = dormantHistories[provider.id] {
+        let inputs = providers.map { provider in
+            Input(provider: provider, source: inputSource(
+                period: period, snapshot: snapshots[provider.id], dormantHistory: dormantHistories[provider.id],
+                now: now, calendar: calendar, selection: selection
+            ))
+        }
+        return total(for: period, inputs: inputs, now: now, calendar: calendar, selection: selection)
+    }
+
+    /// Fold previously resolved sources so a cache miss doesn't look them up a second time.
+    static func total(
+        for period: TotalSpendPeriod, inputs: [Input], now: Date, calendar: Calendar,
+        selection: SpendPeriodSettings.Selection?
+    ) -> TotalSpend {
+        let slices = inputs.compactMap { input -> TotalSpendSlice? in
+            let (provider, source) = (input.provider, input.source)
+            if case .history(let history, let legacyCostsEstimated) = source {
                 return slice(for: provider, period: period, history: history, now: now,
-                             calendar: calendar, selection: selection)
+                             calendar: calendar, selection: selection, legacyCostsEstimated: legacyCostsEstimated)
             }
-            if let selection, selection.legacyLineLabel == nil {
-                guard let history = snapshots[provider.id]?.usageHistory else { return nil }
-                return slice(for: provider, period: period, history: history, now: now,
-                             calendar: calendar, selection: selection)
-            }
-            guard let snapshot = snapshots[provider.id],
-                  let line = snapshot.line(label: lineLabel),
+            guard case .line(let line) = source,
                   case .values(_, let values, _, _, let unknownModels, _) = line else { return nil }
 
             let dollars = values.filter { $0.kind == .dollars }

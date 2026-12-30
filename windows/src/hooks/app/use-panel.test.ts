@@ -152,6 +152,31 @@ describe("usePanel", () => {
     })
   })
 
+  it("logs a listener registration failure instead of rejecting", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    listenMock
+      .mockResolvedValueOnce(vi.fn())
+      .mockRejectedValueOnce(new Error("listeners unavailable"))
+
+    renderHook(() =>
+      usePanel({
+        activeView: "home",
+        setActiveView: vi.fn(),
+        showAbout: false,
+        setShowAbout: vi.fn(),
+        displayPlugins: [],
+      })
+    )
+
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Failed to register panel listeners:",
+        expect.any(Error),
+      )
+    })
+    errorSpy.mockRestore()
+  })
+
   it("switches views with Cmd+Arrow navigation", () => {
     const setActiveView = vi.fn()
 
@@ -304,6 +329,40 @@ describe("usePanel", () => {
     })
 
     expect(setActiveView).toHaveBeenCalledWith("b")
+  })
+
+  it("navigates providers with Ctrl+Arrow on Windows-style keyboards", () => {
+    const setActiveView = vi.fn()
+    renderHook(() =>
+      usePanel({
+        activeView: "home",
+        setActiveView,
+        showAbout: false,
+        setShowAbout: vi.fn(),
+        displayPlugins: [
+          {
+            meta: { id: "a" },
+            data: null,
+            loading: false,
+            error: null,
+            lastManualRefreshAt: null,
+          } as any,
+        ],
+      })
+    )
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true }))
+    })
+    expect(setActiveView).toHaveBeenCalledWith("a")
+
+    setActiveView.mockClear()
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, metaKey: true })
+      )
+    })
+    expect(setActiveView).not.toHaveBeenCalled()
   })
 
   it("focuses the panel container when the window regains focus", () => {

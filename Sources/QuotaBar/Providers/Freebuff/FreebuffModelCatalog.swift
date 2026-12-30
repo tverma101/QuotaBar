@@ -38,6 +38,28 @@ actor FreebuffModelCatalog {
         Dictionary((cache?.entries ?? []).map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
     }
 
+    /// The saved catalogue, or the bundled snapshot when none has been saved. A catalogue with no
+    /// cache location stays empty.
+    func currentOrBundled() -> [String: Entry] {
+        let saved = current()
+        return saved.isEmpty && cacheURL != nil ? Self.bundled : saved
+    }
+
+    /// Public model identities shared with Windows, so fresh installs name models without a request.
+    static let bundled: [String: Entry] = {
+        struct Snapshot: Decodable { var entries: [Entry] }
+        do {
+            guard let url = Bundle.openUsageResources.url(forResource: "freebuff_model_catalog", withExtension: "json") else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            let entries = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url)).entries
+            return Dictionary(entries.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
+        } catch {
+            AppLog.error(LogTag.auth("freebuff"), "bundled model identities could not be read: \(error.localizedDescription)")
+            return [:]
+        }
+    }()
+
     func refresh(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date) async throws {
         if let cache, now.timeIntervalSince(cache.fetchedAt) < Self.refreshInterval { return }
         // A failed attempt backs off like a successful one. Without this the catalogue was

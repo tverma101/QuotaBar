@@ -144,6 +144,70 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testHistorySelectionScopesModelsAndRestoresAllTime() async throws {
+        let now = TestLocalInstant.date(2026, 10, 5, 12)
+        let history = Self.history(
+            daily: [(0, 96_700_000, 3.05), (-40, 578_100_000, 25.15)],
+            models: [(0, "vendor/recent-model", 96_700_000, 3.05), (-40, "older-model", 578_100_000, 25.15)],
+            estimates: []
+        )
+        let report = HistoryDashboardAggregator.report(.init(
+            enabledProviderIDs: ["claude"],
+            displayNameByProviderID: ["claude": "Claude"],
+            historyByProviderID: ["claude": history]
+        ), now: now, range: .allTime)
+        XCTAssertEqual(report.days.count, 2)
+        XCTAssertTrue(report.sections.first?.rows.contains(where: { $0.slug == "older-model" }) == true)
+        let suiteName = "HistoryDashboardViewSnapshotTests-Selection.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.removePersistentDomain(forName: suiteName)
+        let layout = LayoutStore(
+            registry: WidgetRegistry(providers: [], descriptors: []),
+            defaults: defaults,
+            storageKey: "layout"
+        )
+        let view = HistoryDashboardContent(report: report)
+            .defaultAppStorage(defaults)
+            .environment(layout)
+            .environment(\.colorScheme, .dark)
+            .frame(width: 320)
+            .background(Color(red: 0.09, green: 0.09, blue: 0.11))
+        let clamp = MenuBarPopover.clampHeight, apply = MenuBarPopover.applyHeight
+        let panel = HeadlessPanel(rootView: AnyView(view), timing: .fast) { _ in }
+        defer {
+            panel.screen.windows.forEach { $0.orderOut(nil) }
+            panel.screen.stop()
+            MenuBarPopover.clampHeight = clamp
+            MenuBarPopover.applyHeight = apply
+        }
+
+        let folder = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"]
+        let output = folder.map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
+        try await panel.settle()
+        let window = try XCTUnwrap(panel.screen.windows.first)
+        window.setContentSize(NSSize(width: 320, height: window.contentView?.fittingSize.height ?? 780))
+        try await panel.settle()
+        try await panel.perform(.click("30 Days"), output: output)
+        if folder != nil { try await panel.perform(.shot("mac-history-range"), output: output) }
+        func includes(_ text: String) -> Bool { panel.elements().contains { $0.label.contains(text) } }
+        XCTAssertTrue(includes("recent-model"))
+        XCTAssertFalse(includes("older-model"))
+        try await panel.perform(.click("All Time"), output: output)
+        XCTAssertTrue(includes("older-model"))
+        try await panel.perform(.click("recent-model"), output: output)
+        XCTAssertTrue(includes("Clear Model Filter: recent-model"))
+        XCTAssertFalse(includes("vendor/recent-model"))
+        XCTAssertFalse(includes("older-model"))
+        XCTAssertTrue(includes("Edit Model Name"))
+        try await panel.perform(.click("Edit Model Name"), output: output)
+        XCTAssertTrue(includes("vendor/recent-model"), "The editor must retain the recorded route")
+        try await panel.perform(.click("Cancel"), output: output)
+        try await panel.perform(.click("Clear Model Filter"), output: output)
+        XCTAssertTrue(includes("older-model"))
+    }
+
     private static func history(
         daily: [(offset: Int, tokens: Int, cost: Double?)],
         models: [(offset: Int, name: String, tokens: Int, cost: Double?)],

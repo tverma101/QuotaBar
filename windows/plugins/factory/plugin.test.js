@@ -56,6 +56,62 @@ describe("factory plugin", () => {
   const limitsBody = (fields) => ({ status: 200, bodyText: JSON.stringify({
     usesTokenRateLimitsBilling: true, hasActiveSubscription: true, ...fields }) })
 
+  it.each([
+    null, {}, { accessToken: "", refreshToken: "" }, { accessToken: "  ", refreshToken: " \t" },
+    { accessToken: 123, refreshToken: {} }, { refreshToken: "synthetic-refresh-only" },
+    { accessToken: "  ", refreshToken: "synthetic-refresh-only" },
+  ])("fails closed before machine credential discovery for an extra account with %j", async credential => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "factory:synthetic-extra", baseProviderId: "factory" }
+    ctx.util.readProviderCredential = vi.fn(() => credential)
+    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({ access_token: future(), refresh_token: "synthetic-machine-refresh" }))
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.fs.readText = vi.fn(ctx.host.fs.readText)
+    ctx.host.keychain.readGenericPassword.mockReturnValue(JSON.stringify({ access_token: future() }))
+    ctx.host.http.request.mockReturnValue(limitsBody({ limits: { standard: { weekly: { usedPercent: 20 } } } }))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Add this Factory account again")
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it.each([null, "synthetic-saved-refresh"])("uses only the saved extra-account access token with refresh credential %s", async refreshToken => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "factory:synthetic-extra", baseProviderId: "factory" }
+    const token = makeJwt(Math.floor(Date.now() / 1000) + 7 * 86400)
+    ctx.util.readProviderCredential = vi.fn(() => ({ accessToken: token, refreshToken }))
+    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({ access_token: future() }))
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.fs.readText = vi.fn(ctx.host.fs.readText)
+    ctx.host.http.request.mockReturnValue(limitsBody({ limits: { standard: { weekly: { usedPercent: 25 } } } }))
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Weekly")?.used).toBe(25)
+    expect(ctx.host.http.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer " + token }),
+    }))
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+  })
+
+  it("retains Droid's machine credential discovery for the base Factory account", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "factory", baseProviderId: "factory" }
+    const token = future()
+    ctx.util.readProviderCredential = vi.fn(() => null)
+    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({ access_token: token, refresh_token: "synthetic-droid-refresh" }))
+    ctx.host.http.request.mockReturnValue(limitsBody({ limits: { standard: { weekly: { usedPercent: 20 } } } }))
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Weekly")?.used).toBe(20)
+    expect(ctx.host.http.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer " + token }),
+    }))
+  })
+
   it("reads the Credential Manager login and shows current limits without touching Droid's files", async () => {
     const ctx = makeCtx()
     const login = makeEncryptedAuthV2({

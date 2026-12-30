@@ -1,11 +1,15 @@
+import type { LocalModelName } from "@/stores/model-name-store";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { SPEED_PERIODS, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
+import { parseSpeedPeriod, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
-import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
+import { migrateModernPlacedToTrayLines, normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
 import { DEFAULT_MODERN_APPEARANCE, normalizeModernAppearance, type ModernAppearance } from "@/lib/modern-appearance";
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
+import { DEFAULT_TRAY_SNOOZE, normalizeTraySnooze, type TraySnoozePreferences } from "@/lib/tray-snooze-preferences";
+import { normalizeSpendPeriods, type SpendPeriods } from "@/lib/spend-periods";
+import type { SavedLayoutLibrary } from "@/lib/saved-layouts";
 import {
   DEFAULT_APP_LOCALE,
   DEFAULT_DISPLAY_CURRENCY,
@@ -81,6 +85,7 @@ export type UsageAlertSound =
   | "Sosumi";
 
 const SETTINGS_STORE_PATH = "settings.json";
+const SAVED_LAYOUTS_KEY = "savedLayouts.v1";
 const PLUGIN_SETTINGS_KEY = "plugins";
 const AUTO_UPDATE_SETTINGS_KEY = "autoUpdateInterval";
 const THEME_MODE_KEY = "themeMode";
@@ -114,8 +119,13 @@ const REDUCE_ANIMATIONS_KEY = "reduceAnimations";
 const SHOW_TRAY_ICON_KEY = "showTrayIcon";
 const SHOW_TRAY_INSIGHT_KEY = "showTrayInsight";
 const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
+const ALWAYS_SHOW_PACING_KEY = "alwaysShowPacing";
+const TOTAL_SPEND_PERIODS_KEY = "totalSpendPeriods";
+const SHOW_TURNED_OFF_USAGE_KEY = "showTurnedOffUsage";
+const TRAY_SNOOZE_KEY = "traySnooze";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
 const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
+const TOKEN_SPEED_MODEL_LIMIT_KEY = "tokenSpeedModelLimit";
 const SHOW_ACCOUNT_IDENTITY_KEY = "showAccountIdentity";
 const PERSIST_USAGE_HISTORY_KEY = "persistUsageHistory";
 const USAGE_HISTORY_RETENTION_DAYS_KEY = "usageHistoryRetentionDays";
@@ -174,6 +184,10 @@ export const DEFAULT_SHOW_TOTAL_SPEND = true;
 export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
 export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
 export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
+
+export const TOKEN_SPEED_MODEL_LIMITS = [3, 4, 5, 10, 20] as const;
+export type TokenSpeedModelLimit = (typeof TOKEN_SPEED_MODEL_LIMITS)[number];
+export const DEFAULT_TOKEN_SPEED_MODEL_LIMIT: TokenSpeedModelLimit = 3;
 /** Modern on Windows and Linux (WebKitGTK reports `X11;`, also under Wayland). */
 export const DEFAULT_UI_LAYOUT: UILayout =
   typeof navigator !== "undefined" && /Windows NT|X11;/i.test(navigator.userAgent)
@@ -267,8 +281,8 @@ export const TIME_FORMAT_OPTIONS: { value: TimeFormatMode; label: string }[] = [
 
 const store = new LazyStore(SETTINGS_STORE_PATH, { defaults: {}, autoSave: false });
 
-// QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor, Freebuff.
-const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor", "freebuff"]);
+// QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor.
+const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor"]);
 
 export { DEFAULT_ENABLED_PLUGINS };
 
@@ -283,8 +297,7 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
 
 export async function loadPluginSettings(): Promise<PluginSettings> {
   const stored = await store.get<PluginSettings>(PLUGIN_SETTINGS_KEY);
-  if (!stored) return { ...DEFAULT_PLUGIN_SETTINGS };
-  return {
+  const settings: PluginSettings = stored ? {
     order: Array.isArray(stored.order) ? stored.order : [],
     disabled: Array.isArray(stored.disabled) ? stored.disabled : [],
     trayLines: stored.trayLines && typeof stored.trayLines === "object" ? stored.trayLines : {},
@@ -296,7 +309,17 @@ export async function loadPluginSettings(): Promise<PluginSettings> {
       stored.providerLabels && typeof stored.providerLabels === "object"
         ? stored.providerLabels
         : {},
-  };
+  } : { ...DEFAULT_PLUGIN_SETTINGS };
+  try {
+    return await migrateLegacyModernPlacement(settings);
+  } catch (error) {
+    console.error("Failed to migrate Modern dashboard placement:", error);
+    // Keep the legacy selection visible during a transient save failure. Any
+    // subsequent plugin settings write consumes the marker in the same save.
+    // Never reconstruct placement from legacy IDs after the UI can edit it.
+    const layout = await loadModernLayout();
+    return layout.initialized ? migrateModernPlacedToTrayLines(settings, layout.placedMetricIds) : settings;
+  }
 }
 
 let pendingSettingsWrite = Promise.resolve();
@@ -348,7 +371,70 @@ function saveSettingWithRollback<T>(key: string, value: T): Promise<void> {
 }
 
 export function savePluginSettings(settings: PluginSettings): Promise<void> {
-  return saveSettingWithRollback(PLUGIN_SETTINGS_KEY, settings);
+  return saveSettings(async () => {
+    const layout = await loadModernLayout();
+    const changes: SettingChange[] = [[PLUGIN_SETTINGS_KEY, settings]];
+    // Layout placement has already been projected at startup; after that,
+    // the current plugin settings (including an intentional empty selection)
+    // are authoritative. Save them and consume the legacy marker together.
+    if (layout.initialized && layout.placedMetricIds.length > 0) {
+      changes.push([MODERN_LAYOUT_KEY, { ...layout, placedMetricIds: [] }]);
+    }
+    return changes;
+  });
+}
+
+export type ProfilePreferences = {
+  themeMode: ThemeMode;
+  modernDensity: ModernDensity;
+  modernAppearance: ModernAppearance;
+  displayMode: DisplayMode;
+  resetTimerDisplayMode: ResetTimerDisplayMode;
+  timeFormatMode: TimeFormatMode;
+  reduceAnimations: boolean;
+  showTotalSpend: boolean;
+  totalSpendMetric: string;
+};
+
+export type ProfileUsagePreferences = {
+  alwaysShowPacing: boolean;
+  showTurnedOffUsage: boolean;
+  spendPeriods: SpendPeriods | null;
+};
+
+export function saveProfileSettings(
+  preferences: Partial<ProfilePreferences>,
+  usage: Partial<ProfileUsagePreferences>,
+  plugins?: PluginSettings,
+  layout?: ModernLayoutState,
+  savedLayouts?: SavedLayoutLibrary,
+): Promise<void> {
+  const entries: SettingChange[] = [
+    [THEME_MODE_KEY, preferences.themeMode],
+    [MODERN_DENSITY_KEY, preferences.modernDensity],
+    [MODERN_APPEARANCE_KEY, preferences.modernAppearance],
+    [DISPLAY_MODE_KEY, preferences.displayMode],
+    [RESET_TIMER_DISPLAY_MODE_KEY, preferences.resetTimerDisplayMode],
+    [TIME_FORMAT_MODE_KEY, preferences.timeFormatMode],
+    [REDUCE_ANIMATIONS_KEY, preferences.reduceAnimations],
+    [SHOW_TOTAL_SPEND_KEY, preferences.showTotalSpend],
+    [TOTAL_SPEND_METRIC_KEY, preferences.totalSpendMetric],
+    [ALWAYS_SHOW_PACING_KEY, usage.alwaysShowPacing],
+    [SHOW_TURNED_OFF_USAGE_KEY, usage.showTurnedOffUsage],
+    [TOTAL_SPEND_PERIODS_KEY, usage.spendPeriods],
+    [PLUGIN_SETTINGS_KEY, plugins],
+    [MODERN_LAYOUT_KEY, layout],
+    [SAVED_LAYOUTS_KEY, savedLayouts],
+  ];
+  return saveSettings(entries.filter(([, value]) => value !== undefined));
+}
+
+export function loadSavedLayouts(): Promise<unknown> {
+  return store.get<unknown>(SAVED_LAYOUTS_KEY);
+}
+
+export function saveSavedLayouts(value: SavedLayoutLibrary): Promise<void> {
+  return saveSettingWithRollback(SAVED_LAYOUTS_KEY, value);
 }
 
 // TODO(remove after 2026-09-01): One-time Windsurf -> Devin settings migration.
@@ -777,7 +863,7 @@ export function getProviderInstanceMeta(
     id: instanceId,
     baseProviderId,
     instanceLabel: label,
-    name: getProviderDisplayName(instanceId, settings, plugins),
+    name: label ? `${base.name} (${label})` : base.name,
   };
 }
 
@@ -802,6 +888,20 @@ export function buildProviderInstanceId(baseProviderId: string, label: string): 
     .replace(/^-+|-+$/g, "");
   const suffix = slug || `account-${Date.now().toString(36)}`;
   return `${baseProviderId}:${suffix}`;
+}
+
+const RETIRED_PROVIDER_INSTANCES_KEY = "retiredProviderInstanceIds";
+
+/** Ids of removed accounts. Their saved history and layout must never pass to a new account. */
+export async function loadRetiredProviderInstanceIds(): Promise<string[]> {
+  const stored = await store.get<unknown>(RETIRED_PROVIDER_INSTANCES_KEY);
+  return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+}
+
+export async function retireProviderInstanceId(id: string): Promise<void> {
+  const retired = await loadRetiredProviderInstanceIds();
+  if (retired.includes(id)) return;
+  await saveSettingWithRollback(RETIRED_PROVIDER_INSTANCES_KEY, [...retired, id]);
 }
 
 function defaultProviderInstanceLabel(baseProviderId: string, instanceId: string): string {
@@ -932,17 +1032,29 @@ export async function saveAlwaysUpdate(value: boolean): Promise<void> {
  * being offered it again means the install did not take, and repeating it would restart forever.
  */
 export async function claimAutoUpdate(version: string): Promise<boolean> {
-  if ((await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) return false;
-  await saveSettings([
-    [LAST_AUTO_UPDATE_KEY, version],
-    [LAUNCH_HIDDEN_ONCE_KEY, version],
-  ]);
-  return true;
+  let claimed = false;
+  // Check and record inside the same queue as toggle changes and other claims.
+  await saveSettings(async () => {
+    if (!(await loadAlwaysUpdate()) || (await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) return [];
+    claimed = true;
+    return [
+      [LAST_AUTO_UPDATE_KEY, version],
+      [LAUNCH_HIDDEN_ONCE_KEY, version],
+    ];
+  });
+  return claimed;
 }
 
-/** An automatic install failed, so a later install the user starts must open the window as usual. */
-export async function clearLaunchHiddenOnce(): Promise<void> {
-  await saveSettingWithRollback(LAUNCH_HIDDEN_ONCE_KEY, DELETE_SETTING);
+/** A cancelled attempt may be retried. A failed installer must not cause a restart loop. */
+export async function releaseAutoUpdate(version: string, attempted: boolean): Promise<void> {
+  await saveSettings(async () => {
+    if ((await store.get<unknown>(LAUNCH_HIDDEN_ONCE_KEY)) !== version) return [];
+    const changes: SettingChange[] = [[LAUNCH_HIDDEN_ONCE_KEY, DELETE_SETTING]];
+    if (!attempted && (await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) {
+      changes.push([LAST_AUTO_UPDATE_KEY, DELETE_SETTING]);
+    }
+    return changes;
+  });
 }
 
 export async function loadHideFromScreenShare(): Promise<boolean> {
@@ -1100,6 +1212,38 @@ export async function saveShowTotalSpend(value: boolean): Promise<void> {
   await saveSettingWithRollback(SHOW_TOTAL_SPEND_KEY, value);
 }
 
+export async function loadAlwaysShowPacing(): Promise<boolean> {
+  return (await store.get<unknown>(ALWAYS_SHOW_PACING_KEY)) === true;
+}
+
+export async function saveAlwaysShowPacing(value: boolean): Promise<void> {
+  await saveSettingWithRollback(ALWAYS_SHOW_PACING_KEY, value);
+}
+
+export async function loadShowTurnedOffUsage(): Promise<boolean> {
+  return (await store.get<unknown>(SHOW_TURNED_OFF_USAGE_KEY)) !== false;
+}
+
+export async function saveShowTurnedOffUsage(value: boolean): Promise<void> {
+  await saveSettingWithRollback(SHOW_TURNED_OFF_USAGE_KEY, value);
+}
+
+export async function loadTotalSpendPeriods(): Promise<SpendPeriods | null> {
+  return normalizeSpendPeriods(await store.get<unknown>(TOTAL_SPEND_PERIODS_KEY));
+}
+
+export function saveTotalSpendPeriods(value: SpendPeriods | null): Promise<void> {
+  return saveSettingWithRollback(TOTAL_SPEND_PERIODS_KEY, value);
+}
+
+export async function loadTraySnooze(): Promise<TraySnoozePreferences> {
+  return normalizeTraySnooze(await store.get<Partial<TraySnoozePreferences>>(TRAY_SNOOZE_KEY));
+}
+
+export async function saveTraySnooze(value: TraySnoozePreferences): Promise<void> {
+  await saveSettingWithRollback(TRAY_SNOOZE_KEY, value);
+}
+
 export async function loadTotalSpendMetric(): Promise<string> {
   const stored = await store.get<unknown>(TOTAL_SPEND_METRIC_KEY);
   if (stored === "apiSpend" || stored === "tokens") {
@@ -1112,16 +1256,55 @@ export async function saveTotalSpendMetric(value: string): Promise<void> {
   await saveSettingWithRollback(TOTAL_SPEND_METRIC_KEY, value);
 }
 
-export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+// Display labels can contain private names. Never add these to portable profiles.
+const MODEL_NAMES_KEY = "localModelNames";
+
+export async function loadLocalModelNames(): Promise<LocalModelName[]> {
+  return (await store.get<LocalModelName[]>(MODEL_NAMES_KEY)) ?? [];
+}
+
+export async function saveLocalModelNames(source: string, model: string, name: string | null): Promise<LocalModelName[]> {
+  let entries: LocalModelName[] = [];
+  // Read inside the serialized settings operation so two open editors cannot
+  // overwrite one another. A failed write is rolled back before the next edit.
+  await saveSettings(async () => {
+    const prior = await loadLocalModelNames();
+    entries = prior.filter(entry => entry.source !== source || entry.model !== model);
+    if (name != null) entries.push({ source, model, name });
+    return [[MODEL_NAMES_KEY, entries]];
+  });
+  return entries;
+}
+
+async function readTokenSpeedView(): Promise<TokenSpeedView> {
   const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
   return {
     focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
-    period: SPEED_PERIODS.find((period) => period === stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
+    period: parseSpeedPeriod(stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
   };
 }
 
-export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
-  await saveSettingWithRollback(TOKEN_SPEED_VIEW_KEY, view);
+export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+  await pendingSettingsWrite;
+  return readTokenSpeedView();
+}
+
+export async function saveTokenSpeedView(changes: Partial<TokenSpeedView>): Promise<TokenSpeedView> {
+  let view!: TokenSpeedView;
+  await saveSettings(async () => {
+    view = { ...await readTokenSpeedView(), ...changes };
+    return [[TOKEN_SPEED_VIEW_KEY, view]];
+  });
+  return view;
+}
+
+export async function loadTokenSpeedModelLimit(): Promise<TokenSpeedModelLimit> {
+  const stored = await store.get<unknown>(TOKEN_SPEED_MODEL_LIMIT_KEY);
+  return TOKEN_SPEED_MODEL_LIMITS.find((limit) => limit === stored) ?? DEFAULT_TOKEN_SPEED_MODEL_LIMIT;
+}
+
+export async function saveTokenSpeedModelLimit(value: TokenSpeedModelLimit): Promise<void> {
+  await saveSettingWithRollback(TOKEN_SPEED_MODEL_LIMIT_KEY, value);
 }
 
 export async function loadShowAccountIdentity(): Promise<boolean> {
@@ -1144,6 +1327,10 @@ export async function savePersistUsageHistory(value: boolean): Promise<void> {
   await saveSettingWithRollback(PERSIST_USAGE_HISTORY_KEY, value);
 }
 
+export function watchPersistUsageHistory(onChange: () => void): Promise<() => void> {
+  return store.onKeyChange(PERSIST_USAGE_HISTORY_KEY, onChange);
+}
+
 export async function loadUsageHistoryRetentionDays(): Promise<number> {
   const stored = await store.get<unknown>(USAGE_HISTORY_RETENTION_DAYS_KEY);
   if (typeof stored === "number" && Number.isFinite(stored) && stored >= 0) {
@@ -1158,9 +1345,11 @@ export async function saveUsageHistoryRetentionDays(value: number): Promise<void
 
 /** Keep onboarding complete across updates and recognize older saved preferences. */
 export async function resolveOnboardingComplete(): Promise<boolean> {
-  const completed = await store.get<unknown>(ONBOARDING_COMPLETE_V1_KEY);
+  const [completed, seenVersion] = await Promise.all([
+    store.get<unknown>(ONBOARDING_COMPLETE_V1_KEY),
+    store.get<unknown>(DUAL_UI_ONBOARDING_VERSION_KEY),
+  ]);
   if (typeof completed === "boolean") return completed;
-  const seenVersion = await store.get<unknown>(DUAL_UI_ONBOARDING_VERSION_KEY);
   return typeof seenVersion === "string" && seenVersion.trim().length > 0;
 }
 
@@ -1197,8 +1386,29 @@ export async function loadModernLayout(): Promise<ModernLayoutState> {
   return normalizeModernLayout(stored);
 }
 
+/** Import the legacy dashboard selection once, before either desktop layout or the CLI can edit it. */
+export async function migrateLegacyModernPlacement(settings: PluginSettings): Promise<PluginSettings> {
+  let next = settings;
+  await saveSettings(async () => {
+    const layout = await loadModernLayout();
+    if (!layout.initialized || layout.placedMetricIds.length === 0) return [];
+
+    next = migrateModernPlacedToTrayLines(settings, layout.placedMetricIds);
+    const changes: SettingChange[] = [[MODERN_LAYOUT_KEY, { ...layout, placedMetricIds: [] }]];
+    if (next !== settings) changes.push([PLUGIN_SETTINGS_KEY, next]);
+    return changes;
+  });
+  return next;
+}
+
 export async function saveModernLayout(value: ModernLayoutState): Promise<void> {
-  await saveSettingWithRollback(MODERN_LAYOUT_KEY, value);
+  await saveSettings(async () => {
+    const layout = await loadModernLayout();
+    // Ordinary layout edits neither consume nor recreate the migration marker.
+    // A stale queued layout snapshot cannot bring it back after the atomic
+    // plugin settings save has cleared it.
+    return [[MODERN_LAYOUT_KEY, { ...value, placedMetricIds: layout.initialized ? layout.placedMetricIds : [] }]];
+  });
 }
 
 export async function loadModernDensity(): Promise<ModernDensity> {
@@ -1260,8 +1470,13 @@ export async function resetAllUserPreferences(): Promise<void> {
     [SHOW_TRAY_ICON_KEY, DEFAULT_SHOW_TRAY_ICON],
     [SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT],
     [SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND],
+    [TOTAL_SPEND_PERIODS_KEY, null],
+    [ALWAYS_SHOW_PACING_KEY, false],
+    [SHOW_TURNED_OFF_USAGE_KEY, true],
+    [TRAY_SNOOZE_KEY, DEFAULT_TRAY_SNOOZE],
     [TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC],
     [TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW],
+    [TOKEN_SPEED_MODEL_LIMIT_KEY, DEFAULT_TOKEN_SPEED_MODEL_LIMIT],
     [SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY],
     [UI_LAYOUT_KEY, DEFAULT_UI_LAYOUT],
     [MODERN_DENSITY_KEY, DEFAULT_MODERN_DENSITY],

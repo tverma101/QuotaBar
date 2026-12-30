@@ -51,7 +51,8 @@ example a second account's key from another machine) with a label, remove them, 
 the card shows. Saved keys are stored in QuotaBar's Application Support folder; the `auth.json` keys
 themselves are listed read-only. The list reloads when the section opens and after an edit. Tapping a
 key row pins the card to that key's account — the meters swap to its numbers — and tapping **Show All
-Accounts** unpins back to one row per distinct account. Adding or removing a key rebuilds those account
+Accounts** unpins back to one row per distinct account. The checkmark follows the effective selection,
+including Show All Accounts when a previously pinned key is no longer available. Adding or removing a key rebuilds those account
 rows and refreshes OpenCode without repeating the startup account scan. Removing the pinned key clears
 the selection automatically. The spend tiles are local to this Mac, so they do not change when you swap
 accounts.
@@ -67,7 +68,7 @@ keys. Routine startup inventories those Go keys only while the OpenCode provider
 The keys are used only in the request to OpenCode's usage endpoint and are never persisted in logs.
 
 On macOS, set `QUOTABAR_OPENCODE_HISTORY_DIRS` to a comma-separated list of absolute
-data directories to include additional local OpenCode profiles in history. QuotaBar
+data directories to include additional local OpenCode profiles in history and Token Speed. QuotaBar
 counts linked copies of the same database once. The primary data directory and saved
 QuotaBar keys still determine the Go account meters.
 
@@ -213,15 +214,14 @@ its own row instead of being listed twice, once as Other and again under it.
   can be read, and the last confirmed local history stays available if the database scan fails.
 - **Some dollars are imputed** — Claude Code sessions routed through the gateway don't record a
   per-message cost, so their dollars are imputed from token counts; the tokens are always measured.
-- **A warning triangle names a model** — a model the pricing catalogs don't know was used through the
-  gateway; its tokens were left out of the totals rather than guessed. Add an alias or pricing entry if
-  you want it counted.
+- **Spend shows ≥** when some usage could not be priced. Its measured tokens still count.
+  Hover over the amount to see the unpriced models.
 
 ## Under the hood
 
 QuotaBar reads both the legacy `message` table and the newer `session_message` table. During
 migration it combines them by message ID, preferring the newer copy so a turn counts once. The
-usage probe and Go cycle anchor use the same schema detection. Provider-reported zero cost stays
+usage probe and Go cycle anchor use the same schema detection; that detection memo keeps at most 64 database-path entries per process, and an evicted path is re-probed on its next scan. Provider-reported zero cost stays
 zero, including free models; missing costs keep measured tokens with incomplete cost. For large
 `session_message` databases, QuotaBar keeps a persisted frozen-prefix fold and bounded recent tail
 in its local scan cache: when the database grows, a metadata aggregate verifies the unchanged prefix

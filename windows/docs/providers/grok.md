@@ -24,7 +24,7 @@ grok login
 
 2. Enable the Grok plugin in OpenUsage settings.
 
-QuotaBar normally uses the local Grok CLI auth file. For an explicitly saved account, token rotation updates that account only; it does not modify the CLI login. If CLI refresh fails, run `grok login` again.
+QuotaBar normally uses the local Grok CLI auth file for the base card. An explicitly saved account uses its own access or refresh token, and token rotation updates that account only; it does not modify the CLI login. Additional configured accounts without a usable saved credential report an error, never borrow the machine's CLI sign-in, and display their remote quota only. The base card owns machine-local history, which is not associated with a particular saved remote account. If CLI refresh fails, run `grok login` again; if saved-account auth fails, update that account's credentials in QuotaBar.
 
 The Weekly meter uses the reported billing window and is not shown for legacy monthly-only plans. Local spend counts completed coordinator turns, deduplicates replayed events, and excludes subagent ledgers from the scan budget so child usage is not charged twice or counted in place of older coordinator logs. If no price is known for a model, its tokens still count without inventing a cost.
 
@@ -79,9 +79,9 @@ Used fields:
 
 | Line | Description |
 |------|-------------|
-| Credits used | Percent of included monthly credits used |
+| Weekly limit | Percent of included monthly credits used |
 | Pay as you go | Disabled, or the configured pay-as-you-go cap |
-| Today / Yesterday / Last 30 Days / Usage Trend | Local coordinator `updates.jsonl` under `$GROK_HOME/sessions` or `~/.grok/sessions`. Shown even without CLI login when spend exists |
+| Today / Yesterday / Last 30 Days / Usage Trend | Local coordinator `updates.jsonl` under `$GROK_HOME/sessions` or `~/.grok/sessions`. Shown only on the base card, even without CLI login when spend exists |
 
 ## Errors
 

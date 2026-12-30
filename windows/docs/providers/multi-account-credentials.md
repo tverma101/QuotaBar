@@ -4,6 +4,8 @@ QuotaBar can track **more than one login per provider** (for example personal an
 
 **Scope (QuotaBar 1.3.1+):** every bundled provider except **Mock** supports **Add account** and **Set credentials** in Settings.
 
+Providers that read only this PC's local history or login (**Antigravity**, **Antigravity CLI**, **Freebuff**, **Hermes**, **JetBrains AI Assistant**, and **Muse Code**) do not support extra accounts. An extra account row for one of these providers shows an error and does not copy the local data.
+
 ## Storage and security
 
 | Layer | What happens |
@@ -19,12 +21,16 @@ Dev builds: if `VITE_PROVIDER_ACCOUNT_DEV_MOCK` is set, **Set credentials** save
 
 ---
 
-## Settings UI (all providers except Mock)
+## Settings UI
+
+Providers that only read this PC's own data (Antigravity, Antigravity CLI, Freebuff, Hermes, JetBrains AI
+Assistant and Muse) have no saved logins, so Settings does not offer credentials or extra accounts for them.
 
 | Action | When |
 | ------ | ---- |
 | **Set credentials** | Paste or replace tokens for that row (base provider or extra account). |
-| **Add account** | Base provider row only — creates `provider:label-slug` (e.g. `openrouter:work`). |
+| **Remove Saved Credentials** | Inside **Set credentials** on the main row — deletes the pasted login and goes back to the one on this PC. |
+| **Add account** | Base provider row only — creates `provider:label-slug` (e.g. `openrouter:work`). A label used by a removed account gets a new ID, so old history never joins the new account. |
 | **Rename** | Extra account rows — display label only. |
 | **Remove account** | Extra account rows — removes row and stored credentials. |
 
@@ -53,7 +59,7 @@ For any provider below:
 4. **Save** — the row probes independently.
 
 Pasted credentials **override** env vars and local files for **that instance only**.
-If multiple accounts refresh in the app at the same time, their rotated credentials are saved independently.
+If multiple accounts refresh in the app at the same time, their rotated credentials are saved independently. Renaming an account preserves its latest stored credentials, even during a refresh. An edit cannot recreate an account that has already been removed.
 
 ---
 
@@ -63,7 +69,7 @@ If multiple accounts refresh in the app at the same time, their rotated credenti
 
 1. Sign in to [Amp](https://ampcode.com/) and copy your API key (or read `~/.local/share/amp/secrets.json` → `apiKey@https://ampcode.com/`).
 2. **Add account** → paste key in **Access token**.
-3. Env fallback: none (file or pasted key only). See [amp.md](./amp.md).
+3. The base account can use `AMP_API_KEY`, then the CLI secrets file. Additional accounts require their own saved key. See [amp.md](./amp.md).
 
 ### Antigravity, Antigravity CLI and Antigravity IDE
 
@@ -93,7 +99,7 @@ OAuth exchange has been removed.
 
 1. Create an API key in the Command Code dashboard.
 2. **Add account** → paste in **Access token**.
-3. Env fallback: `COMMAND_CODE_API_KEY`. See [command-code.md](./command-code.md).
+3. The base account can use `COMMAND_CODE_API_KEY`, then the CLI auth file. Additional accounts require their own saved key. See [command-code.md](./command-code.md).
 
 ### Copilot
 
@@ -209,7 +215,7 @@ Settings UI only — **credential injection not wired yet**. Usage still comes f
 
 1. Create key at [openrouter.ai/keys](https://openrouter.ai/keys).
 2. **Add account** → **Access token** = `sk-or-…` key (common multi-account use case: personal + work keys).
-3. Without a saved key, QuotaBar checks the local OpenRouter config files before `OPENROUTER_API_KEY` and `OPENROUTER_KEY`. Missing credit totals or cap remaining amounts do not show as measured balances or limits.
+3. Each extra account needs its own saved key. For the base account QuotaBar also checks local OpenRouter config files (including `%APPDATA%\quotabar\openrouter.json` on Windows) before `OPENROUTER_API_KEY` and `OPENROUTER_KEY`. Missing credit totals or cap remaining amounts do not show as measured balances or limits.
 
 ### Perplexity
 
@@ -239,13 +245,13 @@ No credentials — dev/testing only.
 
 | Provider | Paste in **Access token** | **Refresh token** | Env / file fallback |
 | -------- | ------------------------- | ----------------- | ------------------- |
-| Amp | API key | — | `~/.local/share/amp/secrets.json` |
+| Amp | API key | — | Base only: `AMP_API_KEY`, then CLI secrets file |
 | Antigravity | — (unsupported) | — | Local conversation history only |
 | Antigravity CLI | — (unsupported) | — | Local conversation history only |
 | Antigravity IDE | — (not bundled) | — | Use local Antigravity history |
 | Claude | OAuth access | OAuth refresh | `~/.claude/.credentials.json` |
 | Codex | OAuth access | OAuth refresh | `~/.codex/auth.json`, etc. |
-| Command Code | API key | — | `COMMAND_CODE_API_KEY` |
+| Command Code | API key | — | Base only: `COMMAND_CODE_API_KEY`, then CLI auth file |
 | Copilot | GitHub token | — | `gh auth` keychain |
 | CrofAI | API key | — | `CROFAI_API_KEY` |
 | Cursor / Nightly | JWT access | JWT refresh | `state.vscdb`, CLI keychain |

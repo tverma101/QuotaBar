@@ -35,27 +35,31 @@ struct CustomizationNames {
     }
 
     func metric(_ text: String, in provider: Provider) throws -> WidgetDescriptor {
+        if let match = try matchingMetric(text, in: provider) { return match }
         let metrics = registry.descriptors(for: provider.id)
-        if let exact = metrics.first(where: { $0.id == text }) { return exact }
-        let wanted = Self.key(text)
-        let matches = metrics.filter { Self.key(title(of: $0)) == wanted }
-        if matches.count == 1 { return matches[0] }
-        guard matches.isEmpty else {
-            throw Failure("\(provider.displayName) shows \"\(text)\" more than once: \(Self.list(matches.map(\.id))). Use an ID.")
-        }
         throw Failure("\(provider.displayName) has no metric \"\(text)\". " + Self.hint(
             for: text, among: metrics.map(title(of:)), list: "quotabar customize show \(provider.id)"
         ))
     }
 
+    private func matchingMetric(_ text: String, in provider: Provider) throws -> WidgetDescriptor? {
+        if let exact = registry.descriptor(id: text) {
+            return exact.providerID == provider.id ? exact : nil
+        }
+        let wanted = Self.key(text)
+        let matches = registry.descriptors(for: provider.id).filter { Self.key(title(of: $0)) == wanted }
+        guard matches.count <= 1 else {
+            throw Failure("\(provider.displayName) shows \"\(text)\" more than once. Use one of these IDs: \(Self.list(matches.map(\.id))).")
+        }
+        return matches.first
+    }
+
     /// The named metric for each account that has it. An ID names one account's metric.
     func metrics(_ text: String, in providers: [Provider]) throws -> [WidgetDescriptor] {
-        var found: [WidgetDescriptor] = []
-        var failure: (any Error)?
-        for provider in providers {
-            do { found.append(try metric(text, in: provider)) } catch { failure = failure ?? error }
+        let found = try providers.compactMap { try matchingMetric(text, in: $0) }
+        if found.isEmpty, let first = providers.first {
+            return [try metric(text, in: first)]
         }
-        if found.isEmpty, let failure { throw failure }
         return found
     }
 

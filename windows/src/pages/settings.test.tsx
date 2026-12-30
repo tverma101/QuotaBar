@@ -73,6 +73,10 @@ vi.mock("@tauri-apps/plugin-autostart", () => ({
   disable: autostartMocks.disable,
 }))
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  confirm: vi.fn(() => Promise.resolve(true)),
+}))
+
 vi.mock("@/lib/settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/settings")>()
   return {
@@ -807,7 +811,6 @@ describe("SettingsPage", () => {
 
   it("clears the OS global shortcut when resetting all settings", async () => {
     tauriMocks.isTauri.mockReturnValue(true)
-    vi.spyOn(window, "confirm").mockReturnValue(true)
     useAlwaysUpdateStore.setState({ alwaysUpdate: true })
     renderSettings({ ...defaultProps })
 
@@ -846,5 +849,40 @@ describe("SettingsPage", () => {
         }),
       ).not.toBeChecked()
     })
+  })
+
+  it("shows Windows update controls in settings and triggers check or install", async () => {
+    tauriMocks.isTauri.mockReturnValue(true)
+    tauriMocks.invoke.mockImplementation(async (command: string) =>
+      command === "get_platform" ? "windows" : undefined
+    )
+    useAlwaysUpdateStore.setState({ alwaysUpdate: false })
+    const onUpdateCheck = vi.fn()
+    const onUpdateInstall = vi.fn()
+
+    const { rerender } = renderSettings({
+      ...defaultProps,
+      updateStatus: { status: "idle" },
+      onUpdateCheck,
+      onUpdateInstall,
+    })
+
+    const checkBtn = await screen.findByRole("button", { name: "Check for Updates" })
+    await userEvent.click(checkBtn)
+    expect(onUpdateCheck).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <SettingsPage
+        {...defaultProps}
+        updateStatus={{ status: "ready", version: "0.7.11" }}
+        onUpdateCheck={onUpdateCheck}
+        onUpdateInstall={onUpdateInstall}
+      />,
+    )
+
+    const installBtn = await screen.findByRole("button", { name: "Update Now" })
+    expect(screen.getByText("Version 0.7.11 is ready to install.")).toBeInTheDocument()
+    await userEvent.click(installBtn)
+    expect(onUpdateInstall).toHaveBeenCalledTimes(1)
   })
 })

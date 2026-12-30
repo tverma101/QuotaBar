@@ -119,6 +119,7 @@ pub struct ModelPricing {
     discovers: bool,
     generation: AtomicU64,
     resolved: Mutex<HashMap<String, Option<ModelRates>>>,
+    canonical_names: Mutex<HashMap<String, Option<String>>>,
 }
 
 static DEFAULT_PRICING: OnceLock<ModelPricing> = OnceLock::new();
@@ -152,6 +153,7 @@ impl ModelPricing {
             discovers: false,
             generation: AtomicU64::new(0),
             resolved: Mutex::new(HashMap::new()),
+            canonical_names: Mutex::new(HashMap::new()),
         }
     }
 
@@ -173,7 +175,36 @@ impl ModelPricing {
     }
 
     pub fn canonical_name(&self, model: &str) -> Option<String> {
-        self.fallback.read().unwrap().supplement(&self.supplement).canonical_name(model)
+        let cacheable = model.len() <= MAX_CACHED_MODEL_BYTES;
+        if cacheable {
+            if let Some(cached) = self
+                .canonical_names
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(model)
+            {
+                return cached.clone();
+            }
+        }
+        let generation = self.generation.load(Ordering::Relaxed);
+        let resolved = self
+            .fallback
+            .read()
+            .unwrap()
+            .supplement(&self.supplement)
+            .canonical_name(model);
+        if cacheable {
+            let mut cache = self
+                .canonical_names
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if generation == self.generation.load(Ordering::Relaxed)
+                && cache.len() < MAX_CACHED_MODELS
+            {
+                cache.insert(model.to_owned(), resolved.clone());
+            }
+        }
+        resolved
     }
 
     pub fn resolve(&self, model: &str) -> Option<ModelRates> {
@@ -218,6 +249,10 @@ impl ModelPricing {
         apply();
         self.generation.fetch_add(1, Ordering::Relaxed);
         resolved.clear();
+        self.canonical_names
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 }
 
@@ -251,14 +286,14 @@ impl PricingLookup<'_> {
             return Some(self.with_supplement_fast_multiplier(name, r));
         }
         let normalized = normalized_key(name);
-        if normalized != name {
-            if let Some(r) = self.supplement.pricing.get(&normalized) {
+        if normalized.as_ref() != name {
+            if let Some(r) = self.supplement.pricing.get(normalized.as_ref()) {
                 return Some(r.clone());
             }
-            if let Some(r) = self.open_router.get(&normalized) {
+            if let Some(r) = self.open_router.get(normalized.as_ref()) {
                 return Some(self.with_supplement_fast_multiplier(name, r));
             }
-            if let Some(r) = self.primary.get(&normalized) {
+            if let Some(r) = self.primary.get(normalized.as_ref()) {
                 return Some(self.with_supplement_fast_multiplier(name, r));
             }
         }
@@ -335,11 +370,11 @@ impl PricingLookup<'_> {
             .filter_map(|(key, rates)| {
                 let candidate = normalized_key(key);
                 let candidate = if base.contains('/') {
-                    &candidate
+                    candidate.as_ref()
                 } else {
                     candidate.rsplit('/').next().unwrap_or_default()
                 };
-                let suffix = candidate.strip_prefix(&base)?.strip_prefix('-')?;
+                let suffix = candidate.strip_prefix(base.as_ref())?.strip_prefix('-')?;
                 let (date, tail) = suffix.split_at_checked(8)?;
                 (date.bytes().all(|b| b.is_ascii_digit())
                     && (tail.is_empty() || tail.starts_with('-')))
@@ -357,7 +392,7 @@ impl PricingLookup<'_> {
         let normalized = normalized_key(model);
         let mut best: Option<(&str, &ModelRates)> = None;
         for (key, rates) in self.primary {
-            if key_matches(key, model, &normalized) {
+            if key_matches(key, model, normalized.as_ref()) {
                 best = match best {
                     Some((bk, _)) if key.len() > bk.len() || (key.len() == bk.len() && key.as_str() < bk) => {
                         Some((key.as_str(), rates))
@@ -393,7 +428,8 @@ impl PricingSupplement {
         let normalized = normalized_key(model);
         for part in normalized.split(['/', ':']) {
             for (base, mult) in &self.fast_multipliers {
-                if matches_model_suffix(part, &normalized_key(base)) {
+                let normalized_base = normalized_key(base);
+                if matches_model_suffix(part, normalized_base.as_ref()) {
                     return Some(*mult);
                 }
             }
@@ -409,7 +445,9 @@ fn spelling_variant<'a>(catalog: &'a HashMap<String, ModelRates>, name: &str) ->
         let wanted = normalized_key(name);
         let mut matches = catalog
             .iter()
-            .filter(|(key, _)| key.len() == wanted.len() && normalized_key(key) == wanted)
+            .filter(|(key, _)| {
+                key.len() == wanted.len() && normalized_key(key).as_ref() == wanted.as_ref()
+            })
             .map(|(_, rates)| rates);
         let first = matches.next()?;
         matches.all(|rates| rates == first).then_some(first)
@@ -546,14 +584,23 @@ fn load_compact_catalog(json: &str) -> HashMap<String, ModelRates> {
         .collect()
 }
 
-fn normalized_key(model: &str) -> String {
-    model.replace(['.', '@', ' ', '_'], "-")
+fn normalized_key(model: &str) -> std::borrow::Cow<'_, str> {
+    if model
+        .bytes()
+        .any(|b| matches!(b, b'.' | b'@' | b' ' | b'_'))
+    {
+        std::borrow::Cow::Owned(model.replace(['.', '@', ' ', '_'], "-"))
+    } else {
+        std::borrow::Cow::Borrowed(model)
+    }
 }
 
 fn key_matches(candidate: &str, model: &str, normalized_model: &str) -> bool {
+    if contains_key(model, candidate) || contains_key(candidate, model) {
+        return true;
+    }
     let nc = normalized_key(candidate);
-    contains_key(model, candidate) || contains_key(candidate, model)
-        || contains_key(normalized_model, &nc) || contains_key(&nc, normalized_model)
+    contains_key(normalized_model, nc.as_ref()) || contains_key(nc.as_ref(), normalized_model)
 }
 
 fn contains_key(value: &str, key: &str) -> bool {

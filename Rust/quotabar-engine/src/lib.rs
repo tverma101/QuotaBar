@@ -26,6 +26,8 @@ pub mod scan;
 pub mod sqlite;
 pub mod sqlite_sha3;
 pub mod time;
+#[cfg(windows)]
+pub mod windows_environment;
 
 pub use engine::Engine;
 

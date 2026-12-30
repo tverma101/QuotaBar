@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { ChevronDown, Gauge, History, Info, Loader2, Power, Settings, SlidersHorizontal } from "lucide-react"
+import { ChevronDown, Gauge, History, Info, Loader2, Power, Search, Settings, SlidersHorizontal } from "lucide-react"
 import { AboutDialog } from "@/components/about-dialog"
 import { UpdatePrompt } from "@/components/update-prompt"
 import { UpdateStatusLabel } from "@/components/update-status-label"
@@ -20,6 +20,7 @@ type ModernFooterProps = {
   onCloseAbout: () => void
   /** The Options menu only lives on the dashboard, like the macOS panel. */
   showOptions: boolean
+  onQuickActions?: () => void
   onOpenCustomize: () => void
   onOpenHistory: () => void
   onOpenSpeed: () => void
@@ -46,6 +47,7 @@ export function ModernFooter({
   onShowAbout,
   onCloseAbout,
   showOptions,
+  onQuickActions,
   onOpenCustomize,
   onOpenHistory,
   onOpenSpeed,
@@ -90,6 +92,7 @@ export function ModernFooter({
         </div>
         {showOptions ? (
           <OptionsMenu
+            onQuickActions={onQuickActions}
             onOpenCustomize={onOpenCustomize}
             onOpenHistory={onOpenHistory}
             onOpenSpeed={onOpenSpeed}
@@ -105,6 +108,7 @@ export function ModernFooter({
 }
 
 function OptionsMenu({
+  onQuickActions,
   onOpenCustomize,
   onOpenHistory,
   onOpenSpeed,
@@ -112,6 +116,7 @@ function OptionsMenu({
   onShowAbout,
   onQuit,
 }: {
+  onQuickActions?: () => void
   onOpenCustomize: () => void
   onOpenHistory: () => void
   onOpenSpeed: () => void
@@ -198,6 +203,7 @@ function OptionsMenu({
           <MenuItem icon={<SlidersHorizontal />} label="Customize" onSelect={choose(onOpenCustomize)} />
           <MenuItem icon={<History />} label="Usage History" onSelect={choose(onOpenHistory)} />
           <MenuItem icon={<Gauge />} label="Token Speed" onSelect={choose(onOpenSpeed)} />
+          {onQuickActions && <MenuItem icon={<Search />} label="Quick Actions" shortcut="Ctrl+K" onSelect={choose(onQuickActions)} />}
           <MenuItem icon={<Settings />} label="Settings" shortcut="Ctrl+," onSelect={choose(onOpenSettings)} />
           <div className="mx-[10px] my-[3px] h-px bg-hairline" role="separator" />
           <MenuItem icon={<Info />} label="About QuotaBar" onSelect={choose(onShowAbout)} />

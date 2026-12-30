@@ -111,8 +111,7 @@
     return secOverflow <= msOverflow ? asSecondsMs : asMillisecondsMs
   }
 
-  function loadApiKey(ctx, endpointSelection) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+  function loadApiKey(ctx, endpointSelection, providerKey) {
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return { value: providerKey, source: "provider-account" }
@@ -216,6 +215,38 @@
     throw "Could not parse usage data."
   }
 
+  function countUsed(item, total) {
+    const usageFieldCount = readNumber(item.current_interval_usage_count ?? item.currentIntervalUsageCount)
+    const remainingCount = readNumber(
+      item.current_interval_remaining_count ??
+        item.currentIntervalRemainingCount ??
+        item.current_interval_remains_count ??
+        item.currentIntervalRemainsCount ??
+        item.current_interval_remain_count ??
+        item.currentIntervalRemainCount ??
+        item.remaining_count ??
+        item.remainingCount ??
+        item.remains_count ??
+        item.remainsCount ??
+        item.remaining ??
+        item.remains ??
+        item.left_count ??
+        item.leftCount
+    )
+    // MiniMax "coding_plan/remains" commonly returns remaining prompts in current_interval_usage_count.
+    const inferredRemainingCount = remainingCount !== null ? remainingCount : usageFieldCount
+    const explicitUsed = readNumber(
+      item.current_interval_used_count ??
+        item.currentIntervalUsedCount ??
+        item.used_count ??
+        item.used
+    )
+    let used = explicitUsed
+
+    if (used === null && inferredRemainingCount !== null) used = total - inferredRemainingCount
+    return used
+  }
+
   function parsePayloadShape(ctx, payload, endpointSelection) {
     if (!payload || typeof payload !== "object") return null
 
@@ -257,8 +288,12 @@
       if (!item || typeof item !== "object") continue
       const total = readNumber(item.current_interval_total_count ?? item.currentIntervalTotalCount)
       if (total !== null && total > 0 && Math.round(total * displayMultiplierForSelection) > 0) {
-        chosen = item
-        break
+        // A displayable total alone is not enough to report count usage.
+        if (countUsed(item, total) !== null) {
+          chosen = item
+          break
+        }
+        continue
       }
       const remainingPercent = readNumber(
         item.current_interval_remaining_percent ??
@@ -329,34 +364,7 @@
 
     if (!hasDisplayableCount) return null
 
-    const usageFieldCount = readNumber(chosen.current_interval_usage_count ?? chosen.currentIntervalUsageCount)
-    const remainingCount = readNumber(
-      chosen.current_interval_remaining_count ??
-        chosen.currentIntervalRemainingCount ??
-        chosen.current_interval_remains_count ??
-        chosen.currentIntervalRemainsCount ??
-        chosen.current_interval_remain_count ??
-        chosen.currentIntervalRemainCount ??
-        chosen.remaining_count ??
-        chosen.remainingCount ??
-        chosen.remains_count ??
-        chosen.remainsCount ??
-        chosen.remaining ??
-        chosen.remains ??
-        chosen.left_count ??
-        chosen.leftCount
-    )
-    // MiniMax "coding_plan/remains" commonly returns remaining prompts in current_interval_usage_count.
-    const inferredRemainingCount = remainingCount !== null ? remainingCount : usageFieldCount
-    const explicitUsed = readNumber(
-      chosen.current_interval_used_count ??
-        chosen.currentIntervalUsedCount ??
-        chosen.used_count ??
-        chosen.used
-    )
-    let used = explicitUsed
-
-    if (used === null && inferredRemainingCount !== null) used = total - inferredRemainingCount
+    let used = countUsed(chosen, total)
     if (used === null) return null
     if (used < 0) used = 0
     if (used > total) used = total
@@ -404,6 +412,10 @@
   }
 
   function probe(ctx) {
+    const providerKey = readString(ctx.util.providerApiKey && ctx.util.providerApiKey())
+    if (!providerKey && ctx.account?.instanceId && ctx.account.instanceId !== "minimax") {
+      throw "No saved MiniMax API key for this account."
+    }
     const attempts = endpointAttempts(ctx)
     let lastError = null
     let parsed = null
@@ -411,7 +423,7 @@
 
     for (let i = 0; i < attempts.length; i += 1) {
       const endpoint = attempts[i]
-      const apiKeyInfo = loadApiKey(ctx, endpoint)
+      const apiKeyInfo = loadApiKey(ctx, endpoint, providerKey)
       if (!apiKeyInfo) continue
       try {
         const payload = fetchUsagePayload(ctx, apiKeyInfo.value, endpoint)

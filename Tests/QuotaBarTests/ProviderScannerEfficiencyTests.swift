@@ -16,7 +16,7 @@ final class ProviderScannerEfficiencyTests: XCTestCase {
         let source = home.appendingPathComponent("usage-events.jsonl")
         defer {
             CodexRouterUsageScanner.clearSharedTailCacheForTesting(path: source.path)
-            try? FileManager.default.trashItem(at: home, resultingItemURL: nil)
+            try? FileManager.default.removeItem(at: home)
         }
         try String(repeating: row, count: 8_192).write(to: source, atomically: true, encoding: .utf8)
         func pricing(_ unrelated: Double) -> ModelPricing {
@@ -64,7 +64,7 @@ final class ProviderScannerEfficiencyTests: XCTestCase {
         }
         let content = (0..<rowCount).map(line).joined()
         let home = try ClaudeLogFixture.makeHome(files: ["project/session.jsonl": content])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let source = home.appendingPathComponent("projects/project/session.jsonl")
         let cache = ClaudeSessionAppendCache()
         func read() -> [ClaudeLogUsageScanner.Entry]? {
@@ -106,7 +106,7 @@ final class ProviderScannerEfficiencyTests: XCTestCase {
             return "{\"timestamp\":\"\(timestamp)\",\"requestId\":\"r\(i)\",\"message\":{\"id\":\"m\(i)\",\"model\":\"\(model)\",\"usage\":{\"input_tokens\":100,\"output_tokens\":25}}}"
         }.joined(separator: "\n") + "\n"
         let home = try ClaudeLogFixture.makeHome(files: ["project/session.jsonl": content])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let incremental = IncrementalJSONLScanner<ClaudeLogUsageScanner.Entry>()
         func scanner() -> ClaudeLogUsageScanner {
             ClaudeLogUsageScanner(environment: FakeEnvironment(["CLAUDE_CONFIG_DIR": home.path]),

@@ -97,6 +97,7 @@ actor LogUsageAggregateCache {
     /// Reuse bound. Retention windows are ≥ 35 days while request windows are ≤ ~33, so anything
     /// reused within this horizon still covers the full requested window. Beyond it, recompute.
     static let maxReuseAge: TimeInterval = 36 * 3600
+    static let maximumMemoryEntries = 128
 
     private struct Entry: Codable, Sendable {
         var schemaVersion: Int
@@ -117,7 +118,9 @@ actor LogUsageAggregateCache {
 
     private let directory: URL
     private var entries: [String: Entry] = [:]
-    private var loadedKeys: Set<String> = []
+    // Only active computations need a per-key marker. A missing or unreadable file is not a
+    // resident entry, and must not permanently retain its key.
+    private var activeComputations: [String: UUID] = [:]
 
     init(directory: URL = LogUsageAggregatePaths.defaultDirectory) {
         self.directory = directory
@@ -137,7 +140,8 @@ actor LogUsageAggregateCache {
     ) async -> AggregateCacheOutcome {
         precondition(!key.isEmpty)
         let days = max(1, daysBack)
-        _ = loadEntryIfNeeded(key: key)
+        pruneStaleMemoryEntries(now: now)
+        loadEntryIfNeeded(key: key, now: now)
         if let entry = entries[key],
            entry.schemaVersion == Self.schemaVersion,
            entry.pricingStamp == pricingStamp,
@@ -149,10 +153,19 @@ actor LogUsageAggregateCache {
            now >= entry.computedAt,
            now.timeIntervalSince(entry.computedAt) <= Self.maxReuseAge
         {
+            // A later hit supersedes an older suspended recomputation for the same key.
+            activeComputations.removeValue(forKey: key)
             return .complete(
                 Self.windowFiltered(entry.scan, daysBack: days, now: now),
                 damagedLines: entry.damagedLines ?? 0
             )
+        }
+        let computation = UUID()
+        activeComputations[key] = computation
+        defer {
+            if activeComputations[key] == computation {
+                activeComputations.removeValue(forKey: key)
+            }
         }
         switch await compute() {
         case .deferredByFutureTimestamp:
@@ -176,16 +189,53 @@ actor LogUsageAggregateCache {
                 validUntil: validUntil,
                 damagedLines: damagedLines
             )
-            entries[key] = entry
-            persist(entry)
+            // An older suspended fold may finish after a later hit or computation. Its own
+            // caller can still use the result, but it must not replace the shared cache.
+            if activeComputations[key] == computation, !Task.isCancelled {
+                entries[key] = entry
+                trimMemoryEntries(protecting: key)
+                persist(entry)
+            }
             return .complete(fresh, damagedLines: damagedLines)
         }
+    }
+
+    private func isReusableAge(_ entry: Entry, now: Date) -> Bool {
+        entry.schemaVersion == Self.schemaVersion
+            && now >= entry.computedAt
+            && now.timeIntervalSince(entry.computedAt) <= Self.maxReuseAge
+    }
+
+    /// Drop entries that cannot be reused, even when the next scan is for another scope.
+    private func pruneStaleMemoryEntries(now: Date) {
+        entries = entries.filter { isReusableAge($0.value, now: now) }
+    }
+
+    /// Retention alone would allow many distinct scopes to accumulate within 36 hours.
+    private func trimMemoryEntries(protecting key: String) {
+        guard entries.count > Self.maximumMemoryEntries else { return }
+        let evictable = entries.values.filter { $0.key != key }.sorted {
+            if $0.computedAt == $1.computedAt { return $0.key < $1.key }
+            return $0.computedAt < $1.computedAt
+        }
+        for entry in evictable.prefix(entries.count - Self.maximumMemoryEntries) {
+            entries.removeValue(forKey: entry.key)
+        }
+    }
+
+    /// Number of aggregates and in-flight markers currently retained (tests only).
+    func cachedEntryCountForTesting() -> Int {
+        entries.count
+    }
+
+    func activeComputationCountForTesting() -> Int {
+        activeComputations.count
     }
 
     /// Drops every in-memory and on-disk entry (tests only).
     func invalidateAllForTesting() {
         entries = [:]
-        loadedKeys = []
+        activeComputations = [:]
         guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         else { return }
         for url in files where url.lastPathComponent.hasPrefix("aggregate-") {
@@ -201,19 +251,17 @@ actor LogUsageAggregateCache {
         return scan.droppingDays(before: sinceDay)
     }
 
-    /// Loads the entry for `key` from disk exactly once per process. Returns whether an entry is
-    /// available in memory afterwards; a missing or unreadable file leaves the in-memory map
-    /// untouched so the caller recomputes and overwrites.
-    private func loadEntryIfNeeded(key: String) -> Bool {
-        guard loadedKeys.insert(key).inserted else {
-            return entries[key] != nil
-        }
-        guard let data = try? Data(contentsOf: fileURL(for: key)),
+    /// Load only while the scope has no resident entry. Expired, incompatible and missing disk
+    /// entries do not occupy memory; a later successful fold can replace them.
+    private func loadEntryIfNeeded(key: String, now: Date) {
+        guard entries[key] == nil,
+              let data = try? Data(contentsOf: fileURL(for: key)),
               let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
-              entry.key == key
-        else { return false }
+              entry.key == key,
+              isReusableAge(entry, now: now)
+        else { return }
         entries[key] = entry
-        return true
+        trimMemoryEntries(protecting: key)
     }
 
     private func persist(_ entry: Entry) {

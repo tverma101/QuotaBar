@@ -5,6 +5,11 @@ const { savePluginSettingsMock } = vi.hoisted(() => ({
   savePluginSettingsMock: vi.fn(),
 }))
 
+const preferences = vi.hoisted(() => ({ uiLayout: "classic" }))
+vi.mock("@/stores/app-preferences-store", () => ({
+  useAppPreferencesStore: { getState: () => preferences },
+}))
+
 vi.mock("@/lib/settings", () => ({
   savePluginSettings: savePluginSettingsMock,
   saveModernLayout: vi.fn().mockResolvedValue(undefined),
@@ -41,6 +46,7 @@ const antigravityMeta: PluginMeta = {
 describe("useSettingsPluginActions", () => {
   beforeEach(() => {
     useAppPluginStore.getState().resetState()
+    preferences.uiLayout = "classic"
     savePluginSettingsMock.mockReset()
     savePluginSettingsMock.mockResolvedValue(undefined)
     useModernLayoutStore.setState({
@@ -226,7 +232,7 @@ describe("useSettingsPluginActions", () => {
       result.current.handleToggle("b")
     })
     expect(setLoadingForPlugins).toHaveBeenCalledWith(["b"])
-    expect(startBatch).toHaveBeenCalledWith(["b"])
+    expect(startBatch).toHaveBeenCalledWith(["b"], true)
     expect(setPluginSettings).toHaveBeenNthCalledWith(1, { order: ["a", "b"], disabled: [] })
 
     await act(async () => {
@@ -508,5 +514,33 @@ describe("useSettingsPluginActions", () => {
     expect(useModernLayoutStore.getState().pinnedMetricIds[0]).toBe(
       metricId("antigravity", "Session"),
     )
+  })
+
+  it("keeps the Modern readout as a pin and leaves dashboard metrics alone", () => {
+    preferences.uiLayout = "modern"
+    const setPluginSettings = vi.fn()
+    const { result } = renderHook(() =>
+      useSettingsPluginActions({
+        pluginSettings: {
+          order: ["antigravity"],
+          disabled: [],
+          trayLines: { antigravity: ["Session"] },
+        },
+        pluginsMeta: [antigravityMeta],
+        setPluginSettings,
+        setLoadingForPlugins: vi.fn(),
+        setErrorForPlugins: vi.fn(),
+        startBatch: vi.fn(),
+        scheduleTrayIconUpdate: vi.fn(),
+      })
+    )
+
+    act(() => {
+      result.current.handleSetTrayReadout("antigravity", "Weekly")
+    })
+
+    expect(setPluginSettings).not.toHaveBeenCalled()
+    expect(savePluginSettingsMock).not.toHaveBeenCalled()
+    expect(useModernLayoutStore.getState().pinnedMetricIds[0]).toBe(metricId("antigravity", "Weekly"))
   })
 })

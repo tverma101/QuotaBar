@@ -41,6 +41,8 @@ a token is configured at all.
 
 QuotaBar masks account names by default in the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal the name temporarily, and click again to hide it. **Hide Account Names** in Settings → Privacy & Sync controls the default across launches.
 
+In **Customize → Codex → Manage Accounts**, masking also hides registered home paths and account names in sign-in and registration notices. Numbered rows remain distinguishable; turn off the setting to inspect individual home paths.
+
 The separately documented [local HTTP API](local-http-api.md#cors-and-privacy) is a native
 loopback interface with no bearer token. Local processes that can connect may read usage,
 account labels and errors regardless of the screen mask. Browser cross-origin access is

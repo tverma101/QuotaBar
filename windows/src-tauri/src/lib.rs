@@ -20,6 +20,7 @@ mod generation_speed;
 mod local_http_api;
 mod log_path;
 mod os_diagnostics;
+mod portable_profile;
 mod provider_customization;
 mod support_bundle;
 mod usage_alert_sound;
@@ -53,6 +54,14 @@ const GLOBAL_SHORTCUT_STORE_KEY: &str = "globalShortcut";
 const START_HIDDEN_STORE_KEY: &str = "startHidden";
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 const LAUNCH_HIDDEN_ONCE_STORE_KEY: &str = "launchHiddenOnce";
+
+#[cfg(any(target_os = "windows", test))]
+fn allow_windows_post_probe_local_usage(plugin_id: &str, history_unavailable: bool) -> bool {
+    // The base OpenCode card owns shared local history. Configured keys do not.
+    // Do not retry a failed profile resolution with unrelated process-default roots.
+    // These logs belong to the computer, so extra accounts must not count them again.
+    !plugin_id.contains(':') && !(plugin_id == "opencode-go" && history_unavailable)
+}
 
 /// Only an explicit `true` hides the window. A missing or non-boolean value keeps
 /// the historical Windows/Linux behavior of showing the main window on launch.
@@ -179,8 +188,19 @@ impl ProbeCoord {
         Some(work)
     }
 
+    /// Discards results from probes started with an account's previous credentials.
+    /// Real generations start at 1, so generation 0 never publishes.
+    fn revoke(&mut self, id: &str) {
+        if let Some(generation) = self.running.get_mut(id) {
+            *generation = 0;
+        }
+        if let Some(work) = self.queued.get_mut(id) {
+            work.generation = 0;
+        }
+    }
+
     fn is_current(&self, id: &str, generation: u64) -> bool {
-        self.running.get(id) == Some(&generation) && !self.queued.contains_key(id)
+        generation != 0 && self.running.get(id) == Some(&generation) && !self.queued.contains_key(id)
     }
 
     fn finish_work(&mut self, id: String, mut waiting_batches: Vec<String>) -> Vec<String> {
@@ -199,6 +219,16 @@ impl ProbeCoord {
 fn probe_coord() -> &'static Mutex<ProbeCoord> {
     static COORD: OnceLock<Mutex<ProbeCoord>> = OnceLock::new();
     COORD.get_or_init(|| Mutex::new(ProbeCoord::default()))
+}
+
+/// Drops everything shown for an account whose credentials changed. The coordinator
+/// lock is held throughout so a finishing probe cannot republish the old snapshot.
+fn forget_account_usage(instance_id: &str) {
+    let mut coord = probe_coord()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    coord.revoke(instance_id);
+    local_http_api::forget_provider(instance_id);
 }
 
 fn note_probe_finished(app_handle: &tauri::AppHandle, instance_id: String, batch_ids: Vec<String>) {
@@ -347,6 +377,7 @@ pub struct SaveProviderAccountRequest {
     pub instance_id: String,
     pub base_provider_id: String,
     pub label: String,
+    pub mode: provider_accounts::AccountSaveMode,
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
     pub session_key: Option<String>,
@@ -552,7 +583,7 @@ fn open_devtools(#[allow(unused)] app_handle: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn list_provider_accounts(
+async fn list_provider_accounts(
     state: tauri::State<'_, Mutex<AppState>>,
     base_provider_id: Option<String>,
 ) -> Result<Vec<ProviderAccountInfo>, String> {
@@ -560,7 +591,19 @@ fn list_provider_accounts(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    let store = provider_accounts::load_store(&app_data_dir).map_err(|e| e.to_string())?;
+    // Account credentials are decrypted from disk; keep that off the main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        list_provider_accounts_blocking(&app_data_dir, base_provider_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn list_provider_accounts_blocking(
+    app_data_dir: &std::path::Path,
+    base_provider_id: Option<String>,
+) -> Result<Vec<ProviderAccountInfo>, String> {
+    let store = provider_accounts::load_store(app_data_dir).map_err(|e| e.to_string())?;
     let base_filter = base_provider_id
         .as_deref()
         .map(str::trim)
@@ -605,7 +648,7 @@ fn list_provider_accounts(
 }
 
 #[tauri::command]
-fn save_provider_account(
+async fn save_provider_account(
     state: tauri::State<'_, Mutex<AppState>>,
     account: SaveProviderAccountRequest,
 ) -> Result<ProviderAccountInfo, String> {
@@ -613,38 +656,46 @@ fn save_provider_account(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    let mut credential = provider_accounts::ProviderCredential {
-        access_token: account.access_token,
-        refresh_token: account.refresh_token,
-        session_key: account.session_key,
-        expires_at: account.expires_at,
-    };
-    let existing = provider_accounts::get_account(&app_data_dir, account.instance_id.trim())
-        .map_err(|e| e.to_string())?;
-    let codex_home = existing.as_ref().and_then(|entry| entry.codex_home.clone());
-    if let Some(existing) = existing {
-        if !credential.is_empty() && codex_home.is_some() {
-            return Err("Manage this account's login in its Codex home.".into());
-        }
-        if credential.is_empty() {
-            credential = existing.credential;
-        }
+    // Encrypting credentials and writing the account store is file work.
+    tauri::async_runtime::spawn_blocking(move || {
+        save_provider_account_blocking(&app_data_dir, account)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn save_provider_account_blocking(
+    app_data_dir: &std::path::Path,
+    account: SaveProviderAccountRequest,
+) -> Result<ProviderAccountInfo, String> {
+    let replaces_credential = [
+        &account.access_token,
+        &account.refresh_token,
+        &account.session_key,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| !value.trim().is_empty());
+    let provider_account = provider_accounts::save_account(
+        app_data_dir,
+        provider_accounts::ProviderAccount {
+            instance_id: account.instance_id,
+            base_provider_id: account.base_provider_id,
+            label: account.label,
+            credential: provider_accounts::ProviderCredential {
+                access_token: account.access_token,
+                refresh_token: account.refresh_token,
+                session_key: account.session_key,
+                expires_at: account.expires_at,
+            },
+            codex_home: None,
+        },
+        account.mode,
+    )
+    .map_err(|e| e.to_string())?;
+    if replaces_credential {
+        forget_account_usage(&provider_account.instance_id);
     }
-    let provider_account = provider_accounts::ProviderAccount {
-        instance_id: account.instance_id.trim().to_string(),
-        base_provider_id: account.base_provider_id.trim().to_string(),
-        label: account.label.trim().to_string(),
-        credential,
-        codex_home,
-    };
-    if provider_account.instance_id.is_empty()
-        || provider_account.base_provider_id.is_empty()
-        || provider_account.label.is_empty()
-    {
-        return Err("provider account requires instanceId, baseProviderId, and label".into());
-    }
-    provider_accounts::upsert_account(&app_data_dir, provider_account.clone())
-        .map_err(|e| e.to_string())?;
     Ok(ProviderAccountInfo {
         instance_id: provider_account.instance_id,
         base_provider_id: provider_account.base_provider_id,
@@ -672,7 +723,7 @@ fn save_provider_account(
 }
 
 #[tauri::command]
-fn delete_provider_account(
+async fn delete_provider_account(
     state: tauri::State<'_, Mutex<AppState>>,
     instance_id: String,
 ) -> Result<(), String> {
@@ -680,7 +731,14 @@ fn delete_provider_account(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    provider_accounts::delete_account(&app_data_dir, instance_id.trim()).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let instance_id = instance_id.trim();
+        provider_accounts::delete_account(&app_data_dir, instance_id).map_err(|e| e.to_string())?;
+        forget_account_usage(instance_id);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -779,6 +837,7 @@ async fn start_probe_batch(
                 .into_iter()
                 .map(|plugin| (plugin.manifest.id.clone(), plugin))
                 .collect();
+        let mut seen_instances = HashSet::new();
         selected_targets
             .into_iter()
             .filter_map(|target| {
@@ -803,6 +862,9 @@ async fn start_probe_batch(
                     (plugin, account_context)
                 })
             })
+            // A duplicate instance would coalesce into one probe while the batch
+            // counter counted two, so the batch could never complete.
+            .filter(|(_, account)| seen_instances.insert(account.instance_id.clone()))
             .collect::<Vec<_>>()
     };
 
@@ -970,18 +1032,39 @@ fn run_and_emit_probe(
                 plugin_id,
                 output.lines.len()
             );
-            local_http_api::cache_successful_output(&output);
+            // A rate-limit notice must not replace the last measured quota.
+            if quotabar_core::limits_export::probe_limits_error(&output).is_none()
+                || !local_http_api::has_measured_quota(&plugin_id)
+            {
+                local_http_api::cache_successful_output(&output);
+            } else {
+                local_http_api::record_probe_failure(&plugin_id);
+            }
             if persist {
                 if let Err(e) = quotabar_core::usage_history::append_probe_snapshot(data_dir, &output) {
                     log::debug!("usage history append: {}", e);
                 }
+                let mut daily_updated = false;
                 for payload in payloads {
-                    if let Err(e) = quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
-                        log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e);
+                    match quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
+                        Ok(changed) => daily_updated |= changed,
+                        Err(e) => log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e),
                     }
+                }
+                if daily_updated {
+                    let _ = handle.emit("usage-daily:updated", ());
                 }
             }
         }
+        #[cfg(target_os = "windows")]
+        let scan_local_usage = persist && allow_windows_post_probe_local_usage(
+            &plugin_id,
+            output.lines.iter().any(|line| {
+                matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "History")
+            }),
+        );
+        #[cfg(not(target_os = "windows"))]
+        let scan_local_usage = persist;
         let _ = handle.emit(
             "probe:result",
             ProbeResult {
@@ -989,7 +1072,7 @@ fn run_and_emit_probe(
                 output,
             },
         );
-        persist
+        scan_local_usage
     };
     if scan_local_usage {
         quotabar_core::cli_usage_scanners::post_probe_local_usage_daily(
@@ -1000,8 +1083,10 @@ fn run_and_emit_probe(
                 let coord = probe_coord()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if coord.is_current(&plugin_id, generation) {
-                    quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?;
+                if coord.is_current(&plugin_id, generation)
+                    && quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?
+                {
+                    let _ = handle.emit("usage-daily:updated", ());
                 }
                 Ok(())
             },
@@ -1148,8 +1233,17 @@ fn get_log_level(app_handle: tauri::AppHandle) -> String {
 fn set_log_level(app_handle: tauri::AppHandle, level: String) -> Result<(), String> {
     let filter = tray::log_level_from_str(level.trim())
         .ok_or_else(|| format!("invalid log level: {level}"))?;
-    tray::apply_log_level(&app_handle, filter);
-    Ok(())
+    tray::apply_log_level(&app_handle, filter)
+        .map_err(|error| format!("Could not save log level: {error}"))
+}
+
+/// Explorer does not use the C runtime argument parser: `/select,` must stay
+/// outside quotes, while the path itself must be quoted when it has spaces or
+/// commas. `Command::arg` quotes the whole argument, which makes Explorer open
+/// Documents instead, so the Windows branch passes this string with `raw_arg`.
+#[cfg(any(target_os = "windows", test))]
+fn explorer_select_arg(path: &std::path::Path) -> String {
+    format!("/select,\"{}\"", path.display())
 }
 
 #[tauri::command]
@@ -1157,8 +1251,9 @@ fn reveal_log_in_folder(app_handle: tauri::AppHandle) -> Result<(), String> {
     let path = log_path::for_app(&app_handle).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
+            .raw_arg(explorer_select_arg(&path))
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -1199,8 +1294,11 @@ fn update_tray_usage_summary(summary: String) {
 }
 
 #[tauri::command]
-fn get_support_bundle_json(app_handle: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    support_bundle::build_support_bundle(&app_handle)
+async fn get_support_bundle_json(app_handle: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    // Reading and redacting the log tail is file work; keep it off the main thread.
+    tauri::async_runtime::spawn_blocking(move || support_bundle::build_support_bundle(&app_handle))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn persist_usage_history_enabled(app: &tauri::AppHandle) -> bool {
@@ -1215,7 +1313,7 @@ fn persist_usage_history_enabled(app: &tauri::AppHandle) -> bool {
 }
 
 #[tauri::command]
-fn list_usage_history(
+async fn list_usage_history(
     state: tauri::State<'_, Mutex<AppState>>,
     limit: Option<u32>,
 ) -> Result<Vec<quotabar_core::usage_history::UsageHistoryRow>, String> {
@@ -1223,7 +1321,12 @@ fn list_usage_history(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::list_recent(&dir, limit.unwrap_or(80)).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_history::list_recent(&dir, limit.unwrap_or(80))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1238,7 +1341,7 @@ async fn list_retained_usage_history(
 }
 
 #[tauri::command]
-fn get_usage_insights(
+async fn get_usage_insights(
     state: tauri::State<'_, Mutex<AppState>>,
     limit: Option<u32>,
 ) -> Result<quotabar_core::usage_history::HistoryInsightsSummary, String> {
@@ -1246,21 +1349,34 @@ fn get_usage_insights(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::insights_summary(&dir, limit.unwrap_or(5))
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_history::insights_summary(&dir, limit.unwrap_or(5))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn clear_usage_history(state: tauri::State<'_, Mutex<AppState>>) -> Result<(), String> {
+async fn clear_usage_history(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Mutex<AppState>>,
+) -> Result<(), String> {
     let dir = {
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("usage-daily:updated", "cleared");
+    Ok(())
 }
 
 #[tauri::command]
-fn list_usage_daily(
+async fn list_usage_daily(
     state: tauri::State<'_, Mutex<AppState>>,
     days: u32,
 ) -> Result<Vec<quotabar_core::usage_daily::UsageDailyRow>, String> {
@@ -1268,7 +1384,12 @@ fn list_usage_daily(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_daily::list_recent_days(&dir, days).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_daily::list_recent_days(&dir, days)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1335,8 +1456,16 @@ fn resolve_cursor_usage_stats_target(
     Ok((resolved_plugin_id, export_account))
 }
 
+/// Provider IDs with a login or local usage on this PC, for the Customize hint.
 #[tauri::command]
-fn query_cursor_usage_stats(
+async fn detect_local_setups() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(quotabar_core::local_setup::detected_providers)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn query_cursor_usage_stats(
     state: tauri::State<'_, Mutex<AppState>>,
     plugin_id: Option<String>,
     instance_id: Option<String>,
@@ -1349,18 +1478,39 @@ fn query_cursor_usage_stats(
         .map_err(|e| e.to_string())?
         .app_data_dir
         .clone();
-    let (resolved_plugin_id, export_account) = resolve_cursor_usage_stats_target(
-        &app_data_dir,
-        plugin_id.as_deref(),
-        instance_id.as_deref(),
-    )?;
+    // This reads Cursor history and can fall back to a blocking HTTP export;
+    // it must never run on the main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        query_cursor_usage_stats_blocking(
+            &app_data_dir,
+            plugin_id.as_deref(),
+            instance_id.as_deref(),
+            since.as_deref(),
+            until.as_deref(),
+            group.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn query_cursor_usage_stats_blocking(
+    app_data_dir: &std::path::Path,
+    plugin_id: Option<&str>,
+    instance_id: Option<&str>,
+    since: Option<&str>,
+    until: Option<&str>,
+    group: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let (resolved_plugin_id, export_account) =
+        resolve_cursor_usage_stats_target(app_data_dir, plugin_id, instance_id)?;
 
     let payload = quotabar_core::cursor_usage_export::query_usage_stats_for_account(
         &resolved_plugin_id,
         export_account.as_ref(),
-        since.as_deref(),
-        until.as_deref(),
-        group.as_deref().unwrap_or("model"),
+        since,
+        until,
+        group.unwrap_or("model"),
     )
     .map_err(|e| e.to_string())?;
     serde_json::to_value(payload).map_err(|e| e.to_string())
@@ -1489,6 +1639,21 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
         .collect()
 }
 
+// Windows updater invokes cleanup_before_exit() and exits the process directly.
+// Tauri clears the app resource table there, before any RunEvent::Exit callback.
+#[cfg(target_os = "windows")]
+struct FlushCacheOnExit;
+
+#[cfg(target_os = "windows")]
+impl tauri::Resource for FlushCacheOnExit {}
+
+#[cfg(target_os = "windows")]
+impl Drop for FlushCacheOnExit {
+    fn drop(&mut self) {
+        local_http_api::flush_cache();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().manage(provider_customization::Pending::default());
@@ -1515,6 +1680,12 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_nspanel::init())
         .plugin(tauri_plugin_liquid_glass::init());
+
+    // Signed updates come from QuotaBar's own GitHub feed (see docs/development/releasing.md).
+    // Register before `.setup(...)` because Tauri creates the main webview beforehand; otherwise
+    // an early frontend `check()` call races plugin registration and fails.
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     builder
         .plugin(
@@ -1547,6 +1718,7 @@ pub fn run() {
             codex_auto_reset::codex_auto_reset_enabled,
             codex_auto_reset::set_codex_auto_reset_enabled,
             codex_registration::sign_in_to_codex,
+            codex_registration::is_codex_sign_in_active,
             codex_registration::cancel_codex_sign_in,
             codex_registration::register_codex_home,
             list_provider_accounts,
@@ -1555,6 +1727,7 @@ pub fn run() {
             list_plugins,
             provider_customization::take_provider_customization,
             provider_customization::reply_provider_customization,
+            portable_profile::read_portable_profile,
             get_log_path,
             get_log_level,
             set_log_level,
@@ -1574,6 +1747,8 @@ pub fn run() {
             get_os_diagnostics,
             update_tray_usage_summary,
             set_tray_restart_label,
+            tray::acknowledge_tray_restart,
+            detect_local_setups,
             update_global_shortcut,
             set_hide_from_screen_share,
             #[cfg(target_os = "windows")]
@@ -1583,6 +1758,9 @@ pub fn run() {
             use tauri_plugin_store::StoreExt;
             // This store is shared with native tray/settings commands. Only flush
             // explicitly inside the settings transaction, never by debounce.
+            if let Ok(dir) = app.path().app_data_dir() {
+                settings_persistence::restore_if_damaged(&dir);
+            }
             if let Err(error) = app
                 .store_builder(settings_persistence::PATH)
                 .disable_auto_save()
@@ -1631,6 +1809,8 @@ pub fn run() {
             let known_plugin_ids: Vec<String> =
                 plugins.iter().map(|p| p.manifest.id.clone()).collect();
             local_http_api::init(&app_data_dir, known_plugin_ids);
+            #[cfg(target_os = "windows")]
+            app.resources_table().add(FlushCacheOnExit);
             local_http_api::start_server();
 
             app.manage(Mutex::new(AppState {
@@ -1662,12 +1842,6 @@ pub fn run() {
                     log::info!("startHidden is set; leaving the main window in the tray");
                 }
             }
-
-            // Signed updates come from QuotaBar's own GitHub feed (see docs/development/releasing.md). Only the
-            // Windows installer is published there, so other platforms skip the network check.
-            #[cfg(target_os = "windows")]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             // Register global shortcut from stored settings
             #[cfg(desktop)]
@@ -1729,6 +1903,18 @@ mod tests {
     use quotabar_core::provider_accounts::{self, ProviderAccount, ProviderCredential};
 
     #[test]
+    fn windows_opencode_post_probe_does_not_retry_failed_or_shared_history() {
+        use super::allow_windows_post_probe_local_usage as allow;
+        assert!(allow("opencode-go", false));
+        assert!(!allow("opencode-go", true));
+        assert!(!allow("opencode-go:work", false));
+        assert!(!allow("opencode-go:work", true));
+        assert!(allow("amp", true));
+        // Extra accounts must not each claim the computer's shared logs.
+        assert!(!allow("kimi:work", false));
+    }
+
+    #[test]
     fn coalesced_follow_up_keeps_each_batch_and_uses_the_latest_account() {
         let plugin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
         let plugin = super::plugin_engine::manifest::load_plugins_from_dir(&plugin_dir)
@@ -1771,6 +1957,9 @@ mod tests {
         assert_eq!(work.account.label, "latest");
         assert!(coord.is_current("codex:work", work.generation));
         assert!(!coord.is_current("codex:work", superseded_generation));
+        coord.revoke("codex:work");
+        assert!(!coord.is_current("codex:work", work.generation));
+        assert!(!coord.is_current("codex:work", 0));
 
         for index in 0..8 {
             enqueue(&mut coord, &format!("codex:{index}"), "other batch");
@@ -1781,6 +1970,20 @@ mod tests {
         assert_eq!(
             coord.finish_work("codex:work".to_owned(), work.batch_ids),
             ["first", "second", "follow-up", "latest"]
+        );
+    }
+
+    #[test]
+    fn explorer_select_arg_keeps_select_switch_outside_quotes() {
+        assert_eq!(
+            super::explorer_select_arg(std::path::Path::new(
+                r"C:\Users\Test User\AppData\Local\QuotaBar\QuotaBar.log"
+            )),
+            r#"/select,"C:\Users\Test User\AppData\Local\QuotaBar\QuotaBar.log""#
+        );
+        assert_eq!(
+            super::explorer_select_arg(std::path::Path::new(r"C:\Users\A,B\QuotaBar.log")),
+            r#"/select,"C:\Users\A,B\QuotaBar.log""#
         );
     }
 

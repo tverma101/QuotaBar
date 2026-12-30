@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import {
   getEnabledPluginIds,
@@ -33,6 +33,8 @@ export function useSettingsSystemActions({
   applyStartOnLogin,
 }: UseSettingsSystemActionsArgs) {
   const [startOnLoginError, setStartOnLoginError] = useState<string | null>(null)
+  const startOnLoginRequestRef = useRef(0)
+  const pendingStartOnLoginApplyRef = useRef<Promise<void> | null>(null)
 
   const handleAutoUpdateIntervalChange = useCallback((value: AutoUpdateIntervalMinutes) => {
     setAutoUpdateInterval(value)
@@ -71,15 +73,31 @@ export function useSettingsSystemActions({
   }, [setGlobalShortcut])
 
   const handleStartOnLoginChange = useCallback((value: boolean) => {
+    const request = ++startOnLoginRequestRef.current
     setStartOnLogin(value)
     setStartOnLoginError(null)
     void saveStartOnLogin(value).catch((error) => {
       console.error("Failed to save start on login:", error)
-      setStartOnLoginError(error instanceof Error ? error.message : String(error))
+      if (startOnLoginRequestRef.current === request) {
+        setStartOnLoginError(error instanceof Error ? error.message : String(error))
+      }
     })
-    void applyStartOnLogin(value).catch((error) => {
+    // OS autostart changes must apply in click order; two overlapping
+    // read-then-write calls can leave the OS on the first toggle's value.
+    const apply = () => applyStartOnLogin(value)
+    const previous = pendingStartOnLoginApplyRef.current
+    const run = previous ? previous.then(apply) : apply()
+    const settled = Promise.resolve(run).catch((error) => {
       console.error("Failed to update start on login:", error)
-      setStartOnLoginError(error instanceof Error ? error.message : String(error))
+      if (startOnLoginRequestRef.current === request) {
+        setStartOnLoginError(error instanceof Error ? error.message : String(error))
+      }
+    })
+    pendingStartOnLoginApplyRef.current = settled
+    void settled.finally(() => {
+      if (pendingStartOnLoginApplyRef.current === settled) {
+        pendingStartOnLoginApplyRef.current = null
+      }
     })
   }, [applyStartOnLogin, setStartOnLogin])
 

@@ -74,6 +74,48 @@ describe("fireworks-ai plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("No Fireworks API key found")
   })
 
+  it.each([null, ""])("does not borrow machine credentials for an extra card with missing key (%s)", async (savedKey) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "fireworks-ai:work", baseProviderId: "fireworks-ai" }
+    ctx.util.providerApiKey = vi.fn(() => savedKey)
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fixture-base-key")
+    ctx.host.keychain.readGenericPassword.mockReturnValue("fixture-legacy-key")
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    let error
+    try { plugin.probe(ctx) } catch (e) { error = e }
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(ctx.host.fireworks.exportBillingMetrics).not.toHaveBeenCalled()
+    expect(error).toMatch(/No saved Fireworks AI API key for this account/)
+  })
+
+  it.each(["fireworks-ai", "fireworks-ai:work"])("uses only the saved account key for %s", async (instanceId) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId, baseProviderId: "fireworks-ai" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fixture-base-key")
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(2)
+    for (const [request] of ctx.host.http.request.mock.calls) {
+      expect(request.headers.Authorization).toBe("Bearer fixture-saved-key")
+    }
+    expect(ctx.host.fireworks.exportBillingMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({ apiKey: "fixture-saved-key" })
+    )
+  })
+
   it("prefers current-user keychain over env", async () => {
     const ctx = makeCtx()
     ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fw-current-user-key")
@@ -251,6 +293,81 @@ describe("fireworks-ai plugin", () => {
       subtitle: "Install firectl for official billing export",
     })
     expect(result.lines.map((line) => line.label)).toEqual(["Serverless usage", "Month spend", "Budget"])
+  })
+
+  it.each([
+    ["unrecognized header", "error,detail\ninvalid,response"],
+    ["missing token column", "usage_type,prompt_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,10"],
+    ["missing token cell", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,10"],
+    ["extra token cell", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,10,20,30"],
+    ["duplicate token column", "usage_type,prompt_tokens,promptTokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,10,20,30"],
+    ["blank token", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,,20"],
+    ["malformed token", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,broken,NaN"],
+    ["negative token", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,-1,20"],
+    ["fractional token", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,1.5,20"],
+    ["unsafe token", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,9007199254740992,0"],
+    ["unsafe total", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,9007199254740991,1"],
+    ["unsafe sum across rows", "prompt_tokens,completion_tokens\n9007199254740991,0\n1,0"],
+    ["ambiguous usage type", "usage_type,usageType,prompt_tokens,completion_tokens\nOTHER_USAGE,TEXT_COMPLETION_INFERENCE_USAGE,10,20"],
+    ["mixed valid and invalid", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,10,20\nTEXT_COMPLETION_INFERENCE_USAGE,broken,4"],
+    ["unclosed quote", 'usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,10,"20'],
+    ["invalid unquoted quote", 'usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,1"0",20'],
+    ["blank export", "   "],
+  ])("does not report measured totals for %s", async (_description, csv) => {
+    const ctx = makeCtx()
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fixture-key")
+    ctx.host.fireworks.exportBillingMetrics.mockReturnValue({ status: "ok", csv })
+    mockApi(ctx, ACCOUNTS, { quotas: [QUOTAS.quotas[0]] })
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Serverless usage")).toMatchObject({
+      value: "Unavailable",
+      subtitle: "Billing export failed; showing spend fallback",
+    })
+    expect(result.lines.find(line => line.label === "Prompt tokens")).toBeUndefined()
+    expect(result.lines.find(line => line.label === "Generated tokens")).toBeUndefined()
+    expect(result.lines.find(line => line.label === "Month spend")).toMatchObject({ value: "$12.34" })
+  })
+
+  it("uses the official aggregate token quota rather than malformed export totals", async () => {
+    const ctx = makeCtx()
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fixture-key")
+    ctx.host.fireworks.exportBillingMetrics.mockReturnValue({
+      status: "ok",
+      csv: "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,broken,NaN",
+    })
+    mockApi(ctx, ACCOUNTS, { quotas: [
+      { name: "serverless-inference-total-tokens", usage: 123 },
+    ] })
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Serverless usage")).toMatchObject({
+      value: "123 tokens",
+      subtitle: "Tokens reported by Fireworks",
+    })
+    expect(result.lines.find(line => line.label === "Prompt tokens")).toBeUndefined()
+    expect(result.lines.find(line => line.label === "Generated tokens")).toBeUndefined()
+  })
+
+  it.each([
+    ["recognized header only", "usageType,promptTokens,completionTokens", "0 tokens"],
+    ["non-inference only", "usage_type,prompt_tokens,completion_tokens\nOTHER_USAGE,,", "0 tokens"],
+    ["quoted model and camelCase aliases", 'usageType,model,promptTokens,completionTokens\nTEXT_COMPLETION_INFERENCE_USAGE,"fixture,model",10,20', "30 tokens"],
+    ["no usage type field", "prompt_tokens,completion_tokens\n10,20", "30 tokens"],
+    ["exact integral decimal cells", "prompt_tokens,completion_tokens\n10.000,20.0", "30 tokens"],
+    ["largest safe total", "prompt_tokens,completion_tokens\n9007199254740990,1", "9007.2T tokens"],
+    ["mixed inference and other usage", "usage_type,prompt_tokens,completion_tokens\nTEXT_COMPLETION_INFERENCE_USAGE,10,20\nOTHER_USAGE,,", "30 tokens"],
+  ])("retains valid totals for %s", async (_description, csv, expected) => {
+    const ctx = makeCtx()
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue("fixture-key")
+    ctx.host.fireworks.exportBillingMetrics.mockReturnValue({ status: "ok", csv })
+    mockApi(ctx)
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Serverless usage")).toMatchObject({
+      value: expected,
+      subtitle: "Last 30 days",
+    })
   })
 
   it("shows zero token totals when the billing export window is valid but unused", async () => {

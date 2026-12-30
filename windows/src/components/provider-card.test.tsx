@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -261,6 +261,62 @@ describe("ProviderCard", () => {
     vi.useRealTimers()
   })
 
+  it("shows the retry button once the cooldown expires without another render", () => {
+    vi.useFakeTimers()
+    const now = new Date("2026-02-02T00:00:00.000Z")
+    vi.setSystemTime(now)
+    const lastManualRefreshAt = now.getTime() - (REFRESH_COOLDOWN_MS - 500)
+    render(
+      <ProviderCard
+        name="Cooldown"
+        displayMode="used"
+        lastManualRefreshAt={lastManualRefreshAt}
+        onRetry={() => {}}
+        lines={[{ type: "text", label: "Label", value: "Value" }]}
+      />
+    )
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it("slows the countdown ticker after the cooldown ends while reset times remain", () => {
+    vi.useFakeTimers()
+    const now = new Date("2026-02-02T00:00:00.000Z")
+    vi.setSystemTime(now)
+    const setIntervalSpy = vi.spyOn(window, "setInterval")
+    const lastManualRefreshAt = now.getTime() - (REFRESH_COOLDOWN_MS - 1000)
+    render(
+      <ProviderCard
+        name="Cooldown"
+        displayMode="used"
+        lastManualRefreshAt={lastManualRefreshAt}
+        onRetry={() => {}}
+        lines={[
+          {
+            type: "progress",
+            label: "Weekly",
+            used: 30,
+            limit: 100,
+            format: { kind: "percent" },
+            resetsAt: "2026-02-03T00:00:00.000Z",
+          },
+        ]}
+      />
+    )
+    const intervals = () => setIntervalSpy.mock.calls.map((call) => call[1])
+    expect(intervals().at(-1)).toBe(1000)
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(intervals().at(-1)).toBe(30_000)
+    setIntervalSpy.mockRestore()
+    vi.useRealTimers()
+  })
+
   it("formats fixed-precision numbers with trailing zeros", () => {
     expect(formatFixedPrecisionNumber(Number.NaN)).toBe("0")
     expect(formatFixedPrecisionNumber(5)).toBe("5")
@@ -284,6 +340,51 @@ describe("ProviderCard", () => {
     )
     expect(screen.getByText("58% left")).toBeInTheDocument()
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "58")
+  })
+
+  it("shows the hot meter only when quota is mostly used, not when mostly left", () => {
+    const line = (used: number) => [
+      { type: "progress" as const, label: "Session", used, limit: 100, format: { kind: "percent" as const } },
+    ]
+    const { container, rerender } = render(
+      <ProviderCard name="Left" displayMode="left" lines={line(10)} />
+    )
+    expect(container.querySelector(".motion-bar-hot")).toBeNull()
+    expect(container.querySelector(".motion-sparks")).toBeNull()
+
+    rerender(<ProviderCard name="Left" displayMode="left" lines={line(90)} />)
+    expect(container.querySelector(".motion-bar-hot")).toBeTruthy()
+    expect(container.querySelector(".motion-sparks")).toBeTruthy()
+
+    rerender(<ProviderCard name="Used" displayMode="used" lines={line(10)} />)
+    expect(container.querySelector(".motion-bar-hot")).toBeNull()
+  })
+
+  it("keeps a manual refresh cooldown ticker steady without reset times", () => {
+    vi.useFakeTimers()
+    const base = new Date("2026-02-02T00:00:00.000Z").getTime()
+    vi.setSystemTime(base)
+    let calls = 0
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => base + ++calls)
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      render(
+        <ProviderCard
+          name="Text only"
+          displayMode="left"
+          lastManualRefreshAt={base}
+          onRetry={() => {}}
+          lines={[{ type: "text", label: "Spent", value: "$1.00" }]}
+        />
+      )
+      expect(screen.getByText("Spent")).toBeInTheDocument()
+      expect(errorSpy).not.toHaveBeenCalled()
+      expect(calls).toBeLessThan(100)
+    } finally {
+      nowSpy.mockRestore()
+      errorSpy.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it("uses elapsed-time marker position in displayMode=left", () => {
@@ -797,6 +898,37 @@ describe("ProviderCard", () => {
     iconButton?.click()
     expect(onRetry).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+
+  it("unlocks refresh at a cooldown deadline between clock ticks", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+    const lastManualRefreshAt = Date.now() - (REFRESH_COOLDOWN_MS - 2_500)
+    const onRetry = vi.fn()
+    render(
+      <ProviderCard name="Cooldown" displayMode="used"
+        lastManualRefreshAt={lastManualRefreshAt} onRetry={onRetry} />
+    )
+    act(() => vi.advanceTimersByTime(2_499))
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    act(() => vi.advanceTimersByTime(1))
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it("restarts the clock for the next refresh even with the same cooldown duration", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+    const onRetry = vi.fn()
+    const props = { name: "Cooldown", displayMode: "used" as const, onRetry }
+    const { rerender } = render(<ProviderCard {...props} lastManualRefreshAt={Date.now()} />)
+    act(() => vi.advanceTimersByTime(REFRESH_COOLDOWN_MS))
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    rerender(<ProviderCard {...props} lastManualRefreshAt={Date.now()} />)
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    act(() => vi.advanceTimersByTime(REFRESH_COOLDOWN_MS))
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
   it("cleans up cooldown timers on unmount", () => {

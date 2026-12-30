@@ -8,7 +8,10 @@ members = [
 ]
 
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
 
 [profile.release]
 strip = "symbols"

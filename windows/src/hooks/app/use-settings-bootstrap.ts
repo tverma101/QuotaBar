@@ -1,3 +1,4 @@
+import { probeStartFailedIds } from "@/lib/probe-start-error"
 import { useCallback, useEffect } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import {
@@ -25,6 +26,8 @@ import {
   DEFAULT_PREFER_MENUBAR_WEEKLY_LIMIT,
   DEFAULT_RESET_TIMER_DISPLAY_MODE,
   DEFAULT_SHOW_ACCOUNT_IDENTITY,
+  DEFAULT_SHOW_TOTAL_SPEND,
+  DEFAULT_TOTAL_SPEND_METRIC,
   DEFAULT_SHOW_TRAY_ICON,
   DEFAULT_SHOW_TRAY_INSIGHT,
   DEFAULT_START_HIDDEN,
@@ -58,6 +61,7 @@ import {
   loadTotalSpendMetric,
   loadStartHidden,
   loadStartOnLogin,
+  saveStartOnLogin,
   loadThemeMode,
   loadUILayout,
   loadModernDensity,
@@ -92,6 +96,20 @@ import {
 import { sendNotificationAsync } from "@/lib/notification"
 import { hydrateModernLayoutStore } from "@/stores/modern-layout-store"
 import { DEFAULT_MODERN_APPEARANCE, type ModernAppearance } from "@/lib/modern-appearance"
+
+/** Load one preference and fall back to its default, logging the failure. */
+async function loadWithFallback<T>(
+  load: () => Promise<T>,
+  fallback: T,
+  errorMessage: string,
+): Promise<T> {
+  try {
+    return await load()
+  } catch (error) {
+    console.error(errorMessage, error)
+    return fallback
+  }
+}
 
 type UseSettingsBootstrapArgs = {
   setPluginSettings: (value: PluginSettings | null) => void
@@ -184,31 +202,39 @@ export function useSettingsBootstrap({
 
     const loadSettings = async () => {
       try {
-        const availablePlugins = await invoke<PluginMeta[]>("list_plugins")
+        // Start independent native reads together; each one is a separate IPC round trip.
+        const pluginsPromise = invoke<PluginMeta[]>("list_plugins")
+        const accountsPromise = invoke<Array<{
+          instanceId: string
+          baseProviderId: string
+          label: string
+        }>>("list_provider_accounts").then(
+          (accounts) => ({ accounts, error: null as unknown }),
+          (error) => ({ accounts: null, error }),
+        )
+        const settingsPromise = loadPluginSettings()
+        const onboardingPromise = resolveOnboardingComplete().catch((error) => {
+          console.error("Failed to resolve onboarding state:", error)
+          return false
+        })
+
+        const [availablePlugins, storedSettings, onboardingDone] = await Promise.all([
+          pluginsPromise,
+          settingsPromise,
+          onboardingPromise,
+        ])
         if (!isMounted) return
         setPluginsMeta(availablePlugins)
 
-        const storedSettings = await loadPluginSettings()
         const migratedSettings = migrateWindsurfToDevin(storedSettings)
-
-        let onboardingDone = false
-        try {
-          onboardingDone = await resolveOnboardingComplete()
-        } catch (error) {
-          console.error("Failed to resolve onboarding state:", error)
-        }
 
         const normalized = normalizePluginSettings(migratedSettings, availablePlugins)
         let settings = normalized
-        try {
-          const accounts = await invoke<Array<{
-            instanceId: string
-            baseProviderId: string
-            label: string
-          }>>("list_provider_accounts")
-          settings = mergeStoredProviderAccounts(normalized, accounts, availablePlugins)
-        } catch (error) {
-          console.error("Failed to sync provider accounts into plugin settings:", error)
+        const accountsResult = await accountsPromise
+        if (accountsResult.error) {
+          console.error("Failed to sync provider accounts into plugin settings:", accountsResult.error)
+        } else if (accountsResult.accounts) {
+          settings = mergeStoredProviderAccounts(normalized, accountsResult.accounts, availablePlugins)
         }
         if (!arePluginSettingsEqual(migratedSettings, settings)) {
           await savePluginSettings(settings)
@@ -229,9 +255,11 @@ export function useSettingsBootstrap({
                   .map((id) => availablePlugins.find((p) => p.id === id)?.name ?? id)
                   .join(", ")
                 await saveNotifiedNewProviders([...already, ...toNotify])
-                await sendNotificationAsync({
+                void sendNotificationAsync({
                   title: "New providers available",
                   body: `${names} — enable in Settings when you want them.`,
+                }).catch((error) => {
+                  console.error("Failed to notify about new providers:", error)
                 })
               }
             }
@@ -240,113 +268,75 @@ export function useSettingsBootstrap({
           }
         }
 
-        let storedInterval = DEFAULT_AUTO_UPDATE_INTERVAL
-        try {
-          storedInterval = await loadAutoUpdateInterval()
-        } catch (error) {
-          console.error("Failed to load auto-update interval:", error)
-        }
+        // Every store read is a native IPC round trip. Load the independent
+        // preferences together instead of serializing ~30 round trips.
+        const modernAppearance = loadWithFallback(
+          loadModernAppearance,
+          DEFAULT_MODERN_APPEARANCE,
+          "Failed to load panel appearance:",
+        )
+        const layoutHydrated = Promise.resolve()
+          .then(hydrateModernLayoutStore)
+          .catch((error) => {
+            console.error("Failed to hydrate modern layout store:", error)
+          })
 
-        let storedThemeMode = DEFAULT_THEME_MODE
-        try {
-          storedThemeMode = await loadThemeMode()
-        } catch (error) {
-          console.error("Failed to load theme mode:", error)
-        }
+        const [
+          storedInterval,
+          storedThemeMode,
+          storedUILayout,
+          storedModernDensity,
+          storedDisplayMode,
+          storedResetTimerDisplayMode,
+          storedTimeFormatMode,
+          storedAppLocale,
+          storedDisplayCurrency,
+          storedGlobalShortcut,
+          storedStartOnLogin,
+          storedStartHidden,
+          storedShowAccountIdentity,
+          storedShowTrayIcon,
+          storedShowTrayInsight,
+          storedShowTotalSpend,
+          storedTotalSpendMetric,
+          storedPreferMenubarWeeklyLimit,
+          storedUIScale,
+          storedUsageAlertEnabled,
+          storedUsageAlertThreshold,
+          storedUsageAlertCustomThreshold,
+          storedUsageAlertSound,
+          storedUsagePaceAlertEnabled,
+          storedUsageSpikeAlertEnabled,
+          storedUsageSpikeAlertThresholdPct,
+        ] = await Promise.all([
+          loadWithFallback(loadAutoUpdateInterval, DEFAULT_AUTO_UPDATE_INTERVAL, "Failed to load auto-update interval:"),
+          loadWithFallback(loadThemeMode, DEFAULT_THEME_MODE, "Failed to load theme mode:"),
+          loadWithFallback(loadUILayout, DEFAULT_UI_LAYOUT, "Failed to load UI layout:"),
+          loadWithFallback(loadModernDensity, DEFAULT_MODERN_DENSITY, "Failed to load modern density:"),
+          loadWithFallback(loadDisplayMode, DEFAULT_DISPLAY_MODE, "Failed to load display mode:"),
+          loadWithFallback(loadResetTimerDisplayMode, DEFAULT_RESET_TIMER_DISPLAY_MODE, "Failed to load reset timer display mode:"),
+          loadWithFallback(loadTimeFormatMode, DEFAULT_TIME_FORMAT_MODE, "Failed to load time format mode:"),
+          loadWithFallback(loadAppLocale, DEFAULT_APP_LOCALE, "Failed to load app locale:"),
+          loadWithFallback(loadDisplayCurrency, DEFAULT_DISPLAY_CURRENCY, "Failed to load display currency:"),
+          loadWithFallback(loadGlobalShortcut, DEFAULT_GLOBAL_SHORTCUT, "Failed to load global shortcut:"),
+          loadWithFallback(loadStartOnLogin, DEFAULT_START_ON_LOGIN, "Failed to load start on login:"),
+          loadWithFallback(loadStartHidden, DEFAULT_START_HIDDEN, "Failed to load start hidden:"),
+          loadWithFallback(loadShowAccountIdentity, DEFAULT_SHOW_ACCOUNT_IDENTITY, "Failed to load account identity visibility:"),
+          loadWithFallback(loadShowTrayIcon, DEFAULT_SHOW_TRAY_ICON, "Failed to load show tray icon:"),
+          loadWithFallback(loadShowTrayInsight, DEFAULT_SHOW_TRAY_INSIGHT, "Failed to load show tray insight:"),
+          loadWithFallback(loadShowTotalSpend, DEFAULT_SHOW_TOTAL_SPEND, "Failed to load show total spend:"),
+          loadWithFallback(loadTotalSpendMetric, DEFAULT_TOTAL_SPEND_METRIC, "Failed to load total spend metric:"),
+          loadWithFallback(loadPreferMenubarWeeklyLimit, DEFAULT_PREFER_MENUBAR_WEEKLY_LIMIT, "Failed to load menubar weekly limit preference:"),
+          loadWithFallback(loadUIScale, DEFAULT_UI_SCALE, "Failed to load UI scale:"),
+          loadWithFallback(loadUsageAlertEnabled, DEFAULT_USAGE_ALERT_ENABLED, "Failed to load usage alert enabled:"),
+          loadWithFallback(loadUsageAlertThreshold, DEFAULT_USAGE_ALERT_THRESHOLD, "Failed to load usage alert threshold:"),
+          loadWithFallback(loadUsageAlertCustomThreshold, DEFAULT_USAGE_ALERT_CUSTOM_THRESHOLD, "Failed to load usage alert custom threshold:"),
+          loadWithFallback(loadUsageAlertSound, DEFAULT_USAGE_ALERT_SOUND, "Failed to load usage alert sound:"),
+          loadWithFallback(loadUsagePaceAlertEnabled, DEFAULT_USAGE_PACE_ALERT_ENABLED, "Failed to load usage pace alert enabled:"),
+          loadWithFallback(loadUsageSpikeAlertEnabled, DEFAULT_USAGE_SPIKE_ALERT_ENABLED, "Failed to load usage spike alert enabled:"),
+          loadWithFallback(loadUsageSpikeAlertThresholdPct, DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT, "Failed to load usage spike alert threshold:"),
+        ])
 
-        let storedUILayout = DEFAULT_UI_LAYOUT
-        try {
-          storedUILayout = await loadUILayout()
-        } catch (error) {
-          console.error("Failed to load UI layout:", error)
-        }
-
-        const modernAppearance = loadModernAppearance().catch((error) => {
-          console.error("Failed to load panel appearance:", error)
-          return DEFAULT_MODERN_APPEARANCE
-        })
-        let storedModernDensity = DEFAULT_MODERN_DENSITY
-        try {
-          storedModernDensity = await loadModernDensity()
-        } catch (error) {
-          console.error("Failed to load modern density:", error)
-        }
-
-        try {
-          await hydrateModernLayoutStore()
-        } catch (error) {
-          console.error("Failed to hydrate modern layout store:", error)
-        }
-
-        let storedDisplayMode = DEFAULT_DISPLAY_MODE
-        try {
-          storedDisplayMode = await loadDisplayMode()
-        } catch (error) {
-          console.error("Failed to load display mode:", error)
-        }
-
-        let storedResetTimerDisplayMode = DEFAULT_RESET_TIMER_DISPLAY_MODE
-        try {
-          storedResetTimerDisplayMode = await loadResetTimerDisplayMode()
-        } catch (error) {
-          console.error("Failed to load reset timer display mode:", error)
-        }
-
-        let storedTimeFormatMode = DEFAULT_TIME_FORMAT_MODE
-        try {
-          storedTimeFormatMode = await loadTimeFormatMode()
-        } catch (error) {
-          console.error("Failed to load time format mode:", error)
-        }
-
-        let storedAppLocale = DEFAULT_APP_LOCALE
-        try {
-          storedAppLocale = await loadAppLocale()
-        } catch (error) {
-          console.error("Failed to load app locale:", error)
-        }
-
-        let storedDisplayCurrency = DEFAULT_DISPLAY_CURRENCY
-        try {
-          storedDisplayCurrency = await loadDisplayCurrency()
-        } catch (error) {
-          console.error("Failed to load display currency:", error)
-        }
-
-        let storedGlobalShortcut = DEFAULT_GLOBAL_SHORTCUT
-        try {
-          storedGlobalShortcut = await loadGlobalShortcut()
-        } catch (error) {
-          console.error("Failed to load global shortcut:", error)
-        }
-
-        let storedStartOnLogin = DEFAULT_START_ON_LOGIN
-        try {
-          storedStartOnLogin = await loadStartOnLogin()
-        } catch (error) {
-          console.error("Failed to load start on login:", error)
-        }
-
-        let storedStartHidden = DEFAULT_START_HIDDEN
-        try {
-          storedStartHidden = await loadStartHidden()
-        } catch (error) {
-          console.error("Failed to load start hidden:", error)
-        }
-
-        let storedShowAccountIdentity = DEFAULT_SHOW_ACCOUNT_IDENTITY
-        try {
-          storedShowAccountIdentity = await loadShowAccountIdentity()
-        } catch (error) {
-          console.error("Failed to load account identity visibility:", error)
-        }
-
-        let storedShowTrayIcon = DEFAULT_SHOW_TRAY_ICON
-        try {
-          storedShowTrayIcon = await loadShowTrayIcon()
-        } catch (error) {
-          console.error("Failed to load show tray icon:", error)
-        }
         if (!storedShowTrayIcon) {
           try {
             await saveShowTrayIcon(true)
@@ -355,109 +345,36 @@ export function useSettingsBootstrap({
           }
         }
 
-        let storedShowTrayInsight = DEFAULT_SHOW_TRAY_INSIGHT
-        try {
-          storedShowTrayInsight = await loadShowTrayInsight()
-        } catch (error) {
-          console.error("Failed to load show tray insight:", error)
-        }
+        let currentStartOnLogin = storedStartOnLogin
+        await Promise.all([
+          loadWithFallback(
+            async () => {
+              // Task Manager and Windows Settings can turn startup off. Show what the
+              // system will do; only the user's own toggle changes it.
+              if (!isTauri()) return
+              const systemStartOnLogin = await isAutostartEnabled()
+              if (systemStartOnLogin === storedStartOnLogin) return
+              currentStartOnLogin = systemStartOnLogin
+              await saveStartOnLogin(systemStartOnLogin)
+            },
+            undefined as void,
+            "Failed to read start on login state:",
+          ),
+          loadWithFallback(
+            migrateLegacyTraySettings,
+            undefined as void,
+            "Failed to migrate legacy tray settings:",
+          ),
+        ])
 
-        let storedShowTotalSpend = true
-        try {
-          storedShowTotalSpend = await loadShowTotalSpend()
-        } catch (error) {
-          console.error("Failed to load show total spend:", error)
-        }
+        // Legacy tray migration can write menubarIconStyle, so read it after.
+        const storedMenubarIconStyle = await loadWithFallback(
+          loadMenubarIconStyle,
+          DEFAULT_MENUBAR_ICON_STYLE,
+          "Failed to load menubar icon style:",
+        )
 
-        let storedTotalSpendMetric = "apiSpend"
-        try {
-          storedTotalSpendMetric = await loadTotalSpendMetric()
-        } catch (error) {
-          console.error("Failed to load total spend metric:", error)
-        }
-
-        try {
-          await applyStartOnLogin(storedStartOnLogin)
-        } catch (error) {
-          console.error("Failed to apply start on login setting:", error)
-        }
-        try {
-          await migrateLegacyTraySettings()
-        } catch (error) {
-          console.error("Failed to migrate legacy tray settings:", error)
-        }
-
-        let storedMenubarIconStyle = DEFAULT_MENUBAR_ICON_STYLE
-        try {
-          storedMenubarIconStyle = await loadMenubarIconStyle()
-        } catch (error) {
-          console.error("Failed to load menubar icon style:", error)
-        }
-
-        let storedPreferMenubarWeeklyLimit = DEFAULT_PREFER_MENUBAR_WEEKLY_LIMIT
-        try {
-          storedPreferMenubarWeeklyLimit = await loadPreferMenubarWeeklyLimit()
-        } catch (error) {
-          console.error("Failed to load menubar weekly limit preference:", error)
-        }
-
-        let storedUIScale = DEFAULT_UI_SCALE
-        try {
-          storedUIScale = await loadUIScale()
-        } catch (error) {
-          console.error("Failed to load UI scale:", error)
-        }
-
-        let storedUsageAlertEnabled = DEFAULT_USAGE_ALERT_ENABLED
-        try {
-          storedUsageAlertEnabled = await loadUsageAlertEnabled()
-        } catch (error) {
-          console.error("Failed to load usage alert enabled:", error)
-        }
-
-        let storedUsageAlertThreshold = DEFAULT_USAGE_ALERT_THRESHOLD
-        try {
-          storedUsageAlertThreshold = await loadUsageAlertThreshold()
-        } catch (error) {
-          console.error("Failed to load usage alert threshold:", error)
-        }
-
-        let storedUsageAlertCustomThreshold = DEFAULT_USAGE_ALERT_CUSTOM_THRESHOLD
-        try {
-          storedUsageAlertCustomThreshold = await loadUsageAlertCustomThreshold()
-        } catch (error) {
-          console.error("Failed to load usage alert custom threshold:", error)
-        }
-
-        let storedUsageAlertSound = DEFAULT_USAGE_ALERT_SOUND
-        try {
-          storedUsageAlertSound = await loadUsageAlertSound()
-        } catch (error) {
-          console.error("Failed to load usage alert sound:", error)
-        }
-
-        let storedUsagePaceAlertEnabled = DEFAULT_USAGE_PACE_ALERT_ENABLED
-        try {
-          storedUsagePaceAlertEnabled = await loadUsagePaceAlertEnabled()
-        } catch (error) {
-          console.error("Failed to load usage pace alert enabled:", error)
-        }
-
-        let storedUsageSpikeAlertEnabled = DEFAULT_USAGE_SPIKE_ALERT_ENABLED
-        try {
-          storedUsageSpikeAlertEnabled = await loadUsageSpikeAlertEnabled()
-        } catch (error) {
-          console.error("Failed to load usage spike alert enabled:", error)
-        }
-
-        let storedUsageSpikeAlertThresholdPct = DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT
-        try {
-          storedUsageSpikeAlertThresholdPct = await loadUsageSpikeAlertThresholdPct()
-        } catch (error) {
-          console.error("Failed to load usage spike alert threshold:", error)
-        }
-
-        const storedModernAppearance = await modernAppearance
+        const [storedModernAppearance] = await Promise.all([modernAppearance, layoutHydrated])
         if (isMounted) {
           setModernAppearance(storedModernAppearance)
           setPluginSettings(settings)
@@ -471,7 +388,7 @@ export function useSettingsBootstrap({
           setAppLocale(storedAppLocale)
           setDisplayCurrency(storedDisplayCurrency)
           setGlobalShortcut(storedGlobalShortcut)
-          setStartOnLogin(storedStartOnLogin)
+          setStartOnLogin(currentStartOnLogin)
           setStartHidden(storedStartHidden)
           setShowAccountIdentity(storedShowAccountIdentity)
           setShowTrayIcon(storedShowTrayIcon)
@@ -497,7 +414,7 @@ export function useSettingsBootstrap({
           } catch (error) {
             console.error("Failed to start probe batch:", error)
             if (isMounted) {
-              setErrorForPlugins(enabledIds, "Failed to start probe")
+              setErrorForPlugins(probeStartFailedIds(error, enabledIds), "Failed to start probe")
             }
           }
         }

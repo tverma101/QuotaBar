@@ -8,7 +8,7 @@ use aes_gcm::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const KEYCHAIN_SERVICE: &str = "QuotaBar";
@@ -212,11 +212,29 @@ fn read_existing_file_master_key(app_data_dir: &Path) -> Result<Option<String>, 
 
 fn create_file_master_key(app_data_dir: &Path) -> Result<String, String> {
     let path = master_key_file_path(app_data_dir);
-    let encoded = create_random_key_b64();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    fs::write(&path, format!("{encoded}\n")).map_err(|err| err.to_string())?;
+    let encoded = create_random_key_b64();
+    // Never overwrite a key another process (or an earlier run) already wrote:
+    // two processes creating the fallback key would leave one store unreadable.
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return read_existing_file_master_key(app_data_dir)?.ok_or_else(|| {
+                "existing provider accounts master key file is empty".to_string()
+            });
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+    file.write_all(format!("{encoded}\n").as_bytes())
+        .map_err(|err| err.to_string())?;
+    file.sync_all().map_err(|err| err.to_string())?;
+    drop(file);
     restrict_private_file_permissions(&path)?;
     Ok(encoded)
 }
@@ -584,6 +602,24 @@ mod tests {
         );
         assert_eq!(allowed.as_deref(), Ok("new-key"));
         assert!(created);
+    }
+
+    #[test]
+    fn creating_fallback_key_never_overwrites_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "quotabar-crypto-existing-key-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let existing = create_random_key_b64();
+        let path = master_key_file_path(&dir);
+        fs::write(&path, format!("{existing}\n")).expect("seed key file");
+
+        let returned = create_file_master_key(&dir).expect("reuse existing key");
+        assert_eq!(returned, existing);
+        assert_eq!(fs::read_to_string(&path).unwrap().trim(), existing);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

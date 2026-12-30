@@ -32,6 +32,12 @@ struct AccountNameText: View {
         return (String(text[..<range.lowerBound]), account)
     }
 
+    /// Labels synthesized by surrounding controls must honor the same privacy setting.
+    nonisolated static func accessibleName(_ text: String, maskEnabled: Bool) -> String {
+        guard maskEnabled, let split = splitAccountSuffix(text) else { return text }
+        return "\(split.family), account name hidden"
+    }
+
     private var split: (family: String, account: String)? {
         guard maskEnabled else { return nil }
         return Self.splitAccountSuffix(text)
@@ -50,7 +56,7 @@ struct AccountNameText: View {
             }
             .layoutPriority(layoutPriority)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(revealed ? text : "\(split.family), account name hidden")
+            .accessibilityLabel(interactiveReveal && revealed ? text : Self.accessibleName(text, maskEnabled: maskEnabled))
             .accessibilityAddTraits(interactiveReveal ? .isButton : [])
             .accessibilityHint(accessibilityHintText)
         } else {

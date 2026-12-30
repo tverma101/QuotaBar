@@ -118,9 +118,7 @@ struct ProviderSectionView: View {
             ?? (isProviderOn ? (codexHasActivity ? "Checking the Codex sign-in." : "Sign in to restore Codex limits.") : "")
         let needsCodexSignIn = isProviderOn && isStandaloneCodex
             && (codexRequiresBrowser || codexLiveError != nil || snapshot?.warning != nil || codexHasActivity)
-        let combinedHistory = dataStore.claudeDashboardHistorySnapshot(
-            host: snapshot, additionalProviderIDs: additionalClaudeHistoryIDs
-        )
+        let combinedHistory = combinedDashboardHistory(host: snapshot)
         let refreshing = projection.isRefreshing
         let staleness = dataStore.stalenessHint(from: snapshot)
         #if QUOTABAR_LOCAL_PROVIDERS
@@ -250,9 +248,9 @@ struct ProviderSectionView: View {
             Button("Reorder Providers…") {
                 withAnimation(Motion.modeSwitch) { layout.showProviderReorder() }
             }
-            if let speedSource = GenerationSpeedSource(dashboardProviderID: ProviderAccountID.family(of: group.provider.id)) {
+            if layout.isProviderEnabled(group.provider.id) {
                 Button("Token Speed") {
-                    GenerationSpeedStore.shared.focus(speedSource)
+                    GenerationSpeedStore.shared.focus(providerID: group.provider.id)
                     // Context menus are NSMenu-hosted; switch screens after it dismisses.
                     MenuHostSafeNavigation.afterMenuDismiss {
                         withAnimation(Motion.modeSwitch) { layout.screen = .generationSpeed }
@@ -271,16 +269,23 @@ struct ProviderSectionView: View {
     /// same render path backs the footer's "Share Screenshot" submenu, which reaches it without a
     /// right-click.
     private func shareCard() -> Bool {
-        let history = dataStore.claudeDashboardHistorySnapshot(
-            host: dataStore.dashboardSnapshot(for: group.id).value,
-            additionalProviderIDs: additionalClaudeHistoryIDs
-        )
         return ShareCardRenderer.share(
             group: group,
             dataStore: dataStore,
             layout: layout,
             appearance: colorScheme,
-            history: history
+            history: combinedDashboardHistory(host: dataStore.dashboardSnapshot(for: group.id).value)
+        )
+    }
+
+    private func combinedDashboardHistory(host: ProviderSnapshot?) -> ProviderSnapshot? {
+        if !codexPoolIDs.isEmpty {
+            return dataStore.combinedDashboardHistorySnapshot(
+                for: .codex, host: host, additionalProviderIDs: Array(codexPoolIDs.dropFirst())
+            )
+        }
+        return dataStore.combinedDashboardHistorySnapshot(
+            for: .claude, host: host, additionalProviderIDs: additionalClaudeHistoryIDs
         )
     }
 
@@ -351,6 +356,12 @@ struct ProviderSectionView: View {
             always: group.alwaysShownWidgets,
             onDemand: group.expandedWidgets,
             isExpanded: isExpanded,
+            inlineOnDemand: { always in
+                ProviderSectionVisibility.isCompactSpendSummary(
+                    always: always.map(\.descriptor),
+                    onDemand: group.expandedWidgets.compactMap { layout.descriptor(for: $0) }
+                )
+            },
             resolve: {
                 resolvedRow($0, in: projection, suppressPooledQuotaRows: isPoolingCodex,
                             pooledMeterLabels: pooledMeterLabels, history: history)
@@ -366,8 +377,7 @@ struct ProviderSectionView: View {
             cardRows: metricCardRows(
                 alwaysRows: rows.always,
                 expandedRows: rows.expanded,
-                hasExpandedMetrics: group.hasExpandedMetrics,
-                isExpanded: isExpanded
+                showsDisclosure: rows.showsDisclosure
             ),
             condensedIDs: condensedIDs,
             hasVisibleRow: rows.hasVisibleMetric
@@ -470,24 +480,23 @@ struct ProviderSectionView: View {
     private func metricCardRows(
         alwaysRows: [ResolvedRow],
         expandedRows: [ResolvedRow],
-        hasExpandedMetrics: Bool,
-        isExpanded: Bool
+        showsDisclosure: Bool
     ) -> [DashboardMetricCardRow] {
-        return Self.groupingSpendStrips(alwaysRows)
-            + (hasExpandedMetrics ? [.divider] : [])
-            + (isExpanded && !expandedRows.isEmpty
-                ? Self.groupingSpendStrips(expandedRows, followsDisclosure: hasExpandedMetrics) : [])
+        let compactSummary = group.hasExpandedMetrics && !showsDisclosure
+        return Self.groupingSpendStrips(alwaysRows, minimumTiles: compactSummary ? 1 : 2)
+            + (showsDisclosure ? [.divider] : [])
+            + Self.groupingSpendStrips(expandedRows, followsDisclosure: showsDisclosure)
     }
 
-    /// Card rows for one side of the caret, with each run of two or more consecutive spend tiles folded
-    /// into a single strip. A lone spend tile stays a plain row.
+    /// Compact summaries use stat cells even with a single spend period. The full dashboard uses
+    /// stat cells for runs of at least two spend periods.
     private static func groupingSpendStrips(
-        _ rows: [ResolvedRow], followsDisclosure: Bool = false
+        _ rows: [ResolvedRow], minimumTiles: Int = 2, followsDisclosure: Bool = false
     ) -> [DashboardMetricCardRow] {
         var result: [DashboardMetricCardRow] = []
         var run: [ResolvedRow] = []
         func flush() {
-            if run.count >= 2 {
+            if run.count >= minimumTiles {
                 result.append(.spendStrip(run, followsDisclosure: followsDisclosure && result.isEmpty))
             } else {
                 result.append(contentsOf: run.map(DashboardMetricCardRow.metric))

@@ -85,6 +85,14 @@
       }
     }
   },
+  "appUpdate": {
+    "check": "Verificar atualizações",
+    "install": "Atualizar agora",
+    "checking": "Verificando atualizações…",
+    "current": "O QuotaBar está atualizado.",
+    "ready": "A versão {{version}} está pronta para instalação.",
+    "checkFailed": "Não foi possível verificar as atualizações. Tente novamente."
+  },
   "footer": {
     "downloadingUpdate": "Baixando atualização {{progress}}%",
     "downloadingUpdatePending": "Baixando atualização…",

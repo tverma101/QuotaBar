@@ -20,6 +20,9 @@ struct CustomizationDocument: Codable, Equatable {
         let visible: Bool
         let onDemand: Bool
         let pinned: Bool
+        /// Optional for layouts exported before these choices were recorded.
+        var onDemandOnEnable: Bool?
+        var explicitlyEnabled: Bool?
     }
 
     static let version = "quotabar.layout.v1"
@@ -58,8 +61,14 @@ struct CustomizationDocument: Codable, Equatable {
             ProviderLayout(
                 id: id, enabled: stores.enablement.isEnabled(id), menuBarVisible: layout.isMenuBarProviderVisible(for: id),
                 metrics: layout.displayedMetrics(for: id).map { metric in
-                    MetricLayout(id: metric.id, title: Self.isAccountMetric(metric.id) ? nil : stores.names.title(of: metric),
-                                 visible: placed.contains(metric.id), onDemand: layout.expandedMetricIDs.contains(metric.id), pinned: layout.isPinned(metric.id))
+                    let visible = placed.contains(metric.id)
+                    let onDemand = layout.expandedMetricIDs.contains(metric.id)
+                    return MetricLayout(
+                        id: metric.id, title: Self.isAccountMetric(metric.id) ? nil : stores.names.title(of: metric),
+                        visible: visible, onDemand: onDemand, pinned: layout.isPinned(metric.id),
+                        onDemandOnEnable: !visible && !onDemand && layout.defaultExpandedOnEnableIDs.contains(metric.id),
+                        explicitlyEnabled: visible && layout.explicitlyEnabledMetricIDs.contains(metric.id)
+                    )
                 }
             )
         }
@@ -70,39 +79,51 @@ struct CustomizationDocument: Codable, Equatable {
 
     // MARK: - Import
 
-    /// Checks the whole file, then applies it. Returns notes about accounts this Mac doesn't have.
+    /// Checks the whole file before any changes. Validation alone reports the same skipped entries.
     @MainActor
-    func apply(to stores: CustomizationStores) throws -> [String] {
-        let changes: [() throws -> Void]
-        let (known, missing): ([ProviderLayout], [String])
+    func apply(to stores: CustomizationStores, checkingOnly: Bool = false) throws -> [String] {
+        var changes: [() throws -> Void] = []
+        var notes: [String] = []
+        let known: [ProviderLayout]
         do {
             guard schema == Self.version else { throw Failure("This isn't a QuotaBar layout file.") }
             let settings = CustomizationSetting.all(stores)
-            changes = try (self.settings ?? [:]).sorted { $0.key < $1.key }.map { name, value in
+            var seen = Set<String>()
+            for (name, value) in (self.settings ?? [:]).sorted(by: { $0.key < $1.key }) {
+                guard [name, value].allSatisfy(ProviderCustomizationCLI.Request.isShortArgument) else {
+                    throw Failure("Setting names and values must be single lines of 1 to 512 bytes.")
+                }
                 let setting = try CustomizationSetting.find(name, in: settings)
-                guard setting.portable else { throw Failure("\(setting.title) can't be imported. Use 'quotabar settings set'.") }
-                return try setting.prepare(value)
+                guard seen.insert(setting.name).inserted else { throw Failure("\(setting.title) is listed twice.") }
+                switch setting.profilePolicy {
+                case .portable:
+                    let change = try setting.prepare(value)
+                    if setting.read() != value { changes.append(change) }
+                case .localOnly: throw Failure("\(setting.title) can't be imported. Use 'quotabar settings set'.")
+                case .previouslyPortable: notes.append("Kept this Mac's \(setting.title) setting.")
+                }
             }
-            (known, missing) = try checkedProviders(stores)
+            let (providers, missing) = try checkedProviders(stores)
+            known = providers
+            if !missing.isEmpty {
+                notes.append("Skipped accounts that aren't on this Mac: \(missing.joined(separator: ", ")).")
+            }
         } catch {
             throw Failure("Nothing was changed. \(error.localizedDescription)")
         }
 
+        guard !checkingOnly else { return notes }
         for change in changes { try change() }
         let layout = stores.layout
         if let menuBarUsageShown { layout.showsMenuBarUsage = menuBarUsageShown }
         if let allCodexAccountsHidden { layout.setSuppressCodexMenuBar(allCodexAccountsHidden) }
-        layout.recordingUndoStep {
-            let listed = known.map(\.id)
-            layout.applyProviderOrder(listed + layout.orderedProviderIDs().filter { !listed.contains($0) })
-            for provider in known { Self.arrange(provider, in: layout) }
-        }
+        Self.arrange(known, in: layout)
         for provider in known { layout.setMenuBarProviderVisible(provider.menuBarVisible, for: provider.id) }
         // Last, because turning a provider on can rebuild the provider list.
         for provider in known where stores.enablement.isEnabled(provider.id) != provider.enabled {
             stores.enablement.setEnabled(provider.enabled, for: provider.id)
         }
-        return missing.isEmpty ? [] : ["Skipped accounts that aren't on this Mac: \(missing.joined(separator: ", "))."]
+        return notes
     }
 
     @MainActor
@@ -111,11 +132,27 @@ struct CustomizationDocument: Codable, Equatable {
         var missing: [String] = []
         var seen = Set<String>()
         for provider in providers ?? [] {
+            guard ProviderCustomizationCLI.Request.isShortArgument(provider.id) else {
+                throw Failure("Provider IDs must be single lines of 1 to 512 bytes.")
+            }
             guard seen.insert(provider.id).inserted else { throw Failure("\(provider.id) is listed twice.") }
+            for metric in provider.metrics {
+                guard ProviderCustomizationCLI.Request.isShortArgument(metric.id) else {
+                    throw Failure("Metric IDs must be single lines of 1 to 512 bytes.")
+                }
+                guard seen.insert(metric.id).inserted else { throw Failure("\(metric.id) is listed twice.") }
+                guard metric.explicitlyEnabled != true || metric.visible else {
+                    throw Failure("\(metric.id) cannot be explicitly enabled while hidden.")
+                }
+                guard metric.onDemandOnEnable != true || (!metric.visible && !metric.onDemand) else {
+                    throw Failure("\(metric.id) cannot wait to move On Demand when it is already visible or On Demand.")
+                }
+            }
             guard stores.registry.provider(id: provider.id) != nil else {
                 // An account signed in elsewhere is expected; any other unknown ID is a mistake.
                 let family = ProviderAccountID.family(of: provider.id)
-                guard ProviderAccountID.families.contains(family) else {
+                guard ProviderAccountID.families.contains(family),
+                      provider.id == family || provider.id.wholeMatch(of: /[^@]+@[0-9a-f]{8}/) != nil else {
                     throw Failure("Unknown provider \"\(provider.id)\". " + CustomizationNames.hint(
                         for: provider.id, among: stores.registry.providers.map(\.id), list: "quotabar customize list"
                     ))
@@ -123,17 +160,17 @@ struct CustomizationDocument: Codable, Equatable {
                 missing.append(provider.id)
                 continue
             }
-            let owned = stores.registry.descriptors(for: provider.id)
             var metrics: [MetricLayout] = []
             for metric in provider.metrics {
-                guard seen.insert(metric.id).inserted else { throw Failure("\(metric.id) is listed twice.") }
-                guard let descriptor = owned.first(where: { $0.id == metric.id }) else {
-                    if Self.isAccountMetric(metric.id) {
+                guard let descriptor = stores.registry.descriptor(id: metric.id), descriptor.providerID == provider.id else {
+                    if provider.id == "opencode", Self.isAccountMetric(metric.id),
+                       stores.registry.descriptor(id: metric.id) == nil {
                         missing.append(metric.id)
                         continue
                     }
                     throw Failure("\(provider.id) has no metric \"\(metric.id)\". " + CustomizationNames.hint(
-                        for: metric.id, among: owned.map(\.id), list: "quotabar customize show \(provider.id)"
+                        for: metric.id, among: stores.registry.descriptors(for: provider.id).map(\.id),
+                        list: "quotabar customize show \(provider.id)"
                     ))
                 }
                 guard !metric.pinned || descriptor.pinnable else { throw Failure("\(metric.id) can't be pinned.") }
@@ -150,15 +187,41 @@ struct CustomizationDocument: Codable, Equatable {
     }
 
     @MainActor
-    private static func arrange(_ provider: ProviderLayout, in layout: LayoutStore) {
-        for metric in provider.metrics where layout.isMetricEnabled(metric.id) != metric.visible {
-            layout.setMetricEnabled(metric.id, metric.visible)
+    private static func arrange(_ providers: [ProviderLayout], in layout: LayoutStore) {
+        guard !providers.isEmpty else { return }
+        let previousOrder = layout.orderedProviderIDs()
+        let listedProviders = Set(providers.map(\.id))
+        let providerOrder = providers.map(\.id) + previousOrder.filter { !listedProviders.contains($0) }
+        let metrics = providers.flatMap(\.metrics)
+        let visibleBefore = Set(layout.placed.map(\.descriptorID))
+        let removedIDs = Set(metrics.lazy.filter { !$0.visible }.map(\.id))
+        layout.applyLayoutEdit { next in
+            if providerOrder != previousOrder { next.providerOrder = providerOrder }
+            next.placed.removeAll { removedIDs.contains($0.descriptorID) }
+            for metric in metrics {
+                let id = metric.id
+                if metric.visible, !visibleBefore.contains(id) { next.placed.append(PlacedWidget(descriptorID: id)) }
+                if metric.pinned { next.pinnedMetricIDs.insert(id) } else { next.pinnedMetricIDs.remove(id) }
+                if metric.onDemand { next.expandedMetricIDs.insert(id) } else { next.expandedMetricIDs.remove(id) }
+
+                let explicit = metric.explicitlyEnabled ?? (!visibleBefore.contains(id) || next.explicitlyEnabledMetricIDs.contains(id))
+                if metric.visible && explicit { next.explicitlyEnabledMetricIDs.insert(id) }
+                else { next.explicitlyEnabledMetricIDs.remove(id) }
+
+                let queued = metric.onDemandOnEnable ?? next.defaultExpandedOnEnableIDs.contains(id)
+                if !metric.visible && !metric.onDemand && queued { next.defaultExpandedOnEnableIDs.insert(id) }
+                else { next.defaultExpandedOnEnableIDs.remove(id) }
+            }
+            for provider in providers where !provider.metrics.isEmpty {
+                let listed = Set(provider.metrics.map(\.id))
+                let current = layout.displayedMetrics(for: provider.id).map(\.id)
+                let omitted = current.filter { !listed.contains($0) }
+                let order = provider.metrics.filter { !$0.onDemand }.map(\.id)
+                    + omitted.filter { !next.expandedMetricIDs.contains($0) }
+                    + provider.metrics.filter(\.onDemand).map(\.id)
+                    + omitted.filter(next.expandedMetricIDs.contains)
+                if order != current { next.metricOrderByProvider[provider.id] = order }
+            }
         }
-        // After showing metrics, because a newly shown one can start out On Demand.
-        layout.arrangeMetrics(alwaysVisible: provider.metrics.filter { !$0.onDemand }.map(\.id),
-                              onDemand: provider.metrics.filter(\.onDemand).map(\.id), in: provider.id)
-        // Unpin first so the new pins fit under the limit.
-        for metric in provider.metrics where !metric.pinned { layout.setPinned(false, for: metric.id) }
-        for metric in provider.metrics where metric.pinned { layout.setPinned(true, for: metric.id) }
     }
 }

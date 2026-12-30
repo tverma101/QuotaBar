@@ -1,6 +1,7 @@
 import { useMemo } from "react"
 import { timelineDayKey } from "@/lib/history-token-timeline"
 import type { UsageDailyRow } from "@/lib/usage-daily"
+import { getEffectiveIntlLocale } from "@/lib/locale-format"
 import {
   UsageInteractiveChart,
   formatTokenValue,
@@ -43,6 +44,7 @@ type UsageDailyChartProps = {
 }
 
 export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyChartProps) {
+  const locale = getEffectiveIntlLocale()
   const series = useMemo((): InteractiveChartSeries[] => {
     const map = buildSeriesMap(rows, instanceFilter)
     const entries = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
@@ -52,7 +54,7 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
       color: CHART_STROKES[idx % CHART_STROKES.length],
       points: pts.map((r) => ({
         key: r.dayKey,
-        label: formatDayLabel(r.dayKey),
+        label: formatDayLabel(r.dayKey, locale),
         value: r.totalTokens ?? 0,
         detail: [
           sourceLabel(r.source),
@@ -62,7 +64,7 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
           .join(" · "),
       })),
     }))
-  }, [rows, instanceFilter])
+  }, [rows, instanceFilter, locale])
 
   return (
     <UsageInteractiveChart
@@ -77,7 +79,7 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
   )
 }
 
-function formatDayLabel(dayKey: string): string {
+function formatDayLabel(dayKey: string, locale: string): string {
   const today = timelineDayKey(new Date())
   if (dayKey === today) return `Today (${dayKey})`
   const yesterday = new Date()
@@ -86,7 +88,7 @@ function formatDayLabel(dayKey: string): string {
   if (dayKey === yesterdayKey) return `Yesterday (${dayKey})`
   const [y, m, d] = dayKey.split("-").map(Number)
   if (!y || !m || !d) return dayKey
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+  return new Date(y, m - 1, d).toLocaleDateString(locale, {
     month: "short",
     day: "numeric",
     year: y !== new Date().getFullYear() ? "numeric" : undefined,

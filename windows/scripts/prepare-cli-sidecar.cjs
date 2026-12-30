@@ -1,9 +1,38 @@
 const { execFileSync, spawn } = require("node:child_process");
-const { copyFileSync, mkdirSync } = require("node:fs");
+const { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 
 const root = path.resolve(__dirname, "..");
+
+/**
+ * Recent Cargo build-dir layouts place build script output at `<build-dir>/<profile>/build/quotabar-cli/<hash>/out`.
+ * On Unix targets, tauri-build 2.6 copies the sidecar binary to `OUT_DIR/../../../quotabar-cli`, which lands on
+ * `<build-dir>/<profile>/build/quotabar-cli` and fails with EISDIR if that directory still exists.
+ * Removing only that `build/quotabar-cli` directory (never `deps/`) lets `quotabar-cli` and `quotabar` share
+ * every compiled workspace and dependency crate instead of rebuilding the whole graph twice.
+ */
+function sidecarBuildDirToClear(outDir, target) {
+  if (!outDir || target.includes("windows")) return null;
+  const hashDir = path.dirname(outDir);
+  const pkgBuildDir = path.dirname(hashDir);
+  const buildRoot = path.dirname(pkgBuildDir);
+  if (path.basename(pkgBuildDir) !== "quotabar-cli" || path.basename(buildRoot) !== "build") {
+    return null;
+  }
+  return pkgBuildDir;
+}
+
+function filesMatch(a, b) {
+  try {
+    const statA = statSync(a);
+    const statB = statSync(b);
+    if (statA.size !== statB.size) return false;
+    return readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return false;
+  }
+}
 
 async function prepareCliSidecar() {
   const dev = process.argv[2] === "--dev";
@@ -24,11 +53,6 @@ async function prepareCliSidecar() {
     const flags = env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? env.RUSTFLAGS?.trim().split(/\s+/) ?? [];
     env.CARGO_ENCODED_RUSTFLAGS = [...flags.filter(Boolean), "-Ctarget-feature=+crt-static"].join("\x1f");
   }
-  if (!target.includes("windows")) {
-    // Recent Cargo keeps a `build/quotabar-cli` folder where tauri-build 2.6 copies the sidecar file,
-    // which fails with "Is a directory". Separate intermediates avoid it; Windows copies an `.exe`.
-    env.CARGO_BUILD_BUILD_DIR = path.join(root, "target", "cli-build");
-  }
   const cargo = spawn("cargo", args, { cwd: root, env, stdio: ["ignore", "pipe", "inherit"] });
   const completed = new Promise((resolve, reject) => {
     cargo.once("error", reject);
@@ -38,11 +62,18 @@ async function prepareCliSidecar() {
     });
   });
   let executable;
+  let cliBuildOutDir;
   const consumeOutput = async () => {
     for await (const line of readline.createInterface({ input: cargo.stdout })) {
       const message = JSON.parse(line);
       if (message.reason === "compiler-artifact" && message.target.name === "quotabar-cli") {
         executable = message.executable;
+      } else if (
+        message.reason === "build-script-executed" &&
+        typeof message.package_id === "string" &&
+        /(?:^|[#/])quotabar-cli(?:[#@]|$)/.test(message.package_id)
+      ) {
+        cliBuildOutDir = message.out_dir;
       } else if (message.reason === "compiler-message" && message.message.rendered) {
         process.stderr.write(message.message.rendered);
       }
@@ -54,11 +85,21 @@ async function prepareCliSidecar() {
   const binDir = path.join(root, "src-tauri", "binaries");
   const dest = path.join(binDir, `quotabar-cli-${target}${target.includes("windows") ? ".exe" : ""}`);
   mkdirSync(binDir, { recursive: true });
-  copyFileSync(executable, dest);
+  if (!filesMatch(executable, dest)) {
+    copyFileSync(executable, dest);
+  }
+  const collidingDir = sidecarBuildDirToClear(cliBuildOutDir, target);
+  if (collidingDir) {
+    rmSync(collidingDir, { recursive: true, force: true });
+  }
   console.log(`==> CLI sidecar: ${dest}`);
 }
 
-prepareCliSidecar().catch((error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  prepareCliSidecar().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { prepareCliSidecar, sidecarBuildDirToClear };

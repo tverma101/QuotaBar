@@ -56,12 +56,15 @@ stage() {
 }
 
 run_public_engine_tests() {
+    # Optimizing the engine is most of this stage's time and barely speeds up its tests. Dependencies stay
+    # optimized, Linux CI tests the optimized engine, and the Swift suite links the optimized one.
+    local profile='profile.release.package.quotabar-engine.opt-level=0'
     if [[ "$parallel_verify" == 1 ]]; then
         # Cap each of the two concurrent Cargo builds at two jobs so the 3-core / 7 GB hosted
         # runner stays within its CPU and memory budget.
-        cargo test -j 2 --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
+        cargo test -j 2 --config "$profile" --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
     else
-        cargo test --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
+        cargo test --config "$profile" --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
     fi
 }
 

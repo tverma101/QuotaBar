@@ -11,6 +11,7 @@ import {
 } from "@/components/settings/modern/settings-ui"
 import { useProviderAccounts, type ProviderAccounts } from "@/components/settings/use-provider-accounts"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
+import { supportsSavedCredentials } from "@/lib/provider-account-support"
 import { cn } from "@/lib/utils"
 import type { SettingsPageProps } from "@/pages/settings"
 
@@ -33,7 +34,7 @@ export function AccountsPage(props: SettingsPageProps) {
         </DndContext>
         <div className="settings-row px-3">
           <SettingsMenu label="Add Account" className="modern-control modern-button w-full"
-            items={providers.map((provider) => ({
+            items={providers.filter((provider) => supportsSavedCredentials(provider.id)).map((provider) => ({
               label: provider.name,
               onSelect: () => accounts.openAdd(provider.id, provider.id),
             }))}>
@@ -57,7 +58,8 @@ function AccountRow({ plugin, providerName, accounts, onToggle }: {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: plugin.id })
   const extraAccount = plugin.id !== plugin.baseProviderId
   const items: SettingsMenuItem[] = [
-    { label: "Set Credentials…", onSelect: () => accounts.openCredentials(plugin.id) },
+    ...(supportsSavedCredentials(plugin.baseProviderId)
+      ? [{ label: "Set Credentials…", onSelect: () => accounts.openCredentials(plugin.id) }] : []),
     { label: "Rename…", onSelect: () => accounts.openRename(plugin.id) },
     ...(extraAccount ? [{ label: "Remove Account…", destructive: true, onSelect: () => accounts.askToRemove(plugin.id) }] : []),
   ]

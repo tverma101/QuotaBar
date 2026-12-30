@@ -123,16 +123,4 @@ final class ProcessRunnerTests: XCTestCase {
         // A grandchild is reaped by launchd, moments after it is killed.
         await waitUntil({ tree.allSatisfy { kill($0, 0) == -1 } }, "every process is gone")
     }
-
-    func testLanguageServerSnapshotTreatsCancellationAsNoSnapshot() {
-        let discovery = LanguageServerDiscovery(processRunner: CancellationProcessRunner())
-
-        XCTAssertNil(discovery.processSnapshot())
-    }
-}
-
-private struct CancellationProcessRunner: ProcessRunning {
-    func run(executable: String, arguments: [String], environment: [String: String], timeout: TimeInterval) throws -> ProcessResult {
-        throw CancellationError()
-    }
 }

@@ -1,7 +1,23 @@
 (function () {
+  var PROVIDER_ID = "amp"
   var SECRETS_FILE = "~/.local/share/amp/secrets.json"
   var SECRETS_KEY = "apiKey@https://ampcode.com/"
   var API_URL = "https://ampcode.com/api/internal"
+
+  function secretsPaths(ctx) {
+    var paths = []
+    var envDir = ctx.host.env && typeof ctx.host.env.get === "function" ? ctx.host.env.get("AMP_DATA_DIR") : null
+    if (typeof envDir === "string" && envDir.trim()) {
+      return [envDir.trim().replace(/[\\/]+$/, "") + "/secrets.json"]
+    }
+    paths.push(SECRETS_FILE)
+    if (ctx.app?.platform !== "windows") return paths
+    var localAppData = ctx.host.env && typeof ctx.host.env.get === "function" ? ctx.host.env.get("LOCALAPPDATA") : null
+    if (typeof localAppData === "string" && localAppData.trim()) {
+      paths.push(localAppData.trim().replace(/[\\/]+$/, "") + "/amp/secrets.json")
+    } else paths.push("~/AppData/Local/amp/secrets.json")
+    return paths
+  }
 
   function loadApiKey(ctx) {
     const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
@@ -9,16 +25,28 @@
       ctx.host.log.info("api key loaded from provider account")
       return providerKey
     }
-    if (!ctx.host.fs.exists(SECRETS_FILE)) return null
-    try {
-      var text = ctx.host.fs.readText(SECRETS_FILE)
-      var parsed = ctx.util.tryParseJson(text)
-      if (parsed && parsed[SECRETS_KEY]) {
-        ctx.host.log.info("api key loaded from secrets file")
-        return parsed[SECRETS_KEY]
+    if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
+      throw "No saved Amp API key for this account."
+    }
+    var envKey = ctx.host.env.get("AMP_API_KEY")
+    if (typeof envKey === "string" && envKey.trim()) {
+      ctx.host.log.info("api key loaded from AMP_API_KEY")
+      return envKey.trim()
+    }
+    var candidates = secretsPaths(ctx)
+    for (var i = 0; i < candidates.length; i += 1) {
+      var path = candidates[i]
+      if (!ctx.host.fs.exists(path)) continue
+      try {
+        var text = ctx.host.fs.readText(path)
+        var parsed = ctx.util.tryParseJson(text)
+        if (typeof parsed?.[SECRETS_KEY] === "string" && parsed[SECRETS_KEY].trim()) {
+          ctx.host.log.info("api key loaded from secrets file")
+          return parsed[SECRETS_KEY].trim()
+        }
+      } catch (e) {
+        ctx.host.log.warn("Amp secrets file could not be read")
       }
-    } catch (e) {
-      ctx.host.log.warn("secrets file read failed: " + String(e))
     }
     return null
   }
@@ -176,5 +204,5 @@
     return { plan: plan, lines: lines }
   }
 
-  globalThis.__openusage_plugin = { id: "amp", probe: probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe: probe }
 })()

@@ -69,4 +69,38 @@ describe("weekly-rollup", () => {
     expect(rollup?.windowDays).toBe(30)
     expect(rollup?.current.totalTokens).toBeGreaterThan(0)
   })
+
+  const costRow = (dayKey: string, totalTokens: number | null, costUsd: number | null): UsageDailyRow => ({
+    instanceId: "cursor",
+    dayKey,
+    displayName: "Cursor",
+    totalTokens,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd,
+    source: "cursor_billing",
+    ingestedAtMs: 0,
+  })
+
+  it.each([
+    { days: 7, priorDay: "2026-06-01", tokens: null },
+    { days: 30, priorDay: "2026-05-01", tokens: 0 },
+  ])("retains prior-only spend for a $days-day window without token usage", ({ days, priorDay, tokens }) => {
+    const rollup = computeRollingRollup([costRow(priorDay, tokens, 5)], days, new Date(2026, 5, 10))
+    expect(rollup?.current).toEqual({ totalTokens: 0, costUsd: 0 })
+    expect(rollup?.prior).toEqual({ totalTokens: 0, costUsd: 5 })
+    expect(rollup?.costDeltaPct).toBe(-100)
+    expect(rollup?.tokenDeltaPct).toBeNull()
+  })
+
+  it("returns no rollup when both windows have zero usage and cost", () => {
+    const rows = [costRow("2026-06-10", 0, 0), costRow("2026-06-01", null, null)]
+    expect(computeRollingRollup(rows, 7, new Date(2026, 5, 10))).toBeNull()
+  })
+
+  it("does not count spend outside both rolling windows", () => {
+    const rows = [costRow("2026-04-01", null, 5)]
+    expect(computeRollingRollup(rows, 7, new Date(2026, 5, 10))).toBeNull()
+    expect(computeRollingRollup(rows, 30, new Date(2026, 5, 10))).toBeNull()
+  })
 })

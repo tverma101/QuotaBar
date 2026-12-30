@@ -30,6 +30,7 @@ export function useTrayRestartBridge(
     let cancelled = false
     void (async () => {
       unlisten = await listen("tray:restart-or-update", () => {
+        void invoke("acknowledge_tray_restart").catch(console.error)
         const s = updateStatusRef.current
         if (s.status === "ready") {
           void triggerInstallRef.current()
@@ -40,7 +41,7 @@ export function useTrayRestartBridge(
       if (cancelled) {
         unlisten()
       }
-    })()
+    })().catch((error) => console.error("Failed to listen for tray restart:", error))
     return () => {
       cancelled = true
       unlisten?.()
