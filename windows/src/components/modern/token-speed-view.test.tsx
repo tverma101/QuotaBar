@@ -42,7 +42,7 @@ beforeEach(() => {
   readView.mockReset().mockImplementation(async () => stored)
   writeView.mockReset().mockImplementation((view) => { stored = view })
   useGenerationSpeedStore.setState({
-    report: null, scannedAt: null, scannedSources: "", loading: false, failed: false, focus: "speed", period: "Today",
+    report: null, scannedAt: null, scannedSources: "", loading: false, failed: false, focus: "speed", period: "Today", modelLimit: null,
   })
 })
 
@@ -218,4 +218,27 @@ it("ignores unsupported provider IDs named after inherited object members", asyn
   render(<TokenSpeedView providers={[{ baseProviderId: "constructor" }, { baseProviderId: "toString" }, { baseProviderId: "__proto__" }, { baseProviderId: "claude" }]} />)
   await screen.findByRole("region", { name: "Claude" })
   expect(invoke).toHaveBeenCalledExactlyOnceWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "pi"] }))
+})
+
+it("updates model row counts without remounting the screen or rescanning timing", async () => {
+  invoke.mockImplementation(async (_command, { window }) => {
+    const pointModels = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
+    return {
+      claude: {
+        ...empty,
+        pointModels,
+        points: pointModels.map((_, index) => [window.nowMs, 2000, 100, index, 2000]),
+      },
+    }
+  })
+  const claude = { baseProviderId: "claude", name: "Claude" }
+  render(<TokenSpeedView providers={[claude]} />)
+  const card = await screen.findByRole("region", { name: "Claude" })
+  expect(within(card).getAllByRole("button", { pressed: false })).toHaveLength(2)
+  expect(within(card).queryByRole("button", { name: /echo/ })).toBeNull()
+
+  await act(() => useGenerationSpeedStore.getState().setModelLimit(5))
+  expect(within(card).getByRole("button", { name: /echo/ })).toBeVisible()
+  expect(within(card).queryByRole("button", { name: /foxtrot/ })).toBeNull()
+  expect(invoke).toHaveBeenCalledTimes(1)
 })
