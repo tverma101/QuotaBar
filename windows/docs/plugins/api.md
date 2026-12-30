@@ -637,7 +637,7 @@ host.cursorLogs.queryDaily(opts?: {
   | { status: "no_data", data: { daily: [] } }
 ```
 
-Reads `~/.cursor/projects/*/agent-transcripts/**/*.jsonl` (override with `CURSOR_AGENT_HOME`). Token counts are **estimated** from message text length (chars ÷ 4), bucketed by transcript file mtime. Not billing usage.
+Reads `~/.cursor/projects/*/agent-transcripts/**/*.jsonl` (override with `CURSOR_AGENT_HOME`). Token counts are **estimated** from message text length (chars ÷ 4), counted on the day the transcript last changed. When a chat is resumed, only the text added since the last scan counts on the new day. Not billing usage.
 
 With `saved: true`, it instead returns measured daily usage from T3 Code's saved Grok Build usage and the Cursor SDK stores, with `inputTokens`, `outputTokens`, an estimated `costUsd`, and a `models` breakdown.
 
