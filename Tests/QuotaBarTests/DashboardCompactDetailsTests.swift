@@ -30,11 +30,11 @@ final class DashboardCompactDetailsTests: XCTestCase {
         }
 
         for density in DensitySetting.allCases {
-            let ordinary = try height(width: 292, density: density, followsDisclosure: false)
-            let adjacent = try height(width: 292, density: density, followsDisclosure: true)
+            let ordinary = try height(width: 286, density: density, followsDisclosure: false)
+            let adjacent = try height(width: 286, density: density, followsDisclosure: true)
             let narrow = try height(width: 212, density: density, followsDisclosure: true)
             XCTAssertEqual(ordinary, 20 + 2 * density.spendStripPadding, accuracy: 1,
-                           "At the normal panel width the three cells occupy one row")
+                           "A card in the 320-point panel is about 288 points wide; its three cells occupy one row")
             XCTAssertEqual(ordinary - adjacent,
                            density.spendStripPadding - density.rowInnerSpacing, accuracy: 1,
                            "The disclosure replaces the separate strip divider's top spacing")

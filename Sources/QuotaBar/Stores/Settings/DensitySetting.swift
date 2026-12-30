@@ -84,7 +84,7 @@ enum DensitySetting: String, Hashable, Sendable, CaseIterable {
     /// the adaptive grid wraps before squeezing its cells below this width.
     func spendTileMinimumWidth(count: Int) -> CGFloat {
         if count == 2 { return self == .compact ? 96 : 108 }
-        return self == .compact ? 76 : 80
+        return self == .compact ? 72 : 76
     }
 
     /// Spacing between provider sections (dashboard and Customize alike). Compact halves the gap
