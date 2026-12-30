@@ -842,6 +842,59 @@ describe("zai plugin", () => {
     ])
   })
 
+  it.each(['[]', '["fixture-other"]', 'null', 'true', 'false', '42', '"fixture-other"', '[malformed', '"unterminated'])("rejects a structured or malformed redirected config and uses the same-name historical raw key: %s", async (content) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "D:/Roaming/openusage/zai.json")
+    ctx.host.fs.writeText("D:/Roaming/openusage/zai.json", content)
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "  fixture-legacy-opaque.key  ")
+    ctx.host.http.request.mockImplementation(({ url }) => ({
+      status: 200,
+      bodyText: JSON.stringify(url.includes("subscription") ? SUBSCRIPTION_RESPONSE : {
+        data: { limits: [{ type: "TOKENS_LIMIT", percentage: 0 }] },
+      }),
+    }))
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Session")).toMatchObject({ used: 0, limit: 100 })
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-legacy-opaque.key", "Bearer fixture-legacy-opaque.key",
+    ])
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.log.warn.mock.calls.flat().join("\n")).not.toContain(content)
+  })
+
+  it.each([
+    ["fixture-opaque.key", "fixture-opaque.key"],
+    ['  {"apiKey":"  fixture-json.key  "}  ', "fixture-json.key"],
+    ['{"apiKey":false,"api_key":"  fixture-alias.key  "}', "fixture-alias.key"],
+    ['{"key":"42"}', "42"],
+  ])("retains the supported raw and JSON-object config formats: %s", async (content, key) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "D:/Roaming/openusage/zai.json")
+    ctx.host.fs.writeText("D:/Roaming/openusage/zai.json", content)
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "fixture-legacy-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer " + key, "Bearer " + key,
+    ])
+  })
+
+  it.each(["windows", "darwin", "linux"])("preserves environment fallback when legacy JSON contains a primitive on %s", async (platform) => {
+    const ctx = makeCtx()
+    ctx.app.platform = platform
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "42")
+    mockEnvWithKey(ctx, "fixture-env-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-env-key", "Bearer fixture-env-key",
+    ])
+  })
+
   it("does not log a redirected read error or path and falls back to historical config", async () => {
     const ctx = makeCtx()
     ctx.app.platform = "windows"

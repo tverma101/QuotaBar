@@ -14,6 +14,23 @@
     return typeof value === "string" ? value.trim() : ""
   }
 
+  function readConfigApiKey(value) {
+    const text = readString(value)
+    if (!text) return ""
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      // Preserve opaque plaintext keys, not malformed object/array/string JSON.
+      if (text.startsWith("{") || text.startsWith("[") || text.startsWith('"')) return ""
+      return text
+    }
+    // A complete JSON value, including a number or string, is configuration
+    // rather than plaintext. Only objects with a recognized string key qualify.
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return ""
+    return readString(parsed.apiKey) || readString(parsed.api_key) || readString(parsed.key)
+  }
+
   function loadApiKey(ctx) {
     const providerKey = readString(ctx.util.providerApiKey && ctx.util.providerApiKey())
     if (providerKey) {
@@ -43,14 +60,8 @@
         visited.add(candidate)
         try {
           if (!ctx.host.fs.exists(candidate)) continue
-          const text = readString(ctx.host.fs.readText(candidate))
-          if (!text) continue
-          if (!text.startsWith("{")) return text
-          const config = ctx.util.tryParseJson(text)
-          if (config) {
-            const key = readString(config.apiKey) || readString(config.api_key) || readString(config.key)
-            if (key) return key
-          }
+          const key = readConfigApiKey(ctx.host.fs.readText(candidate))
+          if (key) return key
         } catch {
           ctx.host.log.warn("Z.ai configuration could not be read")
         }
