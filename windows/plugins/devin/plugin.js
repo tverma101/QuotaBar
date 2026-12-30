@@ -160,7 +160,8 @@
   }
 
   function loadCredentialsFile(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+    const saved = ctx.util.providerApiKey && ctx.util.providerApiKey()
+    const providerKey = typeof saved === "string" ? saved.trim() : ""
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return {
@@ -168,6 +169,9 @@
         apiServerUrl: null,
         source: "provider-account",
       }
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "devin") {
+      throw "No saved Devin API key for this account."
     }
     var credentialsPath = resolveCredentialsPath(ctx)
     if (!credentialsPath) return null
@@ -436,7 +440,8 @@
 
   function probe(ctx) {
     // The host only exposes machine-local history on the base Devin card.
-    const daily = ctx.host.devin ? ctx.util.tryParseJson(ctx.host.devin.history()) : []
+    const ownsHistory = !ctx.account?.instanceId || ctx.account.instanceId === "devin"
+    const daily = ownsHistory && ctx.host.devin ? ctx.util.tryParseJson(ctx.host.devin.history()) : []
     let output
     try {
       output = probeQuota(ctx)

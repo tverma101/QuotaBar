@@ -30,6 +30,8 @@ If a confirmed Team plan reports only its used percentage, QuotaBar shows it wit
 | MTD usage | `GET /api/dashboard/export-usage-events-csv` | overview | text | Month-to-date tokens and cost from Cursor dashboard billing export (cached ~45 min). Complements transcript-based **Activity trend**. |
 | On-demand | `spendLimitUsage` | detail | dollars | Only when individual or pooled limit > 0 |
 
+New refreshes do not attribute machine-wide transcript activity to additional configured cards; existing stored history is unchanged. Their account-scoped billing export and quota remain available.
+
 **Enterprise flow** remains request-based via the REST `/api/usage` endpoint -- unchanged.
 
 If the billing CSV contains an unrecognized date or token counts outside the exact integer range supported by the plugin bridge (including sums for the requested window), QuotaBar rejects the export instead of publishing a partial or rounded usage total. Blank token fields and included usage continue to work as before.

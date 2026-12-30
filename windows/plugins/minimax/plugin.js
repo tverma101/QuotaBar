@@ -111,8 +111,7 @@
     return secOverflow <= msOverflow ? asSecondsMs : asMillisecondsMs
   }
 
-  function loadApiKey(ctx, endpointSelection) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+  function loadApiKey(ctx, endpointSelection, providerKey) {
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return { value: providerKey, source: "provider-account" }
@@ -404,6 +403,10 @@
   }
 
   function probe(ctx) {
+    const providerKey = readString(ctx.util.providerApiKey && ctx.util.providerApiKey())
+    if (!providerKey && ctx.account?.instanceId && ctx.account.instanceId !== "minimax") {
+      throw "No saved MiniMax API key for this account."
+    }
     const attempts = endpointAttempts(ctx)
     let lastError = null
     let parsed = null
@@ -411,7 +414,7 @@
 
     for (let i = 0; i < attempts.length; i += 1) {
       const endpoint = attempts[i]
-      const apiKeyInfo = loadApiKey(ctx, endpoint)
+      const apiKeyInfo = loadApiKey(ctx, endpoint, providerKey)
       if (!apiKeyInfo) continue
       try {
         const payload = fetchUsagePayload(ctx, apiKeyInfo.value, endpoint)
