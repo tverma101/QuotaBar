@@ -596,6 +596,19 @@
   function probe(ctx) {
     const ownsHistory = ownsLocalHistory(ctx)
     const usageResult = ownsHistory ? queryGrokLogs(ctx) : { status: "no_data", data: { daily: [] } }
+    try {
+      return probeAccount(ctx, ownsHistory, usageResult)
+    } catch (e) {
+      // Failed limits must not hide tokens already on this PC.
+      if (typeof e !== "string" || !dailyHasUsage(usageResult.data && usageResult.data.daily)) throw e
+      ctx.host.log.warn("live limits failed; showing local tokens: " + e)
+      const lines = []
+      appendSpendLines(lines, ctx, usageResult)
+      return { plan: null, lines, warning: e }
+    }
+  }
+
+  function probeAccount(ctx, ownsHistory, usageResult) {
     const authResult = tryLoadAuth(ctx)
     if (!authResult.ok) {
       if (dailyHasUsage(usageResult.data && usageResult.data.daily)) {

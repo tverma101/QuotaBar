@@ -555,6 +555,13 @@ ctx.line.progress({
 })
 ```
 
+## Slow Local Scans
+
+`claudeLogs`, `codexLogs`, `grokLogs` and `antigravityLogs` return `status: "scanning"` when a long first scan
+would use up the refresh. The scan carries on in the background, the card shows its limits with a short
+notice, and QuotaBar refreshes again soon to pick up the tokens. If a plugin throws because live limits
+failed, it should first return any local tokens with the reason in `warning`.
+
 ## probeState (Keep text between refreshes)
 
 Every probe runs in a fresh JavaScript context, so module variables are lost. Use this for a rate-limit

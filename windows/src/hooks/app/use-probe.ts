@@ -83,7 +83,7 @@ export function useProbe({
   )
 
   const getPluginError = useCallback(
-    (id: string) => pluginStatesRef.current[id]?.error ?? null,
+    (id: string) => pluginStatesRef.current[id]?.error ?? pluginStatesRef.current[id]?.data?.warning ?? null,
     [pluginStatesRef]
   )
 

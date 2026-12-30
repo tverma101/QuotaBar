@@ -16,6 +16,11 @@ pub fn persisted_path(name: &str) -> Option<String> {
             | "XDG_DATA_HOME"
             | "QUOTABAR_OPENCODE_HISTORY_DIRS"
             | "AMP_DATA_DIR"
+            | "CLAUDE_CONFIG_DIR"
+            | "CODEX_HOME"
+            | "GH_CONFIG_DIR"
+            | "HERMES_HOME"
+            | "KIMI_CODE_HOME"
     ) {
         return None;
     }

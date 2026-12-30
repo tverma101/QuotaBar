@@ -1380,6 +1380,14 @@ fn resolve_cursor_usage_stats_target(
     Ok((resolved_plugin_id, export_account))
 }
 
+/// Provider IDs with a login or local usage on this PC, for the Customize hint.
+#[tauri::command]
+async fn detect_local_setups() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(quotabar_core::local_setup::detected_providers)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn query_cursor_usage_stats(
     state: tauri::State<'_, Mutex<AppState>>,
@@ -1647,6 +1655,7 @@ pub fn run() {
             update_tray_usage_summary,
             set_tray_restart_label,
             tray::acknowledge_tray_restart,
+            detect_local_setups,
             update_global_shortcut,
             set_hide_from_screen_share,
             #[cfg(target_os = "windows")]

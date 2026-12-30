@@ -498,6 +498,16 @@ describe("grok plugin", () => {
     expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
   })
 
+  it("keeps local tokens when the limits request fails", async () => {
+    const ctx = makeCtx()
+    writeAuth(ctx)
+    ctx.host.http.request.mockReturnValue({ status: 500, bodyText: "" })
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find((l) => l.label === "Today")).toBeTruthy()
+    expect(result.warning).toBeTruthy()
+  })
+
   it("saves the main account's local days to history", async () => {
     const ctx = makeCtx()
     writeAuth(ctx)

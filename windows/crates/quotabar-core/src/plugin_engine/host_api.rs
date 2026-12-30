@@ -2769,12 +2769,9 @@ fn inject_claude_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDe
     obj.set(
         "_queryRaw",
         Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            if deadline.has_elapsed() {
-                return Ok(
-                    serde_json::json!({ "status": "no_data", "data": { "daily": [] } }).to_string(),
-                );
-            }
-            Ok(crate::claude_usage_scanner::query_daily_host_json(&opts_json))
+            Ok(super::local_scan::run(
+                "claudeLogs", opts_json, deadline.optional_work_limit(), crate::claude_usage_scanner::query_daily_host_json,
+            ))
         })?,
     )?;
     host.set("claudeLogs", obj)?;
@@ -2786,12 +2783,9 @@ fn inject_codex_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDea
     obj.set(
         "_queryRaw",
         Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            if deadline.has_elapsed() {
-                return Ok(
-                    serde_json::json!({ "status": "no_data", "data": { "daily": [] } }).to_string(),
-                );
-            }
-            Ok(crate::codex_usage_scanner::query_daily_host_json(&opts_json))
+            Ok(super::local_scan::run(
+                "codexLogs", opts_json, deadline.optional_work_limit(), crate::codex_usage_scanner::query_daily_host_json,
+            ))
         })?,
     )?;
     host.set("codexLogs", obj)?;
@@ -2803,12 +2797,10 @@ fn inject_antigravity_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: Pr
     obj.set(
         "_queryRaw",
         Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            if deadline.has_elapsed() {
-                return Ok(
-                    serde_json::json!({ "status": "no_data", "data": { "daily": [] } }).to_string(),
-                );
-            }
-            Ok(crate::antigravity_db_usage_scanner::query_daily_host_json(&opts_json, &checkpoint))
+            let checkpoint = checkpoint.clone();
+            Ok(super::local_scan::run("antigravityLogs", opts_json, deadline.optional_work_limit(), move |opts| {
+                crate::antigravity_db_usage_scanner::query_daily_host_json(opts, &checkpoint)
+            }))
         })?,
     )?;
     host.set("antigravityLogs", obj)?;
@@ -2826,12 +2818,14 @@ fn inject_grok_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDead
     obj.set(
         "_queryRaw",
         Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            if !allow_local_history || deadline.has_elapsed() {
+            if !allow_local_history {
                 return Ok(
                     serde_json::json!({ "status": "no_data", "data": { "daily": [] } }).to_string(),
                 );
             }
-            Ok(crate::grok_usage_scanner::query_daily_host_json(&opts_json))
+            Ok(super::local_scan::run(
+                "grokLogs", opts_json, deadline.optional_work_limit(), crate::grok_usage_scanner::query_daily_host_json,
+            ))
         })?,
     )?;
     host.set("grokLogs", obj)?;

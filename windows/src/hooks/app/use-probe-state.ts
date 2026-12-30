@@ -1,6 +1,22 @@
+import { isHistoryPending } from "@/lib/probe-warnings"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { PluginOutput } from "@/lib/plugin-types"
 import type { PluginState } from "@/hooks/app/types"
+
+/** A warning means part of the refresh failed. Keep the rows it could not update. */
+function keepLastKnownLines(output: PluginOutput, previous: PluginOutput | null | undefined): PluginOutput {
+  if (!output.warning || !previous) return output
+  const historyPending = isHistoryPending(output.warning)
+  const hasLimits = output.lines.some((line) => line.type === "progress")
+  const labels = new Set(output.lines.map((line) => line.label))
+  const kept = previous.lines.filter((line) =>
+    !labels.has(line.label) && (line.type === "progress" ? !hasLimits : historyPending && line.type !== "badge"),
+  )
+  if (kept.length === 0) return output
+  const limits = kept.filter((line) => line.type === "progress")
+  const history = kept.filter((line) => line.type !== "progress")
+  return { ...output, plan: output.plan ?? previous.plan, lines: [...limits, ...output.lines, ...history] }
+}
 
 type UseProbeStateArgs = {
   onProbeResult?: (output: PluginOutput) => void
@@ -145,7 +161,7 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
         return {
           ...prev,
           [output.providerId]: {
-            data: errorMessage ? (existing?.data ?? null) : output,
+            data: errorMessage ? (existing?.data ?? null) : keepLastKnownLines(output, existing?.data),
             loading: false,
             error: errorMessage,
             lastManualRefreshAt: isManual

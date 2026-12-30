@@ -676,6 +676,23 @@ describe("codex plugin", () => {
     }
   })
 
+  it.each([
+    [{ OPENAI_API_KEY: "fixture-key" }, "Usage not available for API key."],
+    [null, "Not logged in. Run `codex` to authenticate."],
+  ])("shows local tokens without account limits for %j", async (auth, warning) => {
+    const ctx = makeCtx()
+    if (auth) ctx.host.fs.writeText("~/.codex/auth.json", JSON.stringify(auth))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow(warning)
+    const daily = [{ date: "2026-02-01", totalTokens: 100, totalCost: 0.5 }]
+    ctx.host.codexLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily } })
+    const result = plugin.probe(ctx)
+    expect(result.lines.find((l) => l.label === "Last 30 Days")?.value).toContain("100 tokens")
+    expect(result.warning).toBe(warning)
+    ctx.account = { instanceId: "codex:work", baseProviderId: "codex" }
+    expect(() => plugin.probe(ctx)).toThrow()
+  })
+
   it("passes CODEX_HOME to ccusage via homePath", async () => {
     const ctx = makeCtx()
     ctx.host.env.get.mockImplementation((name) => (name === "CODEX_HOME" ? "/tmp/codex-home" : null))

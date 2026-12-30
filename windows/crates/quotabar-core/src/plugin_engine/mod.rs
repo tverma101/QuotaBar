@@ -1,5 +1,6 @@
 pub(crate) mod history_memo;
 pub mod host_api;
+mod local_scan;
 pub mod manifest;
 pub mod runtime;
 

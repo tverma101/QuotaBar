@@ -1329,64 +1329,7 @@
         }
       }
 
-      const tokenUsageResult = isExtraAccountInstance(ctx) && !ctx.account?.codexHome
-        ? { status: "no_data", data: null }
-        : queryTokenUsage(ctx)
-      if (tokenUsageResult.status === "ok") {
-        const tokenUsage = tokenUsageResult.data
-        const now = new Date()
-        const todayKey = dayKeyFromDate(now)
-        const yesterday = new Date(now.getTime())
-        yesterday.setDate(yesterday.getDate() - 1)
-        const yesterdayKey = dayKeyFromDate(yesterday)
-
-        let todayEntry = null
-        let yesterdayEntry = null
-        for (let i = 0; i < tokenUsage.daily.length; i++) {
-          const usageDayKey = dayKeyFromUsageDate(tokenUsage.daily[i].date)
-          if (usageDayKey === todayKey) {
-            todayEntry = tokenUsage.daily[i]
-            continue
-          }
-          if (usageDayKey === yesterdayKey) {
-            yesterdayEntry = tokenUsage.daily[i]
-          }
-        }
-
-        pushDayUsageLine(lines, ctx, "Today", todayEntry)
-        pushDayUsageLine(lines, ctx, "Yesterday", yesterdayEntry)
-
-        let totalTokens = 0
-        let totalCostNanos = 0
-        let hasCost = false
-        for (let i = 0; i < tokenUsage.daily.length; i++) {
-          const day = tokenUsage.daily[i]
-          const dayTokens = Number(day.totalTokens)
-          if (Number.isFinite(dayTokens)) {
-            totalTokens += dayTokens
-          }
-
-          const dayCost = usageCostUsd(day)
-          if (dayCost != null) {
-            totalCostNanos += Math.round(dayCost * 1e9)
-            hasCost = true
-          }
-        }
-
-        if (totalTokens > 0) {
-          lines.push(ctx.line.text({
-            label: "Last 30 Days",
-            value: costAndTokensLabel({ tokens: totalTokens, costUSD: hasCost ? totalCostNanos / 1e9 : null }),
-            modelBreakdown: modelBreakdownForPeriod(tokenUsage.daily),
-          }))
-        }
-
-        pushUsageChartLine(lines, ctx, tokenUsage.daily)
-        pushModelUsageLines(lines, ctx, tokenUsage.daily)
-        if (tokenUsage.daily.length > 0) {
-          ctx.host.usageDaily?.ingest({ displayName: "Codex", daily: tokenUsage.daily })
-        }
-      }
+      appendLocalUsage(ctx, lines)
 
       if (lines.length === 0) {
         lines.push(ctx.line.badge({ label: "Status", text: "No usage data", color: "#a3a3a3" }))
@@ -1403,6 +1346,70 @@
     }
 
     throw ERR_NOT_LOGGED_IN
+  }
+
+  /** Token rows from this PC's Codex logs. Returns whether they contain any usage. */
+  function appendLocalUsage(ctx, lines) {
+    const tokenUsageResult = isExtraAccountInstance(ctx) && !ctx.account?.codexHome
+      ? { status: "no_data", data: null }
+      : queryTokenUsage(ctx)
+    if (tokenUsageResult.status === "ok") {
+      const tokenUsage = tokenUsageResult.data
+      const now = new Date()
+      const todayKey = dayKeyFromDate(now)
+      const yesterday = new Date(now.getTime())
+      yesterday.setDate(yesterday.getDate() - 1)
+      const yesterdayKey = dayKeyFromDate(yesterday)
+
+      let todayEntry = null
+      let yesterdayEntry = null
+      for (let i = 0; i < tokenUsage.daily.length; i++) {
+        const usageDayKey = dayKeyFromUsageDate(tokenUsage.daily[i].date)
+        if (usageDayKey === todayKey) {
+          todayEntry = tokenUsage.daily[i]
+          continue
+        }
+        if (usageDayKey === yesterdayKey) {
+          yesterdayEntry = tokenUsage.daily[i]
+        }
+      }
+
+      pushDayUsageLine(lines, ctx, "Today", todayEntry)
+      pushDayUsageLine(lines, ctx, "Yesterday", yesterdayEntry)
+
+      let totalTokens = 0
+      let totalCostNanos = 0
+      let hasCost = false
+      for (let i = 0; i < tokenUsage.daily.length; i++) {
+        const day = tokenUsage.daily[i]
+        const dayTokens = Number(day.totalTokens)
+        if (Number.isFinite(dayTokens)) {
+          totalTokens += dayTokens
+        }
+
+        const dayCost = usageCostUsd(day)
+        if (dayCost != null) {
+          totalCostNanos += Math.round(dayCost * 1e9)
+          hasCost = true
+        }
+      }
+
+      if (totalTokens > 0) {
+        lines.push(ctx.line.text({
+          label: "Last 30 Days",
+          value: costAndTokensLabel({ tokens: totalTokens, costUSD: hasCost ? totalCostNanos / 1e9 : null }),
+          modelBreakdown: modelBreakdownForPeriod(tokenUsage.daily),
+        }))
+      }
+
+      pushUsageChartLine(lines, ctx, tokenUsage.daily)
+      pushModelUsageLines(lines, ctx, tokenUsage.daily)
+      if (tokenUsage.daily.length > 0) {
+        ctx.host.usageDaily?.ingest({ displayName: "Codex", daily: tokenUsage.daily })
+      }
+    }
+    return tokenUsageResult.status === "ok" &&
+      tokenUsageResult.data.daily.some((day) => Number(day.totalTokens) > 0)
   }
 
   function loadAuthFromProviderAccount(ctx) {
@@ -1437,6 +1444,18 @@
   }
 
   function probe(ctx) {
+    try {
+      return probeAccount(ctx)
+    } catch (e) {
+      // Failed limits, or an API key without any, must not hide tokens already on this PC.
+      const lines = []
+      if (typeof e !== "string" || isExtraAccountInstance(ctx) || !appendLocalUsage(ctx, lines)) throw e
+      ctx.host.log.warn("live limits failed; showing local tokens: " + e)
+      return { plan: null, lines, warning: e }
+    }
+  }
+
+  function probeAccount(ctx) {
     if (ctx.account?.codexHome) return probeWithAuthState(ctx, loadRegisteredAuth(ctx))
     const providerAuth = loadAuthFromProviderAccount(ctx)
     const extraAccount = isExtraAccountInstance(ctx)

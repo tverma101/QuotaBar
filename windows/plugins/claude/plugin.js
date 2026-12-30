@@ -1192,6 +1192,13 @@
     restoreState(ctx)
     try {
       return probeAccount(ctx)
+    } catch (e) {
+      // Failed limits must not hide tokens already on this PC.
+      const lines = []
+      if (typeof e !== "string" || isExtraAccountInstance(ctx) ||
+        !appendLocalSpendLines(lines, ctx, getClaudeHomeOverride(ctx), { requireUsage: true })) throw e
+      ctx.host.log.warn("live limits failed; showing local tokens: " + e)
+      return { plan: null, lines: lines, warning: e }
     } finally {
       saveState(ctx)
     }

@@ -1,3 +1,4 @@
+import { isHistoryPending } from "@/lib/probe-warnings"
 import { probeStartFailedIds } from "@/lib/probe-start-error"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
@@ -13,7 +14,7 @@ const CONNECTION_RETRY_DELAYS_MS = [30_000, 90_000, 240_000]
 const ONLINE_SETTLE_MS = 2_000
 
 const isConnectionError = (error: string | null) =>
-  error !== null && /check your connection|unable to connect|unreachable|timed out/i.test(error)
+  error !== null && (isHistoryPending(error) || /check your connection|unable to connect|unreachable|timed out/i.test(error))
 
 type UseProbeAutoUpdateArgs = {
   pluginSettings: PluginSettings | null

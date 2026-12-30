@@ -764,6 +764,21 @@ describe("claude plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Token expired")
   })
 
+  it.each([500, 401])("keeps local tokens when the limits request fails with %s", async (status) => {
+    const ctx = makeCtx()
+    ctx.host.fs.readText = () => JSON.stringify({ claudeAiOauth: { accessToken: "token" } })
+    ctx.host.fs.exists = () => true
+    ctx.host.http.request.mockReturnValue({ status, bodyText: "", headers: {} })
+    const daily = [{ date: new Date().toISOString().slice(0, 10), totalTokens: 1200, totalCost: 0.5 }]
+    ctx.host.claudeLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily } })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find((l) => l.label === "Last 30 Days")?.value).toContain("tokens")
+    expect(result.warning).toBeTruthy()
+    ctx.host.claudeLogs.queryDaily.mockReturnValue({ status: "no_data", data: { daily: [] } })
+    plugin._resetState()
+    expect(() => plugin.probe(ctx)).toThrow()
+  })
+
   it("shows extra usage in the currency it was billed in", async () => {
     const ctx = makeCtx()
     ctx.host.fs.readText = () => JSON.stringify({ claudeAiOauth: { accessToken: "token" } })

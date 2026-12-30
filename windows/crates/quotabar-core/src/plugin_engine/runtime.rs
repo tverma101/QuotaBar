@@ -296,8 +296,17 @@ fn run_probe_with_account_timeout(
     let icon_url = plugin.icon_data_url.clone();
     let app_data = app_data_dir.clone();
 
+    super::local_scan::begin_probe();
     ctx.with(|ctx| {
-        let error_output = |message| probe_fault_output(plugin, &plugin_id, &display_name, message);
+        let error_output = |message: String| {
+            let mut output = probe_fault_output(plugin, &plugin_id, &display_name, message);
+            // Tokens may still turn up, so "not logged in" would be premature.
+            if super::local_scan::is_pending() {
+                output.lines.clear();
+                output.warning = Some(super::local_scan::PENDING_WARNING.to_string());
+            }
+            output
+        };
         if host_api::inject_host_api_with_deadline(
             &ctx,
             &base_plugin_id,
@@ -475,6 +484,9 @@ fn run_probe_with_account_timeout(
             Err(msg) => vec![error_line(msg)],
         };
 
+        let warning = warning.or_else(|| {
+            super::local_scan::is_pending().then(|| super::local_scan::PENDING_WARNING.to_string())
+        });
         PluginOutput {
             provider_id: plugin_id,
             display_name,
