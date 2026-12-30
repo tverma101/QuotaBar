@@ -247,7 +247,7 @@ No credentials — dev/testing only.
 | -------- | ------------------------- | ----------------- | ------------------- |
 | Amp | API key | — | Base only: `AMP_API_KEY`, then CLI secrets file |
 | Antigravity | — (unsupported) | — | Local conversation history only |
-| Antigravity CLI | — (unsupported) | — | Local conversation history only |
+| Antigravity CLI | — (compatibility alias) | — | Use combined Antigravity local history |
 | Antigravity IDE | — (not bundled) | — | Use local Antigravity history |
 | Claude | OAuth access | OAuth refresh | `~/.claude/.credentials.json` |
 | Codex | OAuth access | OAuth refresh | `~/.codex/auth.json`, etc. |

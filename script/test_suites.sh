@@ -32,8 +32,18 @@ if [[ "$script_checks" != 0 && "$script_checks" != 1 ]]; then
     exit 2
 fi
 
-printf '\n==> Rust core\n'
-bash script/build_rust_core.sh --test
+checks_dir=""
+checks_pid=""
+shard_dir=""
+panel_dir=""
+cleanup() {
+    # A failed step must not leave the background checks running.
+    if [[ -n "$checks_pid" ]]; then kill "$checks_pid" 2>/dev/null || true; wait "$checks_pid" 2>/dev/null || true; fi
+    if [[ -n "$checks_dir" ]]; then rm -rf "$checks_dir"; fi
+    if [[ -n "$shard_dir" ]]; then rm -rf "$shard_dir"; fi
+    if [[ -n "$panel_dir" ]]; then rm -rf "$panel_dir"; fi
+}
+trap cleanup EXIT
 
 ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
 mem_bytes="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
@@ -67,8 +77,25 @@ if [[ ! "$shards" =~ ^[1-4]$ ]]; then
     exit 2
 fi
 
+# The script checks only read scripts and workflows, so they run while the Rust core builds.
 if [[ "$script_checks" == 1 ]]; then
-    run_script_checks
+    checks_dir="$(mktemp -d)"
+    bash script/test_suites.sh --scripts > "$checks_dir/checks.log" 2>&1 &
+    checks_pid=$!
+fi
+
+printf '\n==> Rust core\n'
+bash script/build_rust_core.sh --test
+
+if [[ -n "$checks_pid" ]]; then
+    checks_status=0
+    wait "$checks_pid" || checks_status=$?
+    checks_pid=""
+    cat "$checks_dir/checks.log"
+    if [[ $checks_status -ne 0 ]]; then
+        printf 'The script checks failed.\n' >&2
+        exit 1
+    fi
 fi
 
 printf '\n==> Swift XCTest and Swift Testing suites (jobs=%s, shards=%s)\n' "$jobs" "$([[ "$split_tests" == 1 ]] && echo "$shards" || echo 1)"
@@ -76,30 +103,23 @@ swift_flags=()
 if [[ ${QUOTABAR_CI_SWIFT_LINE_TABLES:-1} == 1 ]]; then
     swift_flags+=(-Xswiftc -gline-tables-only -Xcc -g0)
 fi
-shard_dir=""
-panel_dir=""
-cleanup_test_dirs() {
-    if [[ -n "$shard_dir" ]]; then rm -rf "$shard_dir"; fi
-    if [[ -n "$panel_dir" ]]; then rm -rf "$panel_dir"; fi
-}
-trap cleanup_test_dirs EXIT
-
 if [[ "$split_tests" == 1 && "$shards" -gt 1 ]]; then
     swift build --build-tests -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
     # Most tests wait more than they compute, so parallel shards share the machine well.
+    # The ranges balance measured test time; the largest groups are C, F, H, P and R.
     # The final shard skips the exact union of earlier patterns, so a new test always runs once.
     case "$shards" in
         2)
-            shard_filters=('^QuotaBarTests\.[A-GOR-Z]')
-            shard_skip='^QuotaBarTests\.[A-GOR-Z]'
+            shard_filters=('^QuotaBarTests\.[A-L]')
+            shard_skip='^QuotaBarTests\.[A-L]'
             ;;
         3)
-            shard_filters=('^QuotaBarTests\.[A-E]' '^QuotaBarTests\.[F-M]')
-            shard_skip='^QuotaBarTests\.[A-M]'
+            shard_filters=('^QuotaBarTests\.[A-F]' '^QuotaBarTests\.[G-O]')
+            shard_skip='^QuotaBarTests\.[A-O]'
             ;;
         4)
-            shard_filters=('^QuotaBarTests\.[A-E]' '^QuotaBarTests\.[F-L]' '^QuotaBarTests\.[M-R]')
-            shard_skip='^QuotaBarTests\.[A-R]'
+            shard_filters=('^QuotaBarTests\.[A-E]' '^QuotaBarTests\.[F-L]' '^QuotaBarTests\.[M-Q]')
+            shard_skip='^QuotaBarTests\.[A-Q]'
             ;;
     esac
     run_shard() {

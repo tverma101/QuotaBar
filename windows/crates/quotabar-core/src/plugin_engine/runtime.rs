@@ -1831,6 +1831,8 @@ mod tests {
                     if (ctx.host.ls) ctx.host.ls.discover = () => null;
                     if (ctx.host.opencodeGateway) ctx.host.opencodeGateway.scan = () => null;
                     if (ctx.host.zcode) ctx.host.zcode.scan = () => null;
+                    if (ctx.host.muse) ctx.host.muse.history = () => \"[]\";
+                    if (ctx.host.devin) ctx.host.devin.history = () => \"[]\";
                     return probe(ctx);
                 }};
                 return plugin;

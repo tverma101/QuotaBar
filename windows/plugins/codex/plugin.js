@@ -13,6 +13,7 @@
   const PERIOD_SESSION_MS = 5 * 60 * 60 * 1000    // 5 hours
   const PERIOD_WEEKLY_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
   const ERR_NOT_LOGGED_IN = "Not logged in. Run `codex` to authenticate."
+  const ERR_ENCRYPTED_LOGIN = "Codex keeps this sign-in in an encrypted store QuotaBar can't read. Set cli_auth_credentials_store = \"file\" in Codex's config.toml, then run `codex login`."
   const ERR_SESSION_EXPIRED = "Session expired. Run `codex` to log in again."
   const ERR_TOKEN_CONFLICT = "Token conflict. Run `codex` to log in again."
   const ERR_TOKEN_REVOKED = "Token revoked. Run `codex` to log in again."
@@ -120,6 +121,12 @@
     }
 
     return CONFIG_AUTH_PATHS.map((basePath) => joinPath(basePath, AUTH_FILE))
+  }
+
+  // With keyring storage selected, Codex on Windows writes an encrypted file instead of auth.json.
+  function hasEncryptedLogin(ctx) {
+    return resolveAuthPaths(ctx).some((authPath) =>
+      ctx.host.fs.exists(joinPath(authPath.slice(0, -AUTH_FILE.length), "secrets/codex_auth.age")))
   }
 
   function hasTokenLikeAuth(auth) {
@@ -1387,6 +1394,10 @@
       ctx.host.log.warn("auth file not found: " + authPath)
     }
 
+    if (hasEncryptedLogin(ctx)) {
+      ctx.host.log.error("probe failed: Codex sign-in is in its encrypted store")
+      throw ERR_ENCRYPTED_LOGIN
+    }
     ctx.host.log.error("probe failed: not logged in")
     throw ERR_NOT_LOGGED_IN
   }

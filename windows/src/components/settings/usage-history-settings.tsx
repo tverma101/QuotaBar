@@ -13,7 +13,7 @@ import {
   savePersistUsageHistory,
   saveUsageHistoryRetentionDays,
 } from "@/lib/settings"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import type { UsageDailyRow, UsageDailyExport } from "@/lib/usage-daily"
 import type { UsageHistoryRow } from "@/lib/usage-history"
 import { formatCountNumber, getEffectiveIntlLocale } from "@/lib/locale-format"
 import { cn } from "@/lib/utils"
@@ -106,10 +106,11 @@ export function useUsageHistorySettings() {
     setMsg(null);
     setExporting(true);
     try {
-      const [retainedRows, retainedDailyRows] = await Promise.all([
+      const [retainedRows, dailyExport] = await Promise.all([
         invoke<UsageHistoryRow[]>("list_retained_usage_history"),
-        invoke<UsageDailyRow[]>("list_retained_usage_daily"),
+        invoke<UsageDailyExport>("list_retained_usage_daily_export"),
       ]);
+      const { projected: retainedDailyRows, original: rawDailyRows } = dailyExport;
       if (retainedRows.length === 0 && retainedDailyRows.length === 0) {
         setExportMsg("There is no saved history to export.");
         return;
@@ -123,6 +124,7 @@ export function useUsageHistorySettings() {
           plan: r.plan,
         })),
         retainedDailyRows,
+        rawDailyRows,
       );
       if (result) {
         setExportMsg(
@@ -195,6 +197,9 @@ export function UsageHistoryDetails({
 
   return (
     <>
+          {dailyRows.some(row => row.source === "antigravity_legacy_overlap") && (
+            <p className="text-xs text-muted-foreground">Overlapping older Antigravity records differ. Token counts are lower bounds; costs come from the selected observation and are uncertain. Export includes original records.</p>
+          )}
           {rows.length > 0 || dailyRows.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <label className="flex items-center gap-2 text-foreground/90">

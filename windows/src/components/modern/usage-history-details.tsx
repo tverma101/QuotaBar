@@ -7,7 +7,7 @@ import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
 import { providerFamily } from "@/lib/provider-family"
 import { adaptiveTotalSpendColor, type TotalSpendMetric } from "@/lib/total-spend"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 import {
   formatCompactTokens, summarizeUsageHistory,
   type ModelFilter, type UsageHistoryProvider, type UsagePeriodTotal,
@@ -15,13 +15,18 @@ import {
 
 const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
 
+/** Differing older Antigravity records leave a token floor and an uncertain cost. */
+const isLowerBound = (total: UsagePeriodTotal) => Boolean(total.tokensLowerBound || total.historyOverlap)
+const costMark = (total: UsagePeriodTotal) => total.historyOverlap ? "~"
+  : `${total.costIncomplete ? "≥" : ""}${total.hasEstimatedCost ? "≈" : ""}`
+
 function costText(total: UsagePeriodTotal): string {
   if (!total.costKnown) return "No cost data"
-  return `${total.costIncomplete ? "≥" : ""}${money(total.cost)}`
+  return `${costMark(total)}${money(total.cost)}`
 }
 
 function tokensText(total: UsagePeriodTotal): string {
-  return `${total.tokensLowerBound ? "≥" : ""}${formatCompactTokens(total.tokens)} tokens`
+  return `${isLowerBound(total) ? "≥" : ""}${formatCompactTokens(total.tokens, isLowerBound(total))} tokens`
 }
 
 /** Both amounts as text, the one in focus first. */
@@ -31,8 +36,8 @@ function amounts(total: UsagePeriodTotal, focus: TotalSpendMetric): [string, str
 
 function PeriodColumn({ title, total, focus }: { title: string; total: UsagePeriodTotal; focus: TotalSpendMetric }) {
   // Three columns share the card's width, so these are the compact amounts.
-  const tokens = <>{total.tokensLowerBound && "≥"}{formatCompactTokens(total.tokens)} <span className="text-[11px] font-normal text-muted-foreground">tok</span></>
-  const cost = total.costKnown ? `${total.costIncomplete ? "≥" : ""}${formatCompactMoney(total.cost)}` : "No cost data"
+  const tokens = <>{isLowerBound(total) && "≥"}{formatCompactTokens(total.tokens, isLowerBound(total))} <span className="text-[11px] font-normal text-muted-foreground">tok</span></>
+  const cost = total.costKnown ? `${costMark(total)}${formatCompactMoney(total.cost)}` : "No cost data"
   const [lead, other] = focus === "cost" ? [cost, tokens] : [tokens, cost]
   return (
     <div className="min-w-0 flex-1">
@@ -182,10 +187,13 @@ export const UsageHistoryDetails = memo(function UsageHistoryDetails({ rows, day
           <ProviderCard key={provider.instanceId} provider={provider} focus={focus} onModel={onModel} />
         ))}
       </section>
+      {rows.some(row => row.source === "antigravity_legacy_overlap") && (
+        <p className="px-2 text-[11px] text-muted-foreground">Overlapping older Antigravity records differ. Token counts are lower bounds; costs come from the selected observation and are uncertain. Export includes original records.</p>
+      )}
       <p className="px-2 text-[11px] text-muted-foreground">
-        {rows.some(row => row.source === "cursor_billing")
-          ? "Includes recorded provider billing where available; other totals are estimates from local logs."
-          : "Estimated from local logs, not provider billing."}
+        {rows.some(row => !isEstimatedUsageCost(row) && row.costUsd != null && Number.isFinite(row.costUsd))
+          ? "Includes recorded provider billing where available; ≈ marks estimates or unverified costs."
+          : "Costs are estimates or unverified, not confirmed provider billing."}
       </p>
     </>
   )

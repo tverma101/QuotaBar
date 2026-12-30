@@ -37,17 +37,25 @@ describe("UsageHistoryView cost copy", () => {
     render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
     expect(await screen.findAllByText("No cost data")).not.toHaveLength(0)
     expect(screen.queryByText("$0.00")).toBeNull()
-    expect(screen.getByText("Estimated from local logs, not provider billing.")).toBeInTheDocument()
+    expect(screen.getByText("Costs are estimates or unverified, not confirmed provider billing.")).toBeInTheDocument()
   })
 
   it("acknowledges billing rows instead of denying provider billing", async () => {
-    retainedRows.splice(0, retainedRows.length, row("cursor_billing", 2.5))
+    retainedRows.splice(0, retainedRows.length, row("cursor_billing_csv", 2.5))
     render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
     expect(
-      await screen.findByText("Includes recorded provider billing where available; other totals are estimates from local logs."),
+      await screen.findByText("Includes recorded provider billing where available; ≈ marks estimates or unverified costs."),
     ).toBeInTheDocument()
-    expect(screen.queryByText("Estimated from local logs, not provider billing.")).toBeNull()
+    expect(screen.queryByText("Costs are estimates or unverified, not confirmed provider billing.")).toBeNull()
   })
+  it.each(["cursor_billing", "cursor_events"])("does not call %s provider billing", async (source) => {
+    retainedRows.splice(0, retainedRows.length, row(source, 2.5))
+    render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
+    expect(await screen.findByText("Costs are estimates or unverified, not confirmed provider billing.")).toBeInTheDocument()
+    expect(screen.getAllByText("≈$2.50").length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Includes recorded provider billing/)).toBeNull()
+  })
+
 })
 
 describe("UsageHistoryView accounts", () => {
@@ -60,14 +68,14 @@ describe("UsageHistoryView accounts", () => {
     )
     render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
     const card = await screen.findByRole("button", { name: /2 accounts/ })
-    expect(within(card).getByText("$5.00")).toBeInTheDocument()
+    expect(within(card).getByText("≈$5.00")).toBeInTheDocument()
     expect(card).toHaveTextContent("800 tokens")
     expect(screen.queryByText("Codex — Work")).toBeNull()
 
     await user.click(card)
     const accounts = within(card.parentElement!)
-    expect(accounts.getByText("Codex Account 2", { selector: "li span" }).closest("li")).toHaveTextContent("Codex Account 2$3.00400 tokens")
-    expect(accounts.getByText("Codex", { selector: "li span" }).closest("li")).toHaveTextContent("Codex$2.00400 tokens")
+    expect(accounts.getByText("Codex Account 2", { selector: "li span" }).closest("li")).toHaveTextContent("Codex Account 2≈$3.00400 tokens")
+    expect(accounts.getByText("Codex", { selector: "li span" }).closest("li")).toHaveTextContent("Codex≈$2.00400 tokens")
   })
 })
 
@@ -118,7 +126,7 @@ it("keeps unknown costs, hides no measured tokens, and expands long model lists 
   })
   render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
   const section = within(screen.getByRole("region", { name: /Breakdown for/ }))
-  expect(section.getByText("≥$2.00")).toBeInTheDocument()
+  expect(section.getByText("≥≈$2.00")).toBeInTheDocument()
   expect(section.getByText("50 tokens without model detail")).toBeInTheDocument()
   expect(section.queryByText("model-4")).toBeNull()
   section.getByRole("button", { name: "Show All 5 Models" }).focus()
@@ -143,4 +151,13 @@ it("shows resolved Freebuff catalog names in Usage History while keeping the rec
   expect(screen.getByRole("button", { name: /Clear Model Filter: DeepSeek V4\.1 Flash/ })).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "Edit Model Name" }))
   expect(screen.getByText(legacy)).toBeInTheDocument()
+})
+
+it.each([1_050_000,1_099_999])("uses conservative overlap counts and uncertain cost throughout History (%s)", async tokens => {
+  retainedRows.splice(0,retainedRows.length,{...row("antigravity_legacy_overlap",0.12),instanceId:"antigravity",displayName:"Antigravity",totalTokens:tokens})
+  const { container } = render(<UsageHistoryView nowMs={nowMs} onOpenSettings={()=>{}} />)
+  expect(await screen.findByText(/Overlapping older Antigravity records differ/)).toBeInTheDocument()
+  expect(container.textContent).toContain("≥1M")
+  expect(container.textContent).toContain("~$0.12")
+  expect(container.textContent).not.toContain("≥1.1M")
 })

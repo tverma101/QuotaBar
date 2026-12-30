@@ -1,11 +1,7 @@
 # Antigravity CLI
 
-QuotaBar on Windows and Linux reads local Antigravity conversation history to show Today, Yesterday,
-Last 30 Days, and Usage Trend. Public builds do not read Google sign-in credentials, probe the local
-language server, or make direct Google quota requests.
-
-Legacy OAuth exchange has been removed. Existing legacy cached access credentials are read-only
-and cannot be renewed by QuotaBar. Use Antigravity or its official CLI directly to sign in again.
-
-See [Antigravity on macOS](../../../docs/providers/antigravity.md) for the official
-`agy usage --json` engine path attempted on macOS; public quota meters are currently hidden there too.
+The former separate card is now combined with [Antigravity](./antigravity.md) because both
+cards read the same machine-local conversation history. The base `antigravity-cli` request
+ID remains a compatibility alias; it does not run a second scan. Additional accounts are
+unsupported in public builds. Retained original records are still available in the separate
+original-daily history export, and no Google sign-in or direct quota API is used.

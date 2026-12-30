@@ -313,6 +313,18 @@ describe("codex plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
   })
 
+  it("explains a sign-in that Codex saved in its encrypted store", async () => {
+    const ctx = makeCtx()
+    ctx.host.fs.writeText("~/.codex/secrets/codex_auth.age", "age-encryption.org/v1")
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow('cli_auth_credentials_store = "file"')
+    ctx.host.fs.writeText("~/.codex/auth.json", JSON.stringify({
+      tokens: { access_token: "file-token" }, last_refresh: new Date().toISOString(),
+    }))
+    ctx.host.http.request.mockReturnValue({ status: 200, headers: {}, bodyText: "{}" })
+    expect(() => plugin.probe(ctx)).not.toThrow()
+  })
+
   it("loads auth from keychain when auth file is missing", async () => {
     const ctx = makeCtx()
     ctx.host.keychain.readGenericPassword.mockReturnValue(JSON.stringify({

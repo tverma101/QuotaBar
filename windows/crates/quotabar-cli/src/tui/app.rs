@@ -53,8 +53,12 @@ async fn run_probe_with_timeout(
     app_data: PathBuf,
     version: String,
     plugin_for_err: LoadedPlugin,
+    explicit_combined: bool,
 ) -> PluginOutput {
     let plugin_id = plugin_for_err.manifest.id.clone();
+    if !quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(&app_data, &plugin_id, explicit_combined) {
+        return probe_error_output(&plugin_for_err, "Antigravity history is disabled in Settings.".into());
+    }
     let timeout_sec = probe_timeout_secs();
     let fut = async move {
         tokio::task::spawn_blocking(move || {
@@ -183,6 +187,7 @@ fn spawn_probe_batch(
     selected_indices: Vec<usize>,
     app_data: PathBuf,
     version: String,
+    explicit_combined: bool,
 ) {
     let total = selected_indices.len();
     if total == 0 {
@@ -218,6 +223,7 @@ fn spawn_probe_batch(
                     app_data.clone(),
                     version.clone(),
                     plugin_for_err,
+                    explicit_combined,
                 )
                 .await;
                 if tx.send(ProbeMsg::Done(pos, out)).is_err() {
@@ -239,8 +245,9 @@ fn spawn_initial_probe_batch(
     selected_indices: Vec<usize>,
     app_data: PathBuf,
     version: String,
+    explicit_combined: bool,
 ) {
-    spawn_probe_batch(handle, tx, plugins, selected_indices, app_data, version);
+    spawn_probe_batch(handle, tx, plugins, selected_indices, app_data, version, explicit_combined);
 }
 
 pub fn run(
@@ -251,6 +258,7 @@ pub fn run(
     plugins: Arc<Vec<LoadedPlugin>>,
     candidate_indices: Vec<usize>,
     show_picker: bool,
+    explicit_combined: bool,
     no_probe: bool,
     tui_debug: bool,
 ) -> Result<()> {
@@ -277,6 +285,7 @@ pub fn run(
             &candidate_indices,
             &shutdown,
             &config,
+            quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(&app_data, "antigravity", false),
         )?
     } else {
         candidate_indices
@@ -304,6 +313,7 @@ pub fn run(
         .collect();
 
     let mut state = AppState::new(config_path, config.clone(), placeholder);
+    state.explicit_combined_antigravity = explicit_combined || show_picker;
     let n_sel = selected_indices.len();
     state.probe_progress = Some((0, n_sel));
     state.probe_busy = true;
@@ -331,6 +341,7 @@ pub fn run(
             selected_indices.clone(),
             app_data.clone(),
             version.clone(),
+            state.explicit_combined_antigravity,
         );
     }
 
@@ -854,13 +865,14 @@ fn maybe_schedule_probe(
         let app_data = app_data.clone();
         let version = version.to_string();
         let tx = tx.clone();
+        let explicit_combined = state.explicit_combined_antigravity;
         handle.spawn(async move {
             let _ = tx.send(ProbeMsg::Progress {
                 current: 1,
                 total: 1,
             });
             let out =
-                run_probe_with_timeout(plugins_block, idx, app_data, version, plugin_for_err).await;
+                run_probe_with_timeout(plugins_block, idx, app_data, version, plugin_for_err, explicit_combined).await;
             let _ = tx.send(ProbeMsg::Done(i, out));
             let _ = tx.send(ProbeMsg::BatchComplete);
         });
@@ -889,6 +901,7 @@ fn spawn_full_probe(
         selected_indices.to_vec(),
         app_data.clone(),
         version.to_string(),
+        state.explicit_combined_antigravity,
     );
 }
 
@@ -1201,6 +1214,7 @@ mod tests {
             (0..total).collect(),
             app_data.clone(),
             "test".into(),
+            false,
         );
         let mut done_positions = Vec::new();
         let mut saw_complete = false;
