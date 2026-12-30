@@ -1,4 +1,5 @@
 (function () {
+  const PROVIDER_ID = "fireworks-ai"
   const API_BASE = "https://api.fireworks.ai/v1"
   const ACCOUNTS_URL = API_BASE + "/accounts?pageSize=200"
   const KEYCHAIN_SERVICE = "QuotaBar Fireworks AI API Key"
@@ -147,10 +148,13 @@
   }
 
   function loadApiKey(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+    const providerKey = text(ctx.util.providerApiKey && ctx.util.providerApiKey())
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return { value: providerKey, source: "provider-account" }
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
+      throw "No saved Fireworks AI API key for this account. Paste it in Set credentials."
     }
     const keychainValue = readKeychainApiKey(ctx)
     if (keychainValue) return keychainValue
@@ -371,5 +375,5 @@
     return buildOutput(ctx, account, quotas, billingUsage)
   }
 
-  globalThis.__openusage_plugin = { id: "fireworks-ai", probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe }
 })()

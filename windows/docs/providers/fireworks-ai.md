@@ -7,7 +7,7 @@
 - **Product:** [Fireworks AI](https://fireworks.ai/)
 - **Auth:** Fireworks API key
 - **Primary API:** `https://api.fireworks.ai/v1`
-- **Key setup:** macOS Keychain first, `FIREWORKS_API_KEY` fallback
+- **Key setup:** saved provider-account key first; the base card can also use the OS credential store or `FIREWORKS_API_KEY`
 
 OpenUsage uses Fireworks' official account + quota endpoints plus Fireworks' official billing-export path when available. It does not depend on a browser login.
 
@@ -69,6 +69,8 @@ Observed/expected quota fields:
 - `updateTime`
 
 ## Credential Setup
+
+Use **Set credentials** to save a key for an individual Fireworks AI card. Additional configured cards require their own saved key and will not borrow the base card’s OS credential-store or environment key. The following machine-wide alternatives apply only to the base card.
 
 ### Recommended: macOS Keychain
 
