@@ -342,7 +342,8 @@ pub(crate) fn resolve_env_value(name: &str) -> Option<String> {
             }
         }
 
-        let resolved = read_env_from_interactive_shells(name);
+        // Tests must not depend on the developer's login shell, and starting one per name is slow.
+        let resolved = if cfg!(test) { None } else { read_env_from_interactive_shells(name) };
         if let Ok(mut cache) = terminal_env_cache().lock() {
             cache.insert(name.to_string(), resolved.clone());
         }
@@ -835,7 +836,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_chromium_cookies(ctx, &host, instance_id)?;
     inject_ls(ctx, &host, base_plugin_id)?;
     inject_usage_daily(ctx, &host, instance_id, app_data_dir, deferred_usage)?;
-    inject_cursor_logs(ctx, &host, base_plugin_id, deadline, cursor_transcript_logs_allowed(base_plugin_id, instance_id))?;
+    inject_cursor_logs(ctx, &host, base_plugin_id, deadline, cursor_transcript_logs_allowed(base_plugin_id, instance_id), app_data_dir.join("cursor-transcript-days.json"))?;
     inject_claude_logs(ctx, &host, deadline)?;
     inject_codex_logs(ctx, &host, deadline)?;
     inject_antigravity_logs(ctx, &host, deadline, plugin_data_dir.join("antigravity-history-v1.db"))?;
@@ -2822,6 +2823,7 @@ fn inject_cursor_logs<'js>(
     plugin_id: &str,
     deadline: ProbeDeadline,
     allow_local_history: bool,
+    transcript_days: PathBuf,
 ) -> rquickjs::Result<()> {
     let cursor_logs_obj = Object::new(ctx.clone())?;
     let pid = plugin_id.to_string();
@@ -2867,7 +2869,7 @@ fn inject_cursor_logs<'js>(
                             .to_string(),
                     );
                 }
-                let (status, daily) = crate::cursor_usage_logs::query_daily_since(&since);
+                let (status, daily) = crate::cursor_usage_logs::query_daily_since(&since, &transcript_days);
                 let status_str = match status {
                     crate::cursor_usage_logs::CursorLogsStatus::Ok => "ok",
                     crate::cursor_usage_logs::CursorLogsStatus::NoData => "no_data",
@@ -5006,6 +5008,7 @@ abc
 
     #[test]
     fn antigravity_logs_query_daily_returns_status() {
+        let home = tempfile::tempdir().expect("empty home");
         let rt = Runtime::new().expect("runtime");
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
@@ -5013,9 +5016,12 @@ abc
             inject_host_api(&ctx, "test", "test", None, &app_data, "0.0.0")
                 .expect("inject host api");
             patch_antigravity_logs_wrapper(&ctx).expect("patch antigravity logs wrapper");
-            let json: String = ctx
-                .eval(r#"JSON.stringify(__openusage_ctx.host.antigravityLogs.queryDaily({}))"#)
-                .expect("queryDaily");
+            // An empty home: the test covers the bridge, not the history saved on this machine.
+            let query = format!(
+                "JSON.stringify(__openusage_ctx.host.antigravityLogs.queryDaily({}))",
+                serde_json::json!({ "homePath": home.path() })
+            );
+            let json: String = ctx.eval(query).expect("queryDaily");
             let v: serde_json::Value = serde_json::from_str(&json).expect("json");
             let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
             assert!(status == "ok" || status == "no_data", "got {status}");
@@ -5041,7 +5047,7 @@ abc
             for provider in ["cursor", "cursor-nightly"] {
                 let host = Object::new(ctx.clone()).expect("host");
                 let instance_id = format!("{provider}:work");
-                inject_cursor_logs(&ctx, &host, provider, ProbeDeadline::none(), cursor_transcript_logs_allowed(provider, &instance_id)).expect("inject host");
+                inject_cursor_logs(&ctx, &host, provider, ProbeDeadline::none(), cursor_transcript_logs_allowed(provider, &instance_id), PathBuf::new()).expect("inject host");
                 let logs: Object = host.get("cursorLogs").expect("logs");
                 let query: Function = logs.get("_queryRaw").expect("query");
                 let raw: String = query.call(("{}",)).expect("query extra account");

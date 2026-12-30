@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type RawUsageDailyRow, type UsageDailyRow } from "@/lib/usage-daily"
+import { conservativeTokenDisplayValue } from "@/lib/usage-history-summary"
 
 export type UsageHistoryExportRow = {
   capturedAtMs: number
@@ -79,8 +80,14 @@ function dayRange(rows: UsageDailyRow[]): { from: string | null; to: string | nu
 }
 
 function sourceNote(source: string): string {
+  if (source === "cursor_billing_csv") {
+    return "Cursor dashboard billing CSV (recorded charge)"
+  }
+  if (source === "cursor_events") {
+    return "Cursor usage events priced locally (estimate, not billed)"
+  }
   if (source === "cursor_billing") {
-    return "Cursor dashboard billing CSV (includes cost USD)"
+    return "legacy Cursor usage export (cost provenance unverified)"
   }
   if (source === "cursor_transcripts") {
     return "local transcript token estimate only; refresh Cursor to pull billing rows"
@@ -122,6 +129,7 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
   const { from, to } = dayRange(rows)
   const totalTokens = sumTokens(rows)
   const totalCost = sumCost(rows)
+  const overlap = rows.some(r => r.source === "antigravity_legacy_overlap")
   const header =
     "day,provider,account_key,total_tokens,input_tokens,output_tokens,cost_usd,source,notes"
   const meta = [
@@ -130,24 +138,26 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
     commentLine(`rows,${rows.length}`),
     commentLine(`date_from,${csvText(metadataText(from ?? ""))}`),
     commentLine(`date_to,${csvText(metadataText(to ?? ""))}`),
-    commentLine(`total_tokens,${totalTokens}`),
-    commentLine(`total_cost_usd,${totalCost != null ? totalCost.toFixed(4) : ""}`),
+    commentLine(`${overlap ? "total_tokens_lower_bound" : "total_tokens"},${conservativeTokenDisplayValue(totalTokens, overlap)}`),
+    commentLine(`${overlap ? "total_cost_usd_uncertain" : "total_cost_usd"},${totalCost != null ? totalCost.toFixed(4) : ""}`),
     commentLine(
       `note,provider column matches Quota over time chart; account_key is the internal instance id`,
     ),
     commentLine(
-      `note,cost_usd is included where a provider records cost (for example, Cursor billing rows after a successful Cursor refresh)`,
+      `note,cost_usd includes recorded billing (cursor_billing_csv) and estimates or unverified amounts; see source and notes`,
     ),
     commentLine(`libreoffice_hint,Data → Text to Columns → Separated by → Comma`),
     "",
   ]
   const dataLines = rows.map((r) => {
-    const notes = r.costUsd == null ? sourceNote(r.source) : ""
+    const notes = r.source === "antigravity_legacy_overlap"
+      ? "Overlapping legacy Antigravity observations differ; tokens are a lower bound and the selected observation's cost is uncertain."
+      : sourceNote(r.source)
     return [
       csvText(r.dayKey),
       csvText(r.displayName),
       csvText(r.instanceId),
-      r.totalTokens != null ? String(r.totalTokens) : "",
+      r.totalTokens != null ? String(conservativeTokenDisplayValue(r.totalTokens, r.source === "antigravity_legacy_overlap")) : "",
       r.inputTokens != null ? String(r.inputTokens) : "",
       r.outputTokens != null ? String(r.outputTokens) : "",
       r.costUsd != null ? String(r.costUsd) : "",
@@ -156,16 +166,20 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
     ].join(",")
   })
 
-  const byInstance = new Map<string, { label: string; tokens: number; cost: number | null }>()
+  const byInstance = new Map<string, { label: string; tokens: number; cost: number | null; overlap: boolean; estimated: boolean }>()
   for (const row of rows) {
     const prev = byInstance.get(row.instanceId) ?? {
       label: row.displayName,
       tokens: 0,
       cost: null as number | null,
+      overlap: false,
+      estimated: false,
     }
+    prev.overlap ||= row.source === "antigravity_legacy_overlap"
     prev.tokens += row.totalTokens ?? 0
     if (row.costUsd != null && Number.isFinite(row.costUsd)) {
       prev.cost = (prev.cost ?? 0) + row.costUsd
+      prev.estimated ||= isEstimatedUsageCost(row)
     }
     byInstance.set(row.instanceId, prev)
   }
@@ -180,13 +194,27 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
               commentLine(
                 // Keep the literal comment marker at the front; account IDs and
                 // labels are separate escaped text cells, not part of the syntax.
-                `account,${csvText(metadataText(id))},${csvText(metadataText(v.label))},tokens=${v.tokens},cost_usd=${v.cost != null ? v.cost.toFixed(4) : ""}`,
+                `account,${csvText(metadataText(id))},${csvText(metadataText(v.label))},${v.overlap ? "tokens_lower_bound" : "tokens"}=${conservativeTokenDisplayValue(v.tokens,v.overlap)},${v.overlap ? "cost_usd_uncertain" : "cost_usd"}=${v.cost != null ? v.cost.toFixed(4) : ""}${v.cost != null ? `,cost_provenance=${v.estimated ? "estimated_or_unverified" : "recorded_billing"}` : ""}`,
               ),
             ),
         ]
       : []
 
   return joinCsvLines([...meta, header, ...dataLines, ...summary])
+}
+
+/** Lossless original observations; they are not additive totals. */
+export function buildOriginalDailyTokensCsv(rows: RawUsageDailyRow[]): string {
+  const integerCell = (value: string | null) => value == null ? "" : /^-?\d+$/.test(value) ? value : csvText(value)
+  return joinCsvLines([
+    commentLine("QuotaBar original daily observations (may overlap; do not sum)"),
+    "day,provider,account_key,total_tokens,input_tokens,output_tokens,cost_usd,source,ingested_at_ms,token_count_saturated",
+    ...rows.map(r => [
+      csvText(r.dayKey), csvText(r.displayName), csvText(r.instanceId),
+      integerCell(r.totalTokens), integerCell(r.inputTokens), integerCell(r.outputTokens),
+      r.costUsd ?? "", csvText(r.source), integerCell(r.ingestedAtMs), r.tokenCountSaturated ?? "",
+    ].join(",")),
+  ])
 }
 
 export function buildExportSummary(
@@ -197,6 +225,7 @@ export function buildExportSummary(
   const { from, to } = dayRange(dailyRows)
   const totalTokens = sumTokens(dailyRows)
   const totalCost = sumCost(dailyRows)
+  const overlap = dailyRows.some(r => r.source === "antigravity_legacy_overlap")
   const lines = [
     "QuotaBar usage export",
     `Generated: ${generated}`,
@@ -208,13 +237,16 @@ export function buildExportSummary(
     `Daily token rows: ${dailyRows.length}`,
   ]
   if (from && to) lines.push(`Daily date range: ${metadataText(from)} to ${metadataText(to)}`)
-  lines.push(`Total tokens (daily file): ${totalTokens.toLocaleString("en-US")}`)
+  lines.push(`Total tokens (daily file${overlap ? ", lower bound" : ""}): ${conservativeTokenDisplayValue(totalTokens,overlap).toLocaleString("en-US")}`)
   if (totalCost != null) {
-    lines.push(`Total cost USD (daily file): $${totalCost.toFixed(2)}`)
+    const estimated = dailyRows.some((row) => row.costUsd != null && Number.isFinite(row.costUsd) && isEstimatedUsageCost(row))
+    lines.push(`Total cost USD (daily file${overlap ? ", selected cost uncertain" : ""}): ${estimated ? "≈" : ""}$${totalCost.toFixed(2)} (${estimated ? "includes estimates or unverified costs" : "recorded billing"})`)
+  } else if (overlap) {
+    lines.push("Total cost USD (daily file, selected cost uncertain): no recorded cost")
   } else if (dailyRows.some((r) => r.source === "cursor_transcripts")) {
     lines.push(
       "Total cost USD: missing — no recorded cost in the saved daily rows.",
-      "Refresh Cursor in QuotaBar, then export again (billing rows use source=cursor_billing).",
+      "Refresh Cursor in QuotaBar, then export again (recorded billing rows use source=cursor_billing_csv; locally estimated event rows use source=cursor_events).",
     )
   }
   lines.push("", `Quota snapshot rows: ${quotaRows.length}`)
@@ -256,9 +288,11 @@ export type UsageHistoryExportResult = {
 export async function exportUsageHistoryToFolder(
   quotaRows: UsageHistoryExportRow[],
   dailyRows: UsageDailyRow[],
+  rawDailyRows?: RawUsageDailyRow[],
 ): Promise<UsageHistoryExportResult | null> {
   if (!isTauri()) {
     downloadUsageHistoryCsv(quotaRows, dailyRows)
+    if (rawDailyRows) downloadTextFile(`quotabar-daily-original-${new Date().toISOString().slice(0, 10)}.csv`, buildOriginalDailyTokensCsv(rawDailyRows))
     return null
   }
 
@@ -283,7 +317,18 @@ export async function exportUsageHistoryToFolder(
 
   await writeTextFile(paths[0], buildDailyTokensCsv(dailyRows))
   await writeTextFile(paths[1], buildQuotaHistoryCsv(quotaRows))
-  await writeTextFile(paths[2], buildExportSummary(quotaRows, dailyRows))
+  const files = [...paths]
+  let summary = buildExportSummary(quotaRows, dailyRows)
+  if (rawDailyRows) {
+    const rawPath = `${directory}/quotabar-daily-original-${stamp}.csv`
+    await writeTextFile(rawPath, buildOriginalDailyTokensCsv(rawDailyRows))
+    files.push(rawPath)
+    summary += "\n\nOriginal stored daily observations are in quotabar-daily-original-*.csv. They may overlap; do not add them to combined totals."
+  }
+  if (dailyRows.some(r => r.source === "antigravity_legacy_overlap")) {
+    summary += "\nDiffering Antigravity observations were retained. The combined daily file selects one coherent measured observation per day: token counts are lower bounds; the selected observation's cost is uncertain, not a proven cost lower bound."
+  }
+  await writeTextFile(paths[2], summary)
 
-  return { directory, files: paths }
+  return { directory, files }
 }

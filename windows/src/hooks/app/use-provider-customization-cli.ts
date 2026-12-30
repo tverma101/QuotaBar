@@ -19,6 +19,14 @@ type Apply = (changes: PluginCustomization) => Promise<void> | undefined
 export async function applyProviderCustomization(request: Request, apply: Apply, states?: Parameters<typeof buildMetricDescriptors>[2]) {
   const { pluginsMeta, pluginSettings } = useAppPluginStore.getState()
   if (!pluginSettings) throw new Error("QuotaBar is opening. Try again in a moment.")
+  // Retired base ID remains an alias for old CLI clients, but never remap an extra account.
+  if (pluginsMeta.some(p => p.id === "antigravity") && !pluginsMeta.some(p => p.id === "antigravity-cli")) {
+    if (request.id === "antigravity-cli" && request.action !== "metric") {
+      request = { ...request, id:"antigravity" }
+    } else if (request.action === "metric" && request.id?.startsWith("antigravity-cli::")) {
+      request = { ...request, id: "antigravity" + request.id.slice("antigravity-cli".length) }
+    }
+  }
   const descriptors = buildMetricDescriptors(pluginsMeta, { ...pluginSettings, disabled: [] }, states)
   const currentLayout = useModernLayoutStore.getState
   const describe = (id: string, includeMetrics: boolean) => {

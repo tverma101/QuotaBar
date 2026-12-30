@@ -10,7 +10,7 @@ This reference explains selected remote endpoints in the Windows plugins and Rus
 ./scripts/list-api-urls.sh --context    # same + 2 lines of context
 ```
 
-[Antigravity](providers/antigravity.md) and [Antigravity CLI](providers/antigravity-cli.md) read local history only; neither plugin contacts a quota endpoint.
+[Antigravity](providers/antigravity.md), including the former [Antigravity CLI](providers/antigravity-cli.md) alias, reads combined local history only and does not contact a quota endpoint.
 
 The `jetbrains-ai-assistant` and `mock` plugins use local data.
 

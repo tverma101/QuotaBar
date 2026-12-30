@@ -73,6 +73,8 @@ Codex CLI supports multiple credential storage modes:
 
 For `keyring`/`auto`, Codex may not keep `auth.json` on disk. If keyring save succeeds, Codex removes the fallback `auth.json`.
 
+On Windows, recent Codex versions with `keyring`/`auto` keep the login in an encrypted file, `CODEX_HOME/secrets/codex_auth.age`. QuotaBar cannot read it. The card says so and suggests `cli_auth_credentials_store = "file"` followed by `codex login`.
+
 For the main card, QuotaBar looks for a local Codex sign-in in this order.
 
 1. `CODEX_HOME/auth.json` (when `CODEX_HOME` is set)
