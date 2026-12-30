@@ -63,19 +63,30 @@ const UNIT_SCALE: Record<string, number> = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 }
 const DOLLARS = /\$([0-9][0-9,]*(?:\.[0-9]+)?)([KMBT])?\b/i
 const TOKENS = /([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KMBT])?\s*tokens?\b/i
 
-function amount(value: string, pattern: RegExp): number {
-  const match = pattern.exec(value)
+function amount(match: RegExpExecArray | null): number {
   if (!match) return 0
   const n = Number(match[1].replace(/,/g, "")) * (UNIT_SCALE[match[2]?.toUpperCase()] ?? 1)
   return Number.isFinite(n) && n > 0 ? n : 0
 }
 
 export function parseDollarsFromValue(value: string): number {
-  return amount(value, DOLLARS)
+  return amount(DOLLARS.exec(value))
 }
 
 export function parseTokensFromValue(value: string): number {
-  return amount(value, TOKENS)
+  const match = TOKENS.exec(value)
+  if (!match) return 0
+  if (match[2]?.toUpperCase() !== "B") return amount(match)
+  // Scale decimal digits exactly. Floating point multiplication rounds 4.1B down.
+  const billions = /(?:^|·)\s*~?([0-9]+(?:\.[0-9]+)?)\s*B\s*tokens\s*$/i.exec(value)
+  if (!billions) return 0
+  const [whole, fractional = ""] = billions[1].split(".")
+  const fraction = fractional.replace(/0+$/, "")
+  if (fraction.length > 9) return 0
+  const digits = (whole + fraction.padEnd(9, "0")).replace(/^0+/, "")
+  if (digits.length > 16) return 0
+  const n = Number(digits)
+  return Number.isSafeInteger(n) && n > 0 ? n : 0
 }
 
 function sumBreakdownCost(breakdown: ModelSpendBreakdown[] | undefined): number {

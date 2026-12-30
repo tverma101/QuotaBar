@@ -78,9 +78,9 @@ chosen for its chat.
 If you are also signed in to the Freebuff CLI, turning Freebuff on or running a full refresh adds
 runs that happened in a cloud box.
 An expired CLI login is skipped, and the tokens from this PC stay visible.
-If a recent Desktop manager receipt is unreadable, valid measured tokens stay visible with an
-incomplete-history warning. If no measured usage remains, QuotaBar reports an unreadable history
-rather than zero tokens.
+If a recent Desktop manager receipt or assistant-message metrics record is unreadable, valid
+measured tokens stay visible with an incomplete-history warning. If no measured usage remains,
+QuotaBar reports an unreadable history rather than zero tokens.
 
 | Card says | What to do |
 |---|---|

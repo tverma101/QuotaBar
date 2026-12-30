@@ -12,7 +12,7 @@
   var HISTORY_COOLDOWN = 5 * 60 * 1000
   var MAX_HISTORY_RECEIPTS = 10000
   var MAX_HISTORY_BYTES = 2 * 1024 * 1024
-  var DESKTOP_VERSION = 2
+  var DESKTOP_VERSION = 3
 
   function isAbsolutePath(p) {
     return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)
@@ -213,8 +213,9 @@
 
   function desktopSQL(ctx, db, window, now) {
     var query = function (sql) { return JSON.parse(ctx.host.sqlite.query(db, sql)) }
-    var managers = query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'")
-    var columns = new Set(query("SELECT name FROM pragma_table_info('threads')").map(row => row.name))
+    var schema = query("SELECT name, 0 AS manager FROM pragma_table_info('threads')" +
+      " UNION ALL SELECT name, 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'")
+    var columns = new Set(schema.filter(row => !row.manager).map(row => row.name))
     var selected = []
     if (columns.has("model")) selected.push("NULLIF(t.model, '')")
     if (columns.has("world_snapshot")) {
@@ -223,10 +224,10 @@
     var threadModel = selected.length ? "COALESCE(" + selected.join(", ") + ", NULL)" : "NULL"
     var sql = "WITH receipts AS (" +
       "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
-      "m.ts AS stamp, m.metrics_json AS metrics, 0 AS malformed_manager, " + threadModel + " AS selected" +
+      "m.ts AS stamp, m.metrics_json AS metrics, 0 AS malformed_manager, 1 AS is_message, " + threadModel + " AS selected" +
       " FROM messages m JOIN threads t ON t.id = m.thread_id" +
       " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
-    if (managers.length) {
+    if (schema.some(row => row.manager)) {
       // Every JSON expression is guarded, even if SQLite reorders predicates.
       // Keep malformed receipts as unknown-token rows, not invented zeroes.
       var manager = "CASE WHEN json_valid(r.manager_json) THEN r.manager_json END"
@@ -235,13 +236,20 @@
         "COALESCE(json_extract(" + manager + ", '$.startedAt'), r.created_at)," +
         "json_object('usage', json_extract(" + manager + ", '$.usage')," +
         "'model', json_extract(" + manager + ", '$.model')," +
-        "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))," + malformed + ", " + threadModel +
+        "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))," + malformed + ", 0, " + threadModel +
         " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
         " WHERE t.harness_id = 'codebuff'" +
         " AND (" + malformed + " OR (json_extract(" + manager + ", '$.harnessId') = 'codebuff'" +
         " AND json_type(" + manager + ", '$.usage') = 'object'))"
     }
+    // SQLite's json_extract turns booleans into integers. Check the original JSON
+    // types before folding, including optional fields where null is legitimate.
+    var fields = ["inputTokens", "outputTokens", "totalTokens", "cachedInputTokens", "reasoningOutputTokens"]
     var field = function (name) { return "json_extract(usage, '$.usage." + name + "') AS " + name }
+    var numericTypes = fields.map(function (name, index) {
+      return "COALESCE(json_type(usage, '$.usage." + name + "'), 'null') IN " +
+        (index < 2 ? "('integer','real')" : "('integer','real','null')")
+    }).join(" AND ")
     var count = function (name) {
       return "(typeof(" + name + ") IN ('integer', 'real') AND " + name + " >= 0 AND " + name +
         " <= 9007199254740991 AND " + name + " = CAST(" + name + " AS INTEGER))"
@@ -258,22 +266,29 @@
       day.setDate(day.getDate() + 1)
     }
     return sql + "), bounded AS MATERIALIZED (" +
-      "SELECT id, CAST(stamp AS REAL) AS stamp, malformed_manager, selected," +
-      " CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
+      "SELECT id, CAST(stamp AS REAL) AS stamp, malformed_manager, selected, is_message," +
+      " CASE WHEN metrics IS NULL THEN 0 WHEN length(metrics) > 65536 THEN 1" +
+      " WHEN trim(metrics, char(9,10,13,32)) = '' THEN 0 WHEN json_valid(metrics) IS NOT 1 THEN 1" +
+      " WHEN json_type(metrics) NOT IN ('object','null') THEN 1 ELSE 0 END AS bad_metrics," +
+      " CASE WHEN length(metrics) <= 65536 THEN CASE WHEN json_valid(metrics) THEN metrics END END AS usage" +
       " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + Number(window) + ")," +
-      " fields AS MATERIALIZED (SELECT id, stamp, malformed_manager, selected, " +
-      ["inputTokens", "outputTokens", "totalTokens", "cachedInputTokens", "reasoningOutputTokens"].map(field).join(", ") + "," +
+      " fields AS MATERIALIZED (SELECT id, stamp, malformed_manager, selected, is_message, bad_metrics," +
+      " COALESCE(json_type(usage, '$.usage'), 'null') AS usage_type, " + numericTypes + " AS numeric_types, " +
+      fields.map(field).join(", ") + "," +
       " COALESCE(NULLIF(json_extract(usage, '$.usage.model'), ''), NULLIF(json_extract(usage, '$.model'), '')) AS recorded," +
       " json_extract(usage, '$.usageIncomplete') AS usageIncomplete FROM bounded)," +
-      " counted AS MATERIALIZED (SELECT id, stamp, malformed_manager, selected, recorded," +
-      " CASE WHEN " + valid + " THEN CAST(inputTokens + outputTokens AS INTEGER) END AS tokens," +
-      " usageIncomplete = 1 AS incomplete FROM fields)," +
+      " measured AS (SELECT *, CASE WHEN numeric_types AND " + valid +
+      " THEN CAST(inputTokens + outputTokens AS INTEGER) END AS tokens FROM fields)," +
+      " counted AS MATERIALIZED (SELECT id, stamp, malformed_manager, selected, recorded, tokens," +
+      " is_message AND (bad_metrics OR (usage_type != 'null' AND tokens IS NULL)) AS malformed_message," +
+      " usageIncomplete = 1 AS incomplete FROM measured)," +
       " days(start) AS (VALUES " + days.join(", ") + ")" +
       // Cloud receipts stay separate so hosted history can replace them; later ones wait for their time.
       " SELECT id, stamp, tokens, recorded, selected, (tokens IS NULL OR incomplete IS 1) AS partial," +
-      " malformed_manager AS malformedManager FROM counted WHERE substr(id, 1, 6) = 'cloud:' OR stamp > " + now +
+      " malformed_manager AS malformedManager, malformed_message AS malformedMessages" +
+      " FROM counted WHERE substr(id, 1, 6) = 'cloud:' OR stamp > " + now +
       " UNION ALL SELECT NULL, dayStart, SUM(tokens), recorded, selected," +
-      " MAX(tokens IS NULL OR incomplete IS 1), MAX(malformed_manager) FROM (" +
+      " MAX(tokens IS NULL OR incomplete IS 1), MAX(malformed_manager), SUM(malformed_message) FROM (" +
       " SELECT *, (SELECT MAX(start) FROM days WHERE start <= stamp) AS dayStart FROM counted" +
       " WHERE substr(id, 1, 6) != 'cloud:' AND stamp <= " + now + ") GROUP BY dayStart, recorded, selected"
   }
@@ -290,6 +305,7 @@
         var receipt = { stamp: stamp, tokens: row.tokens, model: modelID(row.recorded) || modelID(row.selected), partial: row.partial === 1 }
         if (row.id !== null) receipt.id = row.id
         if (row.malformedManager === 1) receipt.malformedManager = true
+        if (row.malformedMessages) receipt.malformedMessages = row.malformedMessages
         receipts.push(receipt)
       }
     }
@@ -351,9 +367,10 @@
       if (!state.desktopError) changed = true
       state.desktopError = true
     }
-    var stale = state.desktopVersion !== DESKTOP_VERSION || (stamp
-      ? stamp !== state.desktopStamp || state.desktopError
-      : !state.desktop.length || due(state.desktopAttempt))
+    var stale = state.desktopError ? due(state.desktopAttempt) :
+      state.desktopVersion !== DESKTOP_VERSION || (stamp
+        ? stamp !== state.desktopStamp
+        : !state.desktop.length || due(state.desktopAttempt))
     if (listed && stale) {
       state.desktopAttempt = now
       changed = true
@@ -383,11 +400,11 @@
     var daily = new Map()
     var incomplete = !!((token && state.hostedError) || state.desktopError)
     var seen = new Set()
-    var malformedManagerSeen = false
+    var malformedReceiptSeen = false
     function count(id, receipt) {
       if (seen.has(id) || receipt.stamp < Number(window) || receipt.stamp > now) return
       if (receipt.partial || receipt.pending) incomplete = true
-      if (receipt.malformedManager) malformedManagerSeen = true
+      if (receipt.malformedManager || receipt.malformedMessage || receipt.malformedMessages) malformedReceiptSeen = true
       if (!Number.isSafeInteger(receipt.tokens) || receipt.tokens < 0) return
       seen.add(id)
       var key = localDateKey(new Date(receipt.stamp))
@@ -414,7 +431,7 @@
     addDay("Today", today)
     addDay("Yesterday", yesterday)
     if (!days.length) {
-      if (state.desktopError || malformedManagerSeen) throw "Freebuff's history on this PC could not be read. Refresh to try again."
+      if (state.desktopError || malformedReceiptSeen) throw "Freebuff's history on this PC could not be read. Refresh to try again."
       if (!state.desktopFound && !Object.keys(state.runs).length) {
         if (token && state.hostedError) throw "Freebuff's cloud history could not be loaded. Refresh to try again."
         throw ERR_NO_HISTORY

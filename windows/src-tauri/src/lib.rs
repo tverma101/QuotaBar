@@ -55,6 +55,17 @@ const START_HIDDEN_STORE_KEY: &str = "startHidden";
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 const LAUNCH_HIDDEN_ONCE_STORE_KEY: &str = "launchHiddenOnce";
 
+#[cfg(any(target_os = "windows", test))]
+fn allow_windows_post_probe_local_usage(plugin_id: &str, history_unavailable: bool) -> bool {
+    // The base OpenCode card owns shared local history. Configured keys do not.
+    // Do not retry a failed profile resolution with unrelated process-default roots.
+    if plugin_id.split(':').next() == Some("opencode-go") {
+        plugin_id == "opencode-go" && !history_unavailable
+    } else {
+        true
+    }
+}
+
 /// Only an explicit `true` hides the window. A missing or non-boolean value keeps
 /// the historical Windows/Linux behavior of showing the main window on launch.
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
@@ -974,6 +985,15 @@ fn run_and_emit_probe(
                 }
             }
         }
+        #[cfg(target_os = "windows")]
+        let scan_local_usage = persist && allow_windows_post_probe_local_usage(
+            &plugin_id,
+            output.lines.iter().any(|line| {
+                matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "History")
+            }),
+        );
+        #[cfg(not(target_os = "windows"))]
+        let scan_local_usage = persist;
         let _ = handle.emit(
             "probe:result",
             ProbeResult {
@@ -981,7 +1001,7 @@ fn run_and_emit_probe(
                 output,
             },
         );
-        persist
+        scan_local_usage
     };
     if scan_local_usage {
         quotabar_core::cli_usage_scanners::post_probe_local_usage_daily(
@@ -1732,6 +1752,17 @@ mod tests {
         resolve_cursor_usage_stats_target, should_show_main_window_on_launch, start_hidden_from_setting,
     };
     use quotabar_core::provider_accounts::{self, ProviderAccount, ProviderCredential};
+
+    #[test]
+    fn windows_opencode_post_probe_does_not_retry_failed_or_shared_history() {
+        use super::allow_windows_post_probe_local_usage as allow;
+        assert!(allow("opencode-go", false));
+        assert!(!allow("opencode-go", true));
+        assert!(!allow("opencode-go:work", false));
+        assert!(!allow("opencode-go:work", true));
+        assert!(allow("amp", true));
+        assert!(allow("kimi:work", true));
+    }
 
     #[test]
     fn coalesced_follow_up_keeps_each_batch_and_uses_the_latest_account() {

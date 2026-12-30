@@ -1765,7 +1765,11 @@ mod tests {
         assert!(serde_json::from_str::<i64>(&unsafe_round_trip).is_err());
 
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("settings.json"), r#"{"persistUsageHistory":true}"#).unwrap();
+        // This fixed CSV exercises numeric precision independently of the retention window.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"persistUsageHistory":true,"usageHistoryRetentionDays":0}"#,
+        ).unwrap();
         crate::usage_daily::ingest_json(dir.path(), "cursor", &round_trip).unwrap();
         let retained = crate::usage_daily::list_all(dir.path()).unwrap();
         assert_eq!(retained.len(), 1);

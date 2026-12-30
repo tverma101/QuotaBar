@@ -87,3 +87,13 @@ it("reuses history while the database is unchanged", () => {
   memo.stamp = "two"
   expect(probe(ctx).lines[0].value).toBe("~$1.00 · 20 tokens")
 })
+
+it("emits a partial billion-token Today summary before model-level rows arrive", () => {
+  const { ctx, db } = fixture()
+  const on = new Date(2026, 1, 4, 9).getTime() / 1000
+  db.exec(`INSERT INTO sessions VALUES ('s', ${on}, NULL, NULL, NULL, 'Main', 1200000000, 0, 0, 0, 0, NULL, 1);
+    CREATE TABLE session_model_usage (session_id, model, input_tokens, output_tokens, cache_read_tokens,
+      cache_write_tokens, reasoning_tokens, estimated_cost_usd);`)
+  expect(probe(ctx).lines[0]).toMatchObject({ label: "Today", value: "~1.2B tokens", modelBreakdown: [] })
+  db.close()
+})

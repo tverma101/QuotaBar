@@ -38,6 +38,37 @@ describe("total-spend parsing", () => {
     expect(parseTokensFromValue("2,345,000 tokens")).toBe(2_345_000)
   })
 
+  it("parses billion-token values as emitted by local-history providers", () => {
+    expect(parseTokensFromValue("1.2B tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("$2.50 · 12B tokens")).toBe(12_000_000_000)
+    expect(parseTokensFromValue("1.2 b tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("~1.2B tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("~$3.00 · ~1.2B tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("0B tokens")).toBe(0)
+    expect(parseTokensFromValue("9".repeat(300) + "B tokens")).toBe(0)
+    expect(parseTokensFromValue("9007199B tokens")).toBe(9_007_199_000_000_000)
+    expect(parseTokensFromValue("12,345 tokens")).toBe(12_345)
+  })
+
+  it("retains every emitted billion tenth and the exact safe-integer boundary", () => {
+    for (let tenth = 10; tenth < 100; tenth++) {
+      expect(parseTokensFromValue((tenth / 10).toFixed(1) + "B tokens")).toBe(tenth * 100_000_000)
+    }
+    expect(parseTokensFromValue("9007199.254740991B tokens")).toBe(Number.MAX_SAFE_INTEGER)
+    expect(parseTokensFromValue("9007199.254740992B tokens")).toBe(0)
+    expect(parseTokensFromValue("1.0000000001B tokens")).toBe(0)
+    expect(parseTokensFromValue("1.0000000010B tokens")).toBe(1_000_000_001)
+  })
+
+  it.each([
+    "~-1.2B tokens", "~~1.2B tokens", "-1.2B tokens", "−1.2B tokens", "- 1.2B tokens", "1e3B tokens",
+    "1e+21B tokens", "1,234B tokens", "0.5.2B tokens", "prefix2B tokens",
+    "1.2B tokensXYZ", "$3.00 · -1.2B tokens", "9007200B tokens",
+    "9".repeat(299) + "B tokens",
+  ])("rejects malformed or unsafe billion count %s", (value) => {
+    expect(parseTokensFromValue(value)).toBe(0)
+  })
+
   it("round-trips stored metric keys", () => {
     expect(metricFromStored("apiSpend")).toBe("cost")
     expect(metricFromStored("tokens")).toBe("tokens")
@@ -127,6 +158,32 @@ describe("aggregateTotalSpend", () => {
 
     expect(totalSpendRows(total, "cost").map((row) => row.id)).toEqual(["cursor", "claude"])
     expect(total.slices.some((slice) => slice.estimated)).toBe(true)
+  })
+
+  it("retains billion-token provider fallback in the 30-day total and ranking", () => {
+    const grok = { id: "grok", displayName: "Grok" }
+    const antigravity = { id: "antigravity", displayName: "Antigravity" }
+    const line = (value: string) => output([{ type: "text", label: "Last 30 Days", value }])
+    const total = aggregateTotalSpend({
+      period: "Last 30 Days",
+      providers: [grok, antigravity, codex],
+      outputs: { grok: line("$3.00 · 1.2B tokens"), antigravity: line("2B tokens"), codex: line("1M tokens") },
+    })
+    const rows = totalSpendRows(total, "tokens")
+    expect(rows.map((row) => row.id)).toEqual(["antigravity", "grok", "codex"])
+    expect(sumAmounts(rows.map((row) => row.tokens))?.value).toBe(3_201_000_000)
+    expect(rows[0]?.cost).toBeNull()
+  })
+
+  it("retains Hermes partial measured token fallback with an empty model breakdown", () => {
+    const hermes = { id: "hermes", displayName: "Hermes" }
+    const total = aggregateTotalSpend({
+      period: "Today",
+      providers: [hermes],
+      outputs: { hermes: output([{ type: "text", label: "Today", value: "~1.2B tokens", modelBreakdown: [] }]) },
+    })
+    expect(total.slices[0]?.tokenCount).toBe(1_200_000_000)
+    expect(totalSpendRows(total, "tokens")[0]?.cost).toBeNull()
   })
 
   it("excludes providers without the period line", () => {

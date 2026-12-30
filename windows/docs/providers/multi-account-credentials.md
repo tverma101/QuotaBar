@@ -63,7 +63,7 @@ If multiple accounts refresh in the app at the same time, their rotated credenti
 
 1. Sign in to [Amp](https://ampcode.com/) and copy your API key (or read `~/.local/share/amp/secrets.json` → `apiKey@https://ampcode.com/`).
 2. **Add account** → paste key in **Access token**.
-3. Env fallback: none (file or pasted key only). See [amp.md](./amp.md).
+3. The base account can use `AMP_API_KEY`, then the CLI secrets file. Additional accounts require their own saved key. See [amp.md](./amp.md).
 
 ### Antigravity, Antigravity CLI and Antigravity IDE
 
@@ -93,7 +93,7 @@ OAuth exchange has been removed.
 
 1. Create an API key in the Command Code dashboard.
 2. **Add account** → paste in **Access token**.
-3. Env fallback: `COMMAND_CODE_API_KEY`. See [command-code.md](./command-code.md).
+3. The base account can use `COMMAND_CODE_API_KEY`, then the CLI auth file. Additional accounts require their own saved key. See [command-code.md](./command-code.md).
 
 ### Copilot
 
@@ -239,13 +239,13 @@ No credentials — dev/testing only.
 
 | Provider | Paste in **Access token** | **Refresh token** | Env / file fallback |
 | -------- | ------------------------- | ----------------- | ------------------- |
-| Amp | API key | — | `~/.local/share/amp/secrets.json` |
+| Amp | API key | — | Base only: `AMP_API_KEY`, then CLI secrets file |
 | Antigravity | — (unsupported) | — | Local conversation history only |
 | Antigravity CLI | — (unsupported) | — | Local conversation history only |
 | Antigravity IDE | — (not bundled) | — | Use local Antigravity history |
 | Claude | OAuth access | OAuth refresh | `~/.claude/.credentials.json` |
 | Codex | OAuth access | OAuth refresh | `~/.codex/auth.json`, etc. |
-| Command Code | API key | — | `COMMAND_CODE_API_KEY` |
+| Command Code | API key | — | Base only: `COMMAND_CODE_API_KEY`, then CLI auth file |
 | Copilot | GitHub token | — | `gh auth` keychain |
 | CrofAI | API key | — | `CROFAI_API_KEY` |
 | Cursor / Nightly | JWT access | JWT refresh | `state.vscdb`, CLI keychain |

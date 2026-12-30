@@ -50,15 +50,6 @@
     }
   }
 
-  function loadApiKey(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
-    if (providerKey) {
-      ctx.host.log.info("api key loaded from provider account")
-      return providerKey
-    }
-    return getEnv(ctx, "OLLAMA_API_KEY")
-  }
-
   function extractSessionCookie(raw) {
     const text = readString(raw)
     if (!text) return null
@@ -140,7 +131,7 @@
     return readFirefoxCookie(ctx)
   }
 
-  function requestJson(ctx, url, headers) {
+  function requestJson(ctx, url, headers, authError) {
     let resp
     try {
       resp = ctx.util.request({ method: "GET", url: url, headers: headers, timeoutMs: 10000 })
@@ -150,7 +141,7 @@
     }
     if (resp.status === 404) return null
     if (ctx.util.isAuthStatus(resp.status)) {
-      throw "Ollama API key invalid. Check OLLAMA_API_KEY."
+      throw authError
     }
     if (resp.status < 200 || resp.status >= 300) return null
     const json = ctx.util.tryParseJson(resp.bodyText)
@@ -158,8 +149,8 @@
   }
 
   function fractionPercent(value) {
-    const n = Number(value)
-    if (!Number.isFinite(n)) return null
+    const n = readNumber(value)
+    if (n === null) return null
     return n <= 1 ? n * 100 : n
   }
 
@@ -377,18 +368,34 @@
     return plan.charAt(0).toUpperCase() + plan.slice(1).toLowerCase()
   }
 
+  function fetchApiUsage(ctx, apiKey, authError) {
+    const headers = { Authorization: "Bearer " + apiKey, Accept: "application/json" }
+    return parseApiUsage(requestJson(ctx, BALANCE_URL, headers, authError)) ||
+      parseApiUsage(requestJson(ctx, ACCOUNT_USAGE_URL, headers, authError))
+  }
+
   function probe(ctx) {
+    // A saved account key identifies the requested account, not the machine's browser session.
+    const providerKey = readString(ctx.util.providerApiKey && ctx.util.providerApiKey())
+    if (providerKey) {
+      ctx.host.log.info("api key loaded from provider account")
+      const apiUsage = fetchApiUsage(ctx, providerKey, "Ollama API key invalid. Update this account's saved API key.")
+      if (apiUsage) return buildResult(ctx, apiUsage)
+      throw "Ollama API usage unavailable for this account."
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "ollama") {
+      throw "Ollama account API key missing. Add an API key for this account."
+    }
+
+    // The base account without a saved key retains its existing machine auth precedence.
     const cookie = loadSessionCookie(ctx)
     if (cookie) {
       return buildResult(ctx, fetchSettingsUsage(ctx, cookie))
     }
 
-    const apiKey = loadApiKey(ctx)
+    const apiKey = getEnv(ctx, "OLLAMA_API_KEY")
     if (apiKey) {
-      const headers = { Authorization: "Bearer " + apiKey, Accept: "application/json" }
-      const apiUsage =
-        parseApiUsage(requestJson(ctx, BALANCE_URL, headers)) ||
-        parseApiUsage(requestJson(ctx, ACCOUNT_USAGE_URL, headers))
+      const apiUsage = fetchApiUsage(ctx, apiKey, "Ollama API key invalid. Check OLLAMA_API_KEY.")
       if (apiUsage) return buildResult(ctx, apiUsage)
     }
 
