@@ -7,7 +7,7 @@ import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
 import { providerFamily } from "@/lib/provider-family"
 import { adaptiveTotalSpendColor, type TotalSpendMetric } from "@/lib/total-spend"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 import {
   formatCompactTokens, summarizeUsageHistory,
   type ModelFilter, type UsageHistoryProvider, type UsagePeriodTotal,
@@ -17,7 +17,7 @@ const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
 
 function costText(total: UsagePeriodTotal): string {
   if (!total.costKnown) return "No cost data"
-  return `${total.costIncomplete ? "≥" : ""}${money(total.cost)}`
+  return `${total.costIncomplete ? "≥" : ""}${total.hasEstimatedCost ? "≈" : ""}${money(total.cost)}`
 }
 
 function tokensText(total: UsagePeriodTotal): string {
@@ -32,7 +32,7 @@ function amounts(total: UsagePeriodTotal, focus: TotalSpendMetric): [string, str
 function PeriodColumn({ title, total, focus }: { title: string; total: UsagePeriodTotal; focus: TotalSpendMetric }) {
   // Three columns share the card's width, so these are the compact amounts.
   const tokens = <>{total.tokensLowerBound && "≥"}{formatCompactTokens(total.tokens)} <span className="text-[11px] font-normal text-muted-foreground">tok</span></>
-  const cost = total.costKnown ? `${total.costIncomplete ? "≥" : ""}${formatCompactMoney(total.cost)}` : "No cost data"
+  const cost = total.costKnown ? `${total.costIncomplete ? "≥" : ""}${total.hasEstimatedCost ? "≈" : ""}${formatCompactMoney(total.cost)}` : "No cost data"
   const [lead, other] = focus === "cost" ? [cost, tokens] : [tokens, cost]
   return (
     <div className="min-w-0 flex-1">
@@ -183,9 +183,9 @@ export const UsageHistoryDetails = memo(function UsageHistoryDetails({ rows, day
         ))}
       </section>
       <p className="px-2 text-[11px] text-muted-foreground">
-        {rows.some(row => row.source === "cursor_billing")
-          ? "Includes recorded provider billing where available; other totals are estimates from local logs."
-          : "Estimated from local logs, not provider billing."}
+        {rows.some(row => !isEstimatedUsageCost(row) && row.costUsd != null && Number.isFinite(row.costUsd))
+          ? "Includes recorded provider billing where available; ≈ marks estimates or unverified costs."
+          : "Costs are estimates or unverified, not confirmed provider billing."}
       </p>
     </>
   )

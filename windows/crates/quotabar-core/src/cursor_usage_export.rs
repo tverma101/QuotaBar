@@ -188,9 +188,39 @@ fn parse_int_cell(s: &str) -> Result<u64> {
     checked_csv_token_sum(0, value)
 }
 
-fn parse_cost_cell(s: &str) -> f64 {
-    let t = s.trim().trim_start_matches('$').replace(',', "");
-    t.parse().unwrap_or(0.0)
+fn parse_cost_cell(s: &str) -> Result<f64> {
+    // Strip one optional currency marker, not arbitrary characters from the
+    // amount. Validate thousands grouping before removing separators.
+    let trimmed = s.trim();
+    // Cursor writes this for usage the plan already covers: a recorded zero charge.
+    if trimmed.eq_ignore_ascii_case("included") {
+        return Ok(0.0);
+    }
+    let amount = trimmed.strip_prefix('$').unwrap_or(trimmed);
+    let unsigned = amount.strip_prefix(['-', '+']).unwrap_or(amount);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let valid_fraction = !unsigned.contains('.') || digits(fraction);
+    let valid_whole = if whole.contains(',') {
+        let mut groups = whole.split(',');
+        let first = groups.next().unwrap_or_default();
+        (1..=3).contains(&first.len())
+            && digits(first)
+            && groups.all(|group| group.len() == 3 && digits(group))
+    } else {
+        digits(whole) || (whole.is_empty() && digits(fraction))
+    };
+    if !valid_whole || !valid_fraction {
+        bail!("Cursor CSV contains a missing or invalid Cost value");
+    }
+    let value: f64 = amount
+        .replace(',', "")
+        .parse()
+        .context("Cursor CSV contains a missing or invalid Cost value")?;
+    if !value.is_finite() {
+        bail!("Cursor CSV contains a nonfinite Cost value");
+    }
+    Ok(value)
 }
 
 fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
@@ -298,7 +328,7 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
         let cache_read = parse_int_cell(get("Cache Read")?)?;
         let output_tokens = parse_int_cell(get("Output Tokens")?)?;
         let total_tokens = parse_int_cell(get("Total Tokens")?)?;
-        let cost_usd = parse_cost_cell(get("Cost")?);
+        let cost_usd = parse_cost_cell(get("Cost")?)?;
 
         let input_tokens = checked_csv_token_sum(
             checked_csv_token_sum(input_cache_write, input_no_cache)?,
@@ -1901,6 +1931,33 @@ mod tests {
         let rows = parse_usage_csv(csv, "20260301", "20260331").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].day_key, "2026-03-01");
+    }
+
+    #[test]
+    fn csv_cost_requires_a_finite_recorded_value() {
+        let header = "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost";
+        for value in [
+            "", "not-a-cost", "NaN", "inf", "$$1.20", "$1,2", "$1,23.45",
+            "$1234,567", "$1,,234", "$,123", "$1,234,", "$1.2,34",
+            "$1.2.3", "$1.", "$1e3", "$+-$1", "$.",
+        ] {
+            let csv = format!("{header}\n2026-03-01,Usage,gpt-5,No,0,50,0,50,100,\"{value}\"\n");
+            assert!(
+                parse_usage_csv(&csv, "20260301", "20260331").is_err(),
+                "invalid cost accepted: {value}"
+            );
+        }
+        for (value, expected) in [
+            ("$0.00", 0.0), ("0", 0.0), ("$1,234.56", 1234.56),
+            ("$1,234,567.89", 1234567.89), ("1234.56", 1234.56),
+            ("$-1,234.56", -1234.56), ("-0.50", -0.5), ("$.50", 0.5),
+        ] {
+            let csv = format!("{header}\n2026-03-01,Usage,gpt-5,No,0,50,0,50,100,\"{value}\"\n");
+            let rows = parse_usage_csv(&csv, "20260301", "20260331").unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].cost_usd, expected);
+        }
+        assert!(parse_cost_cell(&"9".repeat(400)).is_err());
     }
 
     #[test]

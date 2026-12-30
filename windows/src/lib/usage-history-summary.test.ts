@@ -32,13 +32,14 @@ describe("summarizeUsageHistory", () => {
       row("unknown", 999, 999),
     ], now)
 
-    expect(summary.today).toEqual({ cost: 4, tokens: 450, costKnown: true, costIncomplete: true })
-    expect(summary.days7).toEqual({ cost: 7, tokens: 750, costKnown: true, costIncomplete: true })
-    expect(summary.days30).toEqual({ cost: 7.8, tokens: 830, costKnown: true, costIncomplete: true })
+    expect(summary.today).toEqual({ cost: 4, tokens: 450, costKnown: true, hasEstimatedCost: true, costIncomplete: true })
+    expect(summary.days7).toEqual({ cost: 7, tokens: 750, costKnown: true, hasEstimatedCost: true, costIncomplete: true })
+    expect(summary.days30).toEqual({ cost: 7.8, tokens: 830, costKnown: true, hasEstimatedCost: true, costIncomplete: true })
     expect(summary.lifetime).toEqual({
       cost: 8,
       tokens: 850,
       costKnown: true,
+      hasEstimatedCost: true,
       costIncomplete: true,
       sinceDayKey: "2026-10-26",
     })
@@ -53,12 +54,25 @@ describe("summarizeUsageHistory", () => {
     ])
   })
 
+  it("marks mixed and legacy costs approximate, not source-proven billing", () => {
+    const billing = { ...row("2026-11-25", 400, 0, "cursor"), source: "cursor_billing_csv", tokenCountSaturated: true }
+    const estimate = { ...row("2026-11-24", 200, 2, "cursor"), source: "cursor_events" }
+    const legacy = { ...row("2026-11-23", 100, 1, "cursor"), source: "cursor_billing" }
+    const summary = summarizeUsageHistory([billing, estimate, legacy], now)
+    expect(summary.today).toEqual({ cost: 0, tokens: 400, costKnown: true, hasEstimatedCost: false, costIncomplete: false, tokensLowerBound: true })
+    expect(summary.days7.hasEstimatedCost).toBe(true)
+    expect(summary.days7.cost).toBe(3)
+    expect(summary.providers[0]?.hasEstimatedCost).toBe(true)
+    expect(summarizeUsageHistory([legacy], now).lifetime.hasEstimatedCost).toBe(true)
+  })
+
   it("has no lifetime start date without retained rows", () => {
     const summary = summarizeUsageHistory([], now)
     expect(summary.lifetime).toEqual({
       cost: 0,
       tokens: 0,
       costKnown: false,
+      hasEstimatedCost: false,
       costIncomplete: false,
       sinceDayKey: null,
     })
@@ -67,7 +81,7 @@ describe("summarizeUsageHistory", () => {
 
   it("marks cost unknown (not $0) when no row records cost", () => {
     const summary = summarizeUsageHistory([row("2026-11-25", 400, null)], now)
-    expect(summary.today).toEqual({ cost: 0, tokens: 400, costKnown: false, costIncomplete: true })
+    expect(summary.today).toEqual({ cost: 0, tokens: 400, costKnown: false, hasEstimatedCost: false, costIncomplete: true })
     expect(summary.providers[0]?.costKnown).toBe(false)
     expect(summary.providers[0]?.costIncomplete).toBe(true)
     expect(summary.providers[0]?.today.costKnown).toBe(false)
@@ -79,7 +93,7 @@ describe("summarizeUsageHistory", () => {
       row("2026-11-25", 50, 5, "claude:work"),
       row("2026-11-24", 100, 1),
     ], now)
-    expect(summary.today).toEqual({ cost: 125, tokens: 2_147_483_697, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+    expect(summary.today).toEqual({ cost: 125, tokens: 2_147_483_697, costKnown: true, hasEstimatedCost: true, costIncomplete: true, tokensLowerBound: true })
     expect(summary.days7.tokensLowerBound).toBe(true)
     expect(summary.days30.tokensLowerBound).toBe(true)
     expect(summary.lifetime.tokensLowerBound).toBe(true)
@@ -96,9 +110,9 @@ describe("summarizeUsageHistory", () => {
       row("2026-11-25", 0, 0, "codex"),
     ], now)
     const flagged = summary.providers.find(provider => provider.instanceId === "claude")!
-    expect(flagged.today).toEqual({ cost: 0, tokens: 42, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+    expect(flagged.today).toEqual({ cost: 0, tokens: 42, costKnown: true, hasEstimatedCost: true, costIncomplete: true, tokensLowerBound: true })
     const zero = summary.providers.find(provider => provider.instanceId === "codex")!
-    expect(zero.today).toEqual({ cost: 0, tokens: 0, costKnown: true, costIncomplete: false })
+    expect(zero.today).toEqual({ cost: 0, tokens: 0, costKnown: true, hasEstimatedCost: true, costIncomplete: false })
   })
 
   it("does not treat an ordinary sum equal to i32::MAX as scanner saturation", () => {
@@ -106,11 +120,11 @@ describe("summarizeUsageHistory", () => {
       row("2026-11-25", 2_000_000_000, 2),
       row("2026-11-25", 147_483_647, 1, "claude:work"),
     ], now)
-    expect(summary.today).toEqual({ cost: 3, tokens: 2_147_483_647, costKnown: true, costIncomplete: false })
+    expect(summary.today).toEqual({ cost: 3, tokens: 2_147_483_647, costKnown: true, hasEstimatedCost: true, costIncomplete: false })
     expect(summary.providers[0]?.tokensLowerBound).toBeUndefined()
     expect(summary.providers[0]?.costIncomplete).toBe(false)
     const large = summarizeUsageHistory([row("2026-11-25", 2_500_000_000, 3)], now)
-    expect(large.today).toEqual({ cost: 3, tokens: 2_500_000_000, costKnown: true, costIncomplete: false })
+    expect(large.today).toEqual({ cost: 3, tokens: 2_500_000_000, costKnown: true, hasEstimatedCost: true, costIncomplete: false })
   })
 
   it("propagates the JSON precision ceiling when rows and accounts are combined", () => {
@@ -119,12 +133,12 @@ describe("summarizeUsageHistory", () => {
       row("2026-11-25", total - 5, 2),
       row("2026-11-25", 5, 1, "claude:work"),
     ], now)
-    expect(summary.today).toEqual({ cost: 3, tokens: total, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+    expect(summary.today).toEqual({ cost: 3, tokens: total, costKnown: true, hasEstimatedCost: true, costIncomplete: true, tokensLowerBound: true })
     expect(summary.providers[0]?.tokensLowerBound).toBe(true)
     expect(summary.providers[0]?.today.tokensLowerBound).toBe(true)
     expect(summary.providers[0]?.accounts.every(account => account.tokensLowerBound === undefined)).toBe(true)
     const oversized = summarizeUsageHistory([row("2026-11-25", total + 1, 0)], now)
-    expect(oversized.today).toEqual({ cost: 0, tokens: total + 1, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+    expect(oversized.today).toEqual({ cost: 0, tokens: total + 1, costKnown: true, hasEstimatedCost: true, costIncomplete: true, tokensLowerBound: true })
   })
 })
 
@@ -139,7 +153,7 @@ it("excludes impossible retained calendar rows from all totals, matching the cha
     row("2026-05-00", 900, 90),
     row("2024-02-29", 10, 1),
   ], now)
-  expect(summary.lifetime).toEqual({ cost: 3, tokens: 30, costKnown: true, costIncomplete: false, sinceDayKey: "2024-02-29" })
-  expect(summary.days7).toEqual({ cost: 2, tokens: 20, costKnown: true, costIncomplete: false })
+  expect(summary.lifetime).toEqual({ cost: 3, tokens: 30, costKnown: true, hasEstimatedCost: true, costIncomplete: false, sinceDayKey: "2024-02-29" })
+  expect(summary.days7).toEqual({ cost: 2, tokens: 20, costKnown: true, hasEstimatedCost: true, costIncomplete: false })
   expect(summary.days30).toEqual(summary.days7)
 })

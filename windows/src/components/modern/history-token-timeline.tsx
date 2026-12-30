@@ -105,7 +105,7 @@ const RANGE_CAPTION: Record<Exclude<TokenTimelineRange, "All Time">, string> = {
 }
 
 const INFO_NOTE =
-  "Dollar totals are estimates where a provider records no cost; known subtotals are shown when cost data is incomplete. Saturated token totals are lower bounds."
+  "Confirmed billing is shown when available; ≈ marks estimates or unverified costs. Known subtotals are shown when cost data is incomplete. Saturated token totals are lower bounds."
 
 function bucketLabel(bucket: TokenTimelineBucket): string {
   const start = dateLabels().day.format(bucket.date)
@@ -121,7 +121,7 @@ function tokensText(span: TimelineSpan): string {
 
 function costText(span: TimelineSpan): string | null {
   if (span.costUsd == null) return null
-  return `${span.costIsLowerBound ? "≥" : ""}${formatCompactMoney(span.costUsd)} Est.`
+  return `${span.costIsLowerBound ? "≥" : ""}${formatCompactMoney(span.costUsd)}${span.hasEstimatedCost ? " Est." : ""}`
 }
 
 function parseDayKey(key: string): Date {
@@ -282,11 +282,11 @@ export function HistoryTokenTimeline({
 
   const totals = {
     tokens: span.totalTokens > 0 ? { value: span.totalTokens, lowerBound: span.saturated } : null,
-    cost: span.costUsd != null ? { value: span.costUsd, lowerBound: span.costIsLowerBound } : null,
+    cost: span.costUsd != null ? { value: span.costUsd, lowerBound: span.costIsLowerBound, estimated: span.hasEstimatedCost } : null,
   }
   const legend = tokenTimelineRows(timeline, active, metric, (id) => colors.get(id) ?? adaptiveTotalSpendColor(id))
   const exact = [
-    totals.cost ? `${totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}` : null,
+    totals.cost ? `${totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}${totals.cost.estimated ? " Est." : ""}` : null,
     totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${formatCountNumber(totals.tokens.value)} tokens` : null,
   ].filter((part) => part != null).join(" · ")
 
@@ -371,7 +371,7 @@ export function HistoryTokenTimeline({
                         ? `${label}: ${bucketSaturated ? "≥" : ""}${formatCompactTokens(total)} tokens`
                         : bucket.costUsd == null
                           ? `${label}: No cost data`
-                          : `${label}: ${bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}`
+                          : `${label}: ${bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}${bucket.hasEstimatedCost ? " estimated" : ""}`
                     return (
                       <button
                         key={bucketKey}

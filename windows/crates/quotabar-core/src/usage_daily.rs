@@ -648,4 +648,49 @@ mod tests {
         assert_eq!(rows[0].total_tokens, Some(900));
         assert_eq!(rows[0].cost_usd, Some(2.0));
     }
+    #[test]
+    fn cursor_export_source_follows_the_surviving_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let estimated = r#"{"source":"cursor_events","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
+        let unpriced_csv = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":900,"inputTokens":500,"outputTokens":400}]}"#;
+        let billed = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":900,"inputTokens":500,"outputTokens":400,"costUsd":0.0}]}"#;
+        let transcripts = r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":4000}]}"#;
+        ingest_json(dir.path(), "cursor", estimated).unwrap();
+        ingest_json(dir.path(), "cursor", unpriced_csv).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].cost_usd, Some(2.5));
+        assert_eq!(rows[0].source, "cursor_events");
+
+        ingest_json(dir.path(), "cursor", billed).unwrap();
+        ingest_json(dir.path(), "cursor", transcripts).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].source, "cursor_billing_csv");
+        assert_eq!(rows[0].cost_usd, Some(0.0));
+        assert_eq!(rows[0].total_tokens, Some(900));
+
+        // A subsequent complete event projection may replace the day's value,
+        // but it must never keep the prior billing attribution.
+        ingest_json(dir.path(), "cursor", estimated).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].source, "cursor_events");
+        assert_eq!(rows[0].cost_usd, Some(2.5));
+        ingest_json(dir.path(), "cursor", transcripts).unwrap();
+        assert_eq!(list_recent(dir.path(), 10, Some("cursor")).unwrap()[0].source, "cursor_events");
+    }
+
+    #[test]
+    fn estimate_filling_unpriced_csv_does_not_inherit_billing_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let unpriced_csv = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400}]}"#;
+        let partial_estimate = r#"{"source":"cursor_events","daily":[{"date":"2026-05-01","totalTokens":50,"costUsd":1.5}]}"#;
+        ingest_json(dir.path(), "cursor", unpriced_csv).unwrap();
+        ingest_json(dir.path(), "cursor", partial_estimate).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].source, "cursor_events");
+        assert_eq!(rows[0].cost_usd, Some(1.5));
+        assert_eq!(rows[0].total_tokens, Some(1000));
+    }
+
 }

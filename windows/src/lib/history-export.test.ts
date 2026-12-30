@@ -39,7 +39,7 @@ describe("history-export", () => {
     expect(csv).toContain("provider,account_key")
     expect(csv).toContain("2026-06-06,Cursor,cursor,338347,200000,138347,,cursor_transcripts")
     expect(csv).toContain("cursor_transcripts")
-    expect(csv).toContain("cost_usd is included where a provider records cost")
+    expect(csv).toContain("cost_usd includes recorded billing")
     expect(csv).not.toContain("note,cost_usd comes from cursor_billing rows")
   })
 
@@ -95,6 +95,23 @@ describe("history-export", () => {
     expect(summary).not.toContain("only transcript estimates saved so far")
     expect(summary).toContain("Text to Columns")
   })
+  it("exports event and legacy estimates with provenance rather than implying billed cost", () => {
+    const fixture: UsageDailyRow = {
+      instanceId: "cursor", displayName: "Cursor", dayKey: "2026-06-06",
+      totalTokens: 100, inputTokens: 60, outputTokens: 40, costUsd: 1.5,
+      source: "cursor_events", ingestedAtMs: 0,
+    }
+    const rows = [fixture, { ...fixture, source: "cursor_billing", dayKey: "2026-06-05" },
+      { ...fixture, source: "cursor_billing_csv", dayKey: "2026-06-04", costUsd: 0 }]
+    const csv = buildDailyTokensCsv(rows)
+    expect(csv).toContain('cursor_events,"Cursor usage events priced locally (estimate, not billed)"')
+    expect(csv).toContain("cursor_billing,legacy Cursor usage export (cost provenance unverified)")
+    expect(csv).toContain("0,cursor_billing_csv,Cursor dashboard billing CSV (recorded charge)")
+    expect(csv).toContain("cost_provenance=estimated_or_unverified")
+    expect(buildExportSummary([], rows)).toContain("≈$3.00 (includes estimates or unverified costs)")
+    expect(buildExportSummary([], [rows[2]!])).toContain("$0.00 (recorded billing)")
+  })
+
 })
 
 // Parse the generated CSV rather than checking raw quoting alone: quoting a
@@ -149,9 +166,9 @@ it("neutralizes formula-like daily text and comment metadata but preserves a neg
   }
   const rows = parseCsv(buildDailyTokensCsv([fixture]))
   const data = rows[rows.findIndex(row => row[0] === "day") + 1]
-  expect(data).toEqual(["2026-06-06", "'=1+1", fixture.instanceId, "10", "6", "4", "-1.25", "'\t@SUM(1,2)", ""])
+  expect(data).toEqual(["2026-06-06", "'=1+1", fixture.instanceId, "10", "6", "4", "-1.25", "'\t@SUM(1,2)", "'\t@SUM(1,2)"])
   const commentTotals = rows.at(-1)
-  expect(commentTotals).toEqual(["# account", "Team,=1+1\\r\\n=2+2", "'=1+1", "tokens=10", "cost_usd=-1.2500"])
+  expect(commentTotals).toEqual(["# account", "Team,=1+1\\r\\n=2+2", "'=1+1", "tokens=10", "cost_usd=-1.2500", "cost_provenance=estimated_or_unverified"])
 })
 
 it("keeps malformed retained date metadata in one safe CSV record", () => {
@@ -203,12 +220,12 @@ it("the desktop export writes safe CSV text cells and preserves a recorded zero"
     expect(writeTextFileMock).toHaveBeenCalledTimes(3)
     const dailyRows = parseCsv(writeTextFileMock.mock.calls[0][1])
     expect(dailyRows[dailyRows.findIndex(row => row[0] === "day") + 1]).toEqual(
-      ["2026-06-06", "'@SUM(1,2)", "fixture", "0", "0", "0", "0", "cursor_billing", ""],
+      ["2026-06-06", "'@SUM(1,2)", "fixture", "0", "0", "0", "0", "cursor_billing", "legacy Cursor usage export (cost provenance unverified)"],
     )
     expect(parseCsv(writeTextFileMock.mock.calls[1][1]).at(-1)).toEqual(
       ["2026-06-06T08:00:00.000Z", "fixture", "'=1+1", "20.0", "Pro"],
     )
-    expect(writeTextFileMock.mock.calls[2][1]).toContain("Total cost USD (daily file): $0.00")
+    expect(writeTextFileMock.mock.calls[2][1]).toContain("Total cost USD (daily file): ≈$0.00 (includes estimates or unverified costs)")
   } finally {
     isTauriMock.mockReturnValue(false)
     openMock.mockReset()
