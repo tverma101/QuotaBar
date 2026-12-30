@@ -112,7 +112,7 @@
       var entries = ctx.host.fs.listDir(path)
       return Array.isArray(entries) ? entries : []
     } catch (e) {
-      ctx.host.log.warn("listDir failed for " + path + ": " + String(e))
+      ctx.host.log.warn("JetBrains directory listing failed")
       return []
     }
   }
@@ -245,18 +245,41 @@
     return null
   }
 
+  function quotaNumber(value) {
+    // Quota amounts may be numeric strings, but booleans, arrays, objects
+    // and whitespace are not measurements (Number() would invent values).
+    if (typeof value !== "number" &&
+        (typeof value !== "string" || !value.trim())) return null
+    return toNumber(value)
+  }
+
+  function sumQuotaAmounts(tariff, topUp, field) {
+    var tariffRaw = tariff ? tariff[field] : null
+    var topUpRaw = topUp ? topUp[field] : null
+    var tariffAmount = quotaNumber(tariffRaw)
+    var topUpAmount = quotaNumber(topUpRaw)
+    // Missing fields are compatible with older quota schemas. A malformed
+    // present field is not a zero-valued contribution to a complete total.
+    if ((tariffRaw != null && tariffAmount === null) ||
+        (topUpRaw != null && topUpAmount === null) ||
+        (tariffAmount === null && topUpAmount === null)) return null
+    var sum = (tariffAmount !== null ? tariffAmount : 0) +
+      (topUpAmount !== null ? topUpAmount : 0)
+    return Number.isFinite(sum) ? sum : null
+  }
+
   function normalizeQuota(quotaInfo) {
     if (!quotaInfo || typeof quotaInfo !== "object") return null
 
-    var maximum = toNumber(quotaInfo.maximum)
-    if (maximum === null) maximum = toNumber(quotaInfo.creditsMaximum)
+    var maximum = quotaNumber(quotaInfo.maximum)
+    if (maximum === null) maximum = quotaNumber(quotaInfo.creditsMaximum)
 
-    var used = toNumber(quotaInfo.current)
-    if (used === null) used = toNumber(quotaInfo.creditsUsed)
+    var used = quotaNumber(quotaInfo.current)
+    if (used === null) used = quotaNumber(quotaInfo.creditsUsed)
 
-    var remaining = toNumber(quotaInfo.available)
-    if (remaining === null) remaining = toNumber(quotaInfo.creditsAvailable)
-    if (remaining === null) remaining = toNumber(quotaInfo.balanceLeft)
+    var remaining = quotaNumber(quotaInfo.available)
+    if (remaining === null) remaining = quotaNumber(quotaInfo.creditsAvailable)
+    if (remaining === null) remaining = quotaNumber(quotaInfo.balanceLeft)
 
     var tariff = quotaInfo.tariffQuota && typeof quotaInfo.tariffQuota === "object"
       ? quotaInfo.tariffQuota
@@ -265,29 +288,9 @@
       ? quotaInfo.topUpQuota
       : null
 
-    if (maximum === null) {
-      var tariffMaximum = tariff ? toNumber(tariff.maximum) : null
-      var topUpMaximum = topUp ? toNumber(topUp.maximum) : null
-      if (tariffMaximum !== null || topUpMaximum !== null) {
-        maximum = (tariffMaximum !== null ? tariffMaximum : 0) + (topUpMaximum !== null ? topUpMaximum : 0)
-      }
-    }
-
-    if (used === null) {
-      var tariffUsed = tariff ? toNumber(tariff.current) : null
-      var topUpUsed = topUp ? toNumber(topUp.current) : null
-      if (tariffUsed !== null || topUpUsed !== null) {
-        used = (tariffUsed !== null ? tariffUsed : 0) + (topUpUsed !== null ? topUpUsed : 0)
-      }
-    }
-
-    if (remaining === null) {
-      var tariffRemaining = tariff ? toNumber(tariff.available) : null
-      var topUpRemaining = topUp ? toNumber(topUp.available) : null
-      if (tariffRemaining !== null || topUpRemaining !== null) {
-        remaining = (tariffRemaining !== null ? tariffRemaining : 0) + (topUpRemaining !== null ? topUpRemaining : 0)
-      }
-    }
+    if (maximum === null) maximum = sumQuotaAmounts(tariff, topUp, "maximum")
+    if (used === null) used = sumQuotaAmounts(tariff, topUp, "current")
+    if (remaining === null) remaining = sumQuotaAmounts(tariff, topUp, "available")
 
     if (used === null && maximum !== null && remaining !== null) {
       used = maximum - remaining
@@ -329,7 +332,7 @@
       if (!quota) return null
       return { path: path, quota: quota, nextRefill: nextRefill, tier: 5 }
     } catch (e) {
-      ctx.host.log.warn("failed reading quota state " + path + ": " + String(e))
+      ctx.host.log.warn("JetBrains quota XML read failed")
       return null
     }
   }
@@ -1094,7 +1097,16 @@
       )
     }
 
-    ctx.host.log.info("quota loaded from " + chosen.path)
+    // Report only the source category; resolved paths can expose profile,
+    // company or share names, and paths are unnecessary in diagnostics.
+    var sourceLabels = {
+      1: "IDE RPC",
+      2: "Junie cloud",
+      3: "Junie session",
+      4: "IDE log",
+      5: "IDE quota XML",
+    }
+    ctx.host.log.info("quota loaded from " + (sourceLabels[chosen.tier] || "unknown source"))
 
     var result = { lines: lines }
     if (quota.plan) result.plan = quota.plan
