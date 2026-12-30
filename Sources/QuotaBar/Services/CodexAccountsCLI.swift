@@ -13,6 +13,9 @@ public enum CodexAccountsCLI {
         case alreadyRegistered(String)
         case notRegistered(String)
         case notVerified(String)
+        case unknownAccount(String)
+        case invalidMode
+        case notRemoved(String)
 
         public var errorDescription: String? {
             switch self {
@@ -24,6 +27,12 @@ public enum CodexAccountsCLI {
                 return "\(home) is not registered."
             case .notVerified(let reason):
                 return "\(reason) Run `CODEX_HOME=<home> codex login` first, or use Customize → Codex → Manage Accounts."
+            case .unknownAccount(let id):
+                return "Unknown Codex account \(id). Use an exact account ID from `quotabar accounts list`."
+            case .invalidMode:
+                return "Choose automatic or link-only."
+            case .notRemoved(let id):
+                return "\(id) does not have an expired link to restore."
             }
         }
     }
@@ -31,7 +40,50 @@ public enum CodexAccountsCLI {
     @MainActor
     public static func list(defaults: UserDefaults) throws -> Data {
         let homes = CodexAccountRegistrationStore(defaults: defaults).registeredHomes
-        return try encode(["codex": ["registeredHomes": homes]])
+        let policy = CodexAccountLinkPolicy(defaults: defaults)
+        let accounts = ProviderAccountsStore(defaults: defaults).records
+            .filter { $0.family == "codex" && !$0.removedTombstone }
+            .map { AccountLink(id: $0.id, visibility: policy.status(identity: $0.identityKey)) }
+        return try encode(["codex": AccountList(registeredHomes: homes, accounts: accounts)])
+    }
+
+    @MainActor
+    public static func setVisibility(accountID: String, mode rawMode: String, defaults: UserDefaults) throws -> Data {
+        guard let mode = CodexAccountLinkPolicy.Mode(rawValue: rawMode) else { throw Failure.invalidMode }
+        let record = try account(id: accountID, defaults: defaults)
+        let policy = CodexAccountLinkPolicy(defaults: defaults)
+        policy.setMode(mode, identity: record.identityKey)
+        notifyRunningApp()
+        return try encode(AccountLink(id: record.id, visibility: policy.status(identity: record.identityKey)))
+    }
+
+    @MainActor
+    public static func restore(accountID: String, defaults: UserDefaults) throws -> Data {
+        let record = try account(id: accountID, defaults: defaults)
+        let policy = CodexAccountLinkPolicy(defaults: defaults)
+        guard policy.status(identity: record.identityKey).state == .removed else { throw Failure.notRemoved(record.id) }
+        policy.restore(identity: record.identityKey)
+        notifyRunningApp()
+        return try encode(AccountLink(id: record.id, visibility: policy.status(identity: record.identityKey)))
+    }
+
+    private struct AccountLink: Encodable {
+        let id: String
+        let visibility: CodexAccountLinkPolicy.Status
+    }
+
+    private struct AccountList: Encodable {
+        let registeredHomes: [String]
+        let accounts: [AccountLink]
+        let freeRetentionDays = CodexAccountLinkPolicy.freeRetentionDays
+    }
+
+    @MainActor
+    private static func account(id: String, defaults: UserDefaults) throws -> ProviderAccountRecord {
+        guard let record = ProviderAccountsStore(defaults: defaults).records.first(where: {
+            $0.family == "codex" && $0.id == id && !$0.removedTombstone
+        }) else { throw Failure.unknownAccount(id) }
+        return record
     }
 
     @MainActor
@@ -74,6 +126,7 @@ public enum CodexAccountsCLI {
 
     private static func encode<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(value)
     }

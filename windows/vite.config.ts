@@ -40,6 +40,14 @@ export default defineConfig(async () => ({
           ) {
             return "views-secondary";
           }
+          if (
+            id.includes("src/components/modern/token-speed-view.tsx") ||
+            id.includes("src/components/modern/speed-card.tsx") ||
+            id.includes("src/components/modern/speed-curve.tsx")
+          ) {
+            // Preserve the dynamic import instead of grouping it into the initial dashboard chunk.
+            return;
+          }
           if (id.includes("src/components/app/modern-shell.tsx") || id.includes("src/components/modern/")) {
             return "views-modern";
           }

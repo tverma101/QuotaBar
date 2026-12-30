@@ -15,6 +15,13 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm }))
 vi.mock("@/lib/settings", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/settings")>(), resetAllUserPreferences,
 }))
+// This jsdom test supplies native writes through invoke; native store reads
+// must also be isolated, including Modern layout's serialized persistence.
+vi.mock("@tauri-apps/plugin-store", () => ({
+  LazyStore: class {
+    async get() { return undefined }
+  },
+}))
 
 type Props = ComponentProps<typeof SettingsPage>
 

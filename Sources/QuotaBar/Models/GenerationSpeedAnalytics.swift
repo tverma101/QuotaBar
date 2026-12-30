@@ -61,8 +61,6 @@ struct GenerationSpeedAnalytics: Sendable {
         models.first { $0.id == id } ?? models.first
     }
 
-    var hasResponses: Bool { totals.samples > 0 }
-
     private static func median(_ replies: [GenerationSpeedCurve.Reply], minimumSamples: Int) -> Double? {
         replies.count >= minimumSamples ? GenerationSpeedCurve.typicalRate(replies) : nil
     }
@@ -179,9 +177,10 @@ struct GenerationSpeedAnalytics: Sendable {
 
 extension GenerationSpeedReport.Section {
     /// The dashboard provider mark for a built-in source; tools without one use a terminal glyph.
-    var iconProviderID: String? {
+    var iconSource: IconSource? {
+        if let linkedProvider { return linkedProvider.icon }
         guard case .standard(let source) = id, source != .zcode else { return nil }
-        return source.dashboardProviderID
+        return source.dashboardProviderID.map(IconSource.providerMark)
     }
 
     /// Whether a speed taken from the whole recorded time counts waiting as well as writing.
@@ -193,7 +192,8 @@ extension GenerationSpeedReport.Section {
     var timing: String {
         switch id {
         case .standard(let source): source.timing
-        case .custom: "Timed from the timings the tool reported."
+        case .custom: "Timed from the first output token to completion using local receipts."
+        case .provider: "No local generation timing is available."
         }
     }
 }

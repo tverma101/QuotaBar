@@ -30,10 +30,10 @@ const report = async (_command: string, args: { window: { nowMs: number } }) => 
       writing: { opus: { tokensPerSecond: 200, startSeconds: 0.5, calls: 80 } },
     },
     codex: { ...empty, issue: "unavailable" },
-    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, zcode: empty,
+    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, pi: empty, zcode: empty,
   }
 }
-const providers = ["claude", "codex", "cursor", "freebuff"].map((baseProviderId) => ({ baseProviderId }))
+const providers = ["Claude", "Codex", "Cursor", "Freebuff"].map((name) => ({ baseProviderId: name.toLowerCase(), name }))
 const figures = () => [...document.querySelectorAll("[data-figure]")].map((node) => node.textContent)
 
 beforeEach(() => {
@@ -42,7 +42,7 @@ beforeEach(() => {
   readView.mockReset().mockImplementation(async () => stored)
   writeView.mockReset().mockImplementation((view) => { stored = view })
   useGenerationSpeedStore.setState({
-    report: null, scannedAt: null, scannedSources: "", loading: false, failed: false, focus: "speed", period: "Today",
+    report: null, scannedAt: null, scannedSources: "", loading: false, failed: false, focus: "speed", period: "Today", modelLimit: null,
   })
 })
 
@@ -50,7 +50,7 @@ it("shows one model at a time and switches when another is clicked", async () =>
   invoke.mockImplementation(report)
   render(<TokenSpeedView providers={providers} />)
   const card = await screen.findByRole("region", { name: "Claude" })
-  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff"] }))
+  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff", "pi"] }))
   expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
 
   fireEvent.click(within(card).getByRole("button", { name: /haiku/ }))
@@ -61,9 +61,37 @@ it("shows one model at a time and switches when another is clicked", async () =>
   expect(figures()).toEqual(["2.0savg response", "40.0tok/s incl. wait"])
   await waitFor(() => expect(writeView).toHaveBeenCalledWith({ focus: "responseTime", period: "Today" }))
 
-  // A tool whose history can't be read says so; one that never recorded timing isn't listed.
+})
+
+it("mounts providers without timed responses only while their disclosure is open", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  await screen.findByRole("region", { name: "Claude" })
+  const other = screen.getByRole("button", { name: "Other Providers" })
+  expect(other).toHaveAttribute("aria-expanded", "false")
+  expect(screen.queryByText("Freebuff")).not.toBeInTheDocument()
+  expect(screen.queryByText("Cursor")).not.toBeInTheDocument()
+  expect(screen.queryByText("Couldn’t Read Timing")).not.toBeInTheDocument()
+  fireEvent.click(other)
+  expect(other).toHaveAttribute("aria-expanded", "true")
   expect(screen.getByText("Couldn’t Read Timing")).toBeInTheDocument()
-  expect(screen.queryByText("Freebuff")).toBeNull()
+  expect(screen.getByText("Freebuff").parentElement).toHaveTextContent("No Timed Responses")
+  expect(screen.getByText("Cursor").parentElement).toHaveTextContent("Timing Unavailable")
+  expect(screen.queryByText("Pi")).toBeNull()
+  fireEvent.click(other)
+  expect(screen.queryByText("Freebuff")).not.toBeInTheDocument()
+  expect(invoke).toHaveBeenCalledTimes(1)
+})
+
+it("shows Pi with timing even though it has no dashboard provider", async () => {
+  invoke.mockImplementation(async (_command, args) => ({
+    ...(await report(_command, args)),
+    pi: { ...empty, points: [[args.window.nowMs, 2000, 60, 0, 2000]], pointModels: ["model"] },
+  }))
+  render(<TokenSpeedView providers={[]} />)
+  const card = await screen.findByRole("region", { name: "Pi" })
+  expect(within(card).getByText("tok/s incl. wait")).toBeInTheDocument()
+  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["pi"] }))
 })
 
 it("keeps the last results when a refresh fails", async () => {
@@ -114,7 +142,7 @@ it.each(["success", "failure"])("keeps a newly requested fresh source when an ob
   expect(screen.getByRole("region", { name: "Claude" })).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Refresh Token Speed" })).toBeEnabled()
   expect(screen.queryByRole("alert")).toBeNull()
-  expect(useGenerationSpeedStore.getState().scannedSources).toBe("claude")
+  expect(useGenerationSpeedStore.getState().scannedSources).toBe("claude,pi")
   expect(invoke).toHaveBeenCalledTimes(2)
 })
 
@@ -189,5 +217,28 @@ it("ignores unsupported provider IDs named after inherited object members", asyn
   invoke.mockImplementation(report)
   render(<TokenSpeedView providers={[{ baseProviderId: "constructor" }, { baseProviderId: "toString" }, { baseProviderId: "__proto__" }, { baseProviderId: "claude" }]} />)
   await screen.findByRole("region", { name: "Claude" })
-  expect(invoke).toHaveBeenCalledExactlyOnceWith("scan_generation_speed", expect.objectContaining({ sources: ["claude"] }))
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "pi"] }))
+})
+
+it("updates model row counts without remounting the screen or rescanning timing", async () => {
+  invoke.mockImplementation(async (_command, { window }) => {
+    const pointModels = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
+    return {
+      claude: {
+        ...empty,
+        pointModels,
+        points: pointModels.map((_, index) => [window.nowMs, 2000, 100, index, 2000]),
+      },
+    }
+  })
+  const claude = { baseProviderId: "claude", name: "Claude" }
+  render(<TokenSpeedView providers={[claude]} />)
+  const card = await screen.findByRole("region", { name: "Claude" })
+  expect(within(card).getAllByRole("button", { pressed: false })).toHaveLength(2)
+  expect(within(card).queryByRole("button", { name: /echo/ })).toBeNull()
+
+  await act(() => useGenerationSpeedStore.getState().setModelLimit(5))
+  expect(within(card).getByRole("button", { name: /echo/ })).toBeVisible()
+  expect(within(card).queryByRole("button", { name: /foxtrot/ })).toBeNull()
+  expect(invoke).toHaveBeenCalledTimes(1)
 })

@@ -15,7 +15,7 @@ export type SpeedPeriod = (typeof SPEED_PERIODS)[number]
 
 const PERIOD_DAYS: Record<SpeedPeriod, number> = { Today: 1, "7 Days": 7, "30 Days": 30 }
 
-export type SpeedSource = "claude" | "codex" | "antigravity" | "freebuff" | "muse" | "opencode" | "zcode"
+export type SpeedSource = "claude" | "codex" | "antigravity" | "freebuff" | "devin" | "factory" | "muse" | "opencode" | "pi" | "zcode"
 
 /** How one model's replies split into waiting and writing. */
 type WritingEstimate = { tokensPerSecond: number; startSeconds: number; calls: number }
@@ -39,7 +39,7 @@ export type SpeedReport = Record<SpeedSource, SpeedReading>
 export type SpeedScanWindow = { nowMs: number; todayMs: number; yesterdayMs: number; weekMs: number; historyMs: number }
 
 /** Tools whose recorded time also covers waiting for the first token, so their speeds read low. */
-const TIMES_WAITING: ReadonlySet<SpeedSource> = new Set<SpeedSource>(["claude", "freebuff", "muse"])
+const TIMES_WAITING: ReadonlySet<SpeedSource> = new Set<SpeedSource>(["claude", "freebuff", "devin", "muse", "pi"])
 
 /** What a model's speed covers, so a card that counts waiting isn't read as slow writing. */
 export function speedUnit(source: SpeedSource, model: SpeedModel): string {
@@ -59,11 +59,14 @@ export const SPEED_SOURCES: Record<SpeedSource, { title: string; timing: string 
     title: "Freebuff",
     timing: "Timed from start to finish of each auto-run manager call, including reading its prompt. Chat turns record no timing.",
   },
+  devin: { title: "Devin", timing: "Timed from request start to the finished reply, including waiting for the first token." },
+  factory: { title: "Factory", timing: "Timed from first token to the end of the response." },
   muse: { title: "Muse Code", timing: "Timed using Muse Code’s recorded model-call duration, not just the streamed output." },
   opencode: {
     title: "OpenCode",
     timing: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded.",
   },
+  pi: { title: "Pi", timing: "Timed from request start to the finished reply." },
   zcode: { title: "ZCode", timing: "Timed from first token to completion, so waiting time is excluded." },
 }
 
@@ -74,7 +77,10 @@ const SOURCE_BY_PROVIDER: Record<string, SpeedSource> = {
   "antigravity-cli": "antigravity",
   "antigravity-ide": "antigravity",
   freebuff: "freebuff",
+  devin: "devin",
+  factory: "factory",
   muse: "muse",
+  opencode: "opencode",
   "opencode-go": "opencode",
   zai: "zcode",
 }

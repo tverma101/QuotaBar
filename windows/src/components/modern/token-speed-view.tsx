@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from "react"
-import { Gauge, Loader2, RotateCw } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { ChevronDown, Gauge, Loader2, RotateCw } from "lucide-react"
 import { useShallow } from "zustand/react/shallow"
 import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
 import { PeriodSegments } from "@/components/modern/period-segments"
@@ -22,18 +22,23 @@ export function TokenSpeedView({
   compact,
 }: {
   /** Enabled providers in dashboard order. */
-  providers: { baseProviderId: string; iconUrl?: string }[]
+  providers: { baseProviderId: string; name: string; iconUrl?: string }[]
   compact?: boolean
 }) {
   const { report, scannedAt, loading, failed, focus, period, load, restoreView, setFocus, setPeriod } =
     useGenerationSpeedStore(useShallow((s) => s))
+  const [showsOtherProviders, setShowsOtherProviders] = useState(false)
 
   const icons = new Map<SpeedSource, string | undefined>()
+  const providerRows = new Map<string, { title: string; iconUrl?: string; source: SpeedSource | null }>()
   for (const provider of providers) {
     const source = speedSourceFor(provider.baseProviderId)
-    if (source && !icons.has(source)) icons.set(source, provider.iconUrl)
+    const id = source ?? provider.baseProviderId
+    if (providerRows.has(id)) continue
+    providerRows.set(id, { title: source ? SPEED_SOURCES[source].title : provider.name, iconUrl: provider.iconUrl, source })
+    if (source) icons.set(source, provider.iconUrl)
   }
-  const sources = [...icons.keys()]
+  const sources: SpeedSource[] = [...icons.keys(), "pi"]
   const sourceKey = sources.join()
 
   useEffect(() => void restoreView(), [restoreView])
@@ -41,15 +46,23 @@ export function TokenSpeedView({
     void load(sourceKey ? (sourceKey.split(",") as SpeedSource[]) : [])
   }, [load, sourceKey])
 
-  // Only tools with timing or a read problem are listed, so a provider that never recorded any adds nothing.
   const entries = useMemo(() => {
-    if (!report || !scannedAt || !sourceKey) return []
+    if (!report || !scannedAt) return []
     return (sourceKey.split(",") as SpeedSource[])
-      .map((source) => ({ source, reading: report[source], analytics: analyzeSpeed(report[source], period, scannedAt) }))
-      .filter(({ reading }) => reading.points.length > 0 || reading.issue != null)
+      .flatMap((source) => {
+        const reading = report[source]
+        if (!reading || (source === "pi" && reading.points.length === 0 && reading.issue == null)) return []
+        return [{ source, reading, analytics: analyzeSpeed(reading, period, scannedAt) }]
+      })
   }, [report, scannedAt, sourceKey, period])
   const active = entries.filter(({ analytics }) => analytics.samples > 0)
-  const quiet = entries.filter(({ analytics }) => analytics.samples === 0)
+  const quiet = new Map(entries.filter(({ analytics }) => analytics.samples === 0).map(({ source, reading }) => [source, reading]))
+  if (quiet.has("pi")) providerRows.set("pi", { title: "Pi", source: "pi" })
+  const statusRows = report ? [...providerRows].flatMap(([id, row]) => {
+    const reading = row.source ? quiet.get(row.source) : undefined
+    if (row.source && !reading) return []
+    return [{ id, ...row, reading }]
+  }) : []
 
   return (
     <div className={cn("flex flex-col", compact ? "gap-[8px]" : "gap-[14px]")}>
@@ -91,21 +104,27 @@ export function TokenSpeedView({
           focus={focus} compact={compact} onSwap={() => setFocus(otherFocus(focus))} />
       ))}
 
-      {quiet.length > 0 ? (
-        <GroupCard className="space-y-[9px] px-[14px] py-[12px]">
-          {quiet.map(({ source, reading }) => (
-            <div key={source} className="flex items-center gap-2 text-[13px]">
-              <ProviderGlyph iconUrl={icons.get(source)} size={14} className="text-foreground/85" />
-              <span className="min-w-0 flex-1 truncate font-medium">{SPEED_SOURCES[source].title}</span>
-              <span className="shrink-0 text-[12px] text-muted-foreground">{quietStatus(reading)}</span>
+      {statusRows.length > 0 ? (
+        <div className="space-y-[9px] px-2 py-1">
+          <button
+            type="button"
+            aria-expanded={showsOtherProviders}
+            onClick={() => setShowsOtherProviders((shown) => !shown)}
+            className="flex w-full items-center justify-between gap-2 text-left text-[13px] font-medium text-muted-foreground hover:text-foreground"
+          >
+            Other Providers
+            <ChevronDown aria-hidden className={cn("size-3.5", showsOtherProviders && "rotate-180")} />
+          </button>
+          {showsOtherProviders && statusRows.map(({ id, title, iconUrl, reading }) => (
+            <div key={id} className="flex items-center gap-2 text-[13px]">
+              <ProviderGlyph iconUrl={iconUrl} size={14} className="text-foreground/85" />
+              <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
+              <span className="shrink-0 text-[12px] text-muted-foreground">
+                {reading ? quietStatus(reading) : "Timing Unavailable"}
+              </span>
             </div>
           ))}
-        </GroupCard>
-      ) : null}
-      {active.length > 0 ? (
-        <p className="px-2 text-[11px] text-muted-foreground">
-          Rates use timed output tokens. Speeds marked incl. wait count waiting too, so they read lower.
-        </p>
+        </div>
       ) : null}
     </div>
   )
@@ -114,5 +133,5 @@ export function TokenSpeedView({
 function quietStatus(reading: SpeedReading): string {
   if (reading.issue === "unsupported") return "Timing Unavailable"
   if (reading.issue === "unavailable") return "Couldn’t Read Timing"
-  return "None This Period"
+  return reading.points.length > 0 ? "None This Period" : "No Timed Responses"
 }

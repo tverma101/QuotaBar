@@ -23,7 +23,7 @@ struct HistoryDashboardView: View {
         var calendar = Calendar.current
         calendar.timeZone = timeZone
         let providers = ProviderUsageVisibility.historyProviderIDs(
-            layout.orderedProviderIDs(),
+            layout.presentedProviderIDs(),
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
             isProviderEnabled: layout.isProviderEnabled
         ).map { id in

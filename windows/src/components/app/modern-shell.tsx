@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { useTranslation } from "react-i18next"
 import { useShallow } from "zustand/react/shallow"
@@ -7,7 +7,6 @@ import { CustomizeAccountControls, CustomizeProviderDetail, CustomizeProviderLis
 import { GroupCard, MacSwitch, NavBar, SectionHeader } from "@/components/modern/mac-ui"
 import { ResetCustomizationButton } from "@/components/modern/reset-customization-button"
 import { ModernFooter } from "@/components/modern/modern-footer"
-import { TokenSpeedView } from "@/components/modern/token-speed-view"
 import { TotalSpendCard } from "@/components/modern/total-spend-card"
 import { UsageHistoryView } from "@/components/modern/usage-history-view"
 import { WelcomeHint } from "@/components/modern/welcome-hint"
@@ -44,6 +43,7 @@ type ModernScreen =
   | { id: "speed" }
 
 const DASHBOARD: ModernScreen = { id: "dashboard" }
+const TokenSpeedView = lazy(async () => ({ default: (await import("@/components/modern/token-speed-view")).TokenSpeedView }))
 
 function screenKeyOf(screen: ModernScreen): string {
   if (screen.id === "provider") return `provider:${screen.pluginId}`
@@ -214,6 +214,7 @@ export function ModernShell({
 
   const speedProviders = displayPlugins.map((p) => ({
     baseProviderId: getProviderInstanceMeta(p.meta.id, pluginSettings, pluginsMeta)?.baseProviderId ?? providerFamily(p.meta.id),
+    name: p.meta.name,
     iconUrl: p.meta.iconUrl,
   }))
   const refreshing = displayPlugins.some((p) => p.loading)
@@ -341,7 +342,11 @@ export function ModernShell({
       break
     case "speed":
       title = "Token Speed"
-      content = <TokenSpeedView providers={speedProviders} compact={compact} />
+      content = (
+        <Suspense fallback={<p role="status" className="py-8 text-center text-[13px] text-muted-foreground">Loading Token Speed…</p>}>
+          <TokenSpeedView providers={speedProviders} compact={compact} />
+        </Suspense>
+      )
       break
   }
 

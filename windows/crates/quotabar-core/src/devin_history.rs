@@ -4,7 +4,7 @@ use quotabar_engine::accounting::{DayZone, UsageHistoryWindow};
 use quotabar_engine::context::{CancelToken, now_timestamp};
 use quotabar_engine::pricing::ModelPricing;
 use quotabar_engine::providers::devin::{
-    history_source::locate_cli, transcripts::DevinTranscriptUsageScanner,
+    history_source::{data_roots, locate_cli}, transcripts::DevinTranscriptUsageScanner,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -43,23 +43,6 @@ pub(crate) fn scan(cache_dir: &Path, cancel: &CancelToken) -> io::Result<Vec<Tok
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .scan(&cli_dir, cache_dir, now_timestamp(), cancel)
-}
-
-fn data_roots(
-    xdg: Option<PathBuf>,
-    roaming: Option<PathBuf>,
-    home: Option<PathBuf>,
-    local: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    [
-        xdg,
-        roaming,
-        home.map(|home| home.join(".local/share")),
-        local,
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 impl HistoryScanner {

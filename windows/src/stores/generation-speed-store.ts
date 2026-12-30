@@ -6,8 +6,16 @@ import {
   type SpeedPeriod,
   type SpeedReport,
   type SpeedSource,
+  type SpeedScanWindow,
 } from "@/lib/generation-speed"
-import { loadTokenSpeedView, saveTokenSpeedView, type TokenSpeedView } from "@/lib/settings"
+import {
+  loadTokenSpeedModelLimit,
+  loadTokenSpeedView,
+  saveTokenSpeedModelLimit,
+  saveTokenSpeedView,
+  type TokenSpeedModelLimit,
+  type TokenSpeedView,
+} from "@/lib/settings"
 
 /** A result younger than this is shown without a new scan when the screen reopens. */
 const FRESH_MS = 20_000
@@ -21,19 +29,51 @@ type GenerationSpeedState = {
   failed: boolean
   focus: SpeedFocus
   period: SpeedPeriod
+  modelLimit: TokenSpeedModelLimit | null
   /** Reads local timing unless the kept result is fresh and covers the same sources. */
   load: (sources: SpeedSource[], force?: boolean) => Promise<void>
   restoreView: () => Promise<void>
   setFocus: (focus: SpeedFocus) => void
   setPeriod: (period: SpeedPeriod) => void
+  setModelLimit: (limit: TokenSpeedModelLimit) => Promise<void>
 }
 
-let latestScan = 0
-let pendingSourceKey: string | null = null
+type Scan = { key: string; sources: SpeedSource[]; now: Date; window: SpeedScanWindow }
 
 /** Keeps the latest Token Speed report across visits, so reopening the screen shows it at once. */
 export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) => {
+  let requested: Scan | undefined
+  let scanning: Promise<void> | undefined
+  let restoring: Promise<void> | undefined
   let viewRevision = 0
+  let modelLimitEdits = 0
+
+  const runScans = async () => {
+    while (requested) {
+      const scan = requested
+      let result: SpeedReport | undefined
+      let failure: unknown
+      try {
+        result = await invoke<SpeedReport>("scan_generation_speed", { window: scan.window, sources: scan.sources })
+      } catch (error) {
+        failure = error
+      }
+      // Providers can change while the native reader is busy. Keep only the latest request.
+      if (requested !== scan) continue
+
+      requested = undefined
+      scanning = undefined
+      if (result) {
+        set({ report: result, scannedAt: scan.now, scannedSources: scan.key, loading: false, failed: false })
+      } else {
+        console.error("Read local timing:", failure)
+        set({ loading: false, failed: true })
+      }
+      return
+    }
+    scanning = undefined
+  }
+
   const editView = (changes: Partial<TokenSpeedView>) => {
     const revision = ++viewRevision
     // Enqueue the partial edit immediately, in the same settings queue as
@@ -44,6 +84,7 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
       if (revision === viewRevision) set(view)
     }).catch((error) => console.error("saveTokenSpeedView:", error))
   }
+
   return {
     report: null,
     scannedAt: null,
@@ -52,49 +93,53 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
     failed: false,
     focus: "speed",
     period: "7 Days",
+    modelLimit: null,
     load: async (sources, force = false) => {
       const now = new Date()
-      const key = [...sources].sort().join()
+      const distinct = [...new Set(sources)]
+      const key = [...distinct].sort().join()
+      const window = speedScanWindow(now)
+      if (requested?.key === key && requested.window.todayMs === window.todayMs) return scanning
+
       const { scannedAt, scannedSources, failed } = get()
       const fresh =
         !failed && scannedAt != null && scannedSources === key &&
         now.getTime() - scannedAt.getTime() < FRESH_MS && scannedAt.toDateString() === now.toDateString()
       if (fresh && !force) {
-        // Reusing a cached result is also a new source selection. Invalidate a
-        // pending scan for a different selection so it cannot replace this
-        // report or mark it failed when it eventually finishes.
-        if (pendingSourceKey !== null && pendingSourceKey !== key) {
-          ++latestScan
-          pendingSourceKey = null
+        // Reusing a cached result is also a new source selection. Drop a pending
+        // scan for another selection so it cannot replace this report or mark it failed.
+        if (requested) {
+          requested = undefined
           set({ loading: false })
         }
         return
       }
-      const scan = ++latestScan
-      pendingSourceKey = key
+
+      requested = { key, sources: distinct, now, window }
       set({ loading: true })
-      try {
-        const report = await invoke<SpeedReport>("scan_generation_speed", { window: speedScanWindow(now), sources })
-        if (scan === latestScan) {
-          pendingSourceKey = null
-          set({ report, scannedAt: now, scannedSources: key, loading: false, failed: false })
-        }
-      } catch (error) {
-        if (scan === latestScan) {
-          console.error("Read local timing:", error)
-          pendingSourceKey = null
-          set({ loading: false, failed: true })
-        }
-      }
+      scanning ??= Promise.resolve().then(runScans)
+      return scanning
     },
-    restoreView: async () => {
+    restoreView: () => {
+      if (restoring) return restoring
       const revision = ++viewRevision
-      try {
-        const view = await loadTokenSpeedView()
-        if (revision === viewRevision) set(view)
-      } catch (error) {
-        console.error("loadTokenSpeedView:", error)
-      }
+      const limitRevision = modelLimitEdits
+      restoring = Promise.all([
+        loadTokenSpeedView().catch((error) => console.error("loadTokenSpeedView:", error)),
+        loadTokenSpeedModelLimit().catch((error) => console.error("loadTokenSpeedModelLimit:", error)),
+      ]).then(([view, modelLimit]) => {
+        restoring = undefined
+        set({
+          ...(revision === viewRevision ? view : {}),
+          ...(modelLimit !== undefined && limitRevision === modelLimitEdits ? { modelLimit } : {}),
+        })
+      })
+      return restoring
+    },
+    setModelLimit: async (modelLimit) => {
+      await saveTokenSpeedModelLimit(modelLimit)
+      modelLimitEdits++
+      set({ modelLimit })
     },
     setFocus: (focus) => editView({ focus }),
     setPeriod: (period) => editView({ period }),

@@ -12,10 +12,11 @@ struct GenerationSpeedProviderCard: View {
 
     /// Shared by every card, so a swap keeps them comparable.
     @AppStorage(GenerationSpeedFocus.key) private var focusRaw = GenerationSpeedFocus.speed.rawValue
+    @AppStorage(UsagePresentationSettings.speedModelLimitKey)
+    private var modelLimit = UsagePresentationSettings.speedModelLimit
     @State private var showsAllModels = false
     /// The model picked in this card; the most used one until then.
     @State private var pickedModelID: String?
-    private static let collapsedModelCount = 3
 
     private var shown: GenerationSpeedAnalytics.Model? { analytics.model(picked: pickedModelID) }
     private var focus: GenerationSpeedFocus { GenerationSpeedFocus(rawValue: focusRaw) ?? .speed }
@@ -153,7 +154,7 @@ struct GenerationSpeedProviderCard: View {
         let highest = models.compactMap { $0.value(focus) }.max() ?? 0
         // Only a mix of both kinds needs telling apart row by row.
         let mixesWaiting = models.contains(where: \.isEstimated)
-        let visible = showsAllModels ? models : Array(models.prefix(Self.collapsedModelCount))
+        let visible = showsAllModels ? models : Array(models.prefix(modelLimit.rawValue))
         return VStack(spacing: density == .compact ? 8 : 10) {
             ForEach(visible) { model in
                 Button {
@@ -168,7 +169,7 @@ struct GenerationSpeedProviderCard: View {
                 .accessibilityAddTraits(model.id == shown?.id ? .isSelected : [])
                 .accessibilityHint("Shows this model’s speed")
             }
-            if models.count > Self.collapsedModelCount {
+            if models.count > modelLimit.rawValue {
                 Button {
                     withAnimation(Motion.spring) { showsAllModels.toggle() }
                 } label: {
@@ -194,8 +195,8 @@ struct GenerationSpeedSourceIcon: View {
     let section: GenerationSpeedReport.Section
 
     var body: some View {
-        if let id = section.iconProviderID {
-            ProviderIcon(source: .providerMark(id), inset: 0.04)
+        if let source = section.iconSource {
+            ProviderIcon(source: source, inset: 0.04)
         } else {
             Image(systemName: "terminal")
                 .font(.system(size: 12, weight: .medium))

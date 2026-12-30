@@ -68,7 +68,7 @@ mod tests {
             ..request(Vec::new(), window, Vec::new())
         };
         let report = serde_json::to_value(scan_report(&request, &CancelToken::new()).unwrap()).unwrap();
-        for source in ["claude", "codex", "antigravity", "freebuff", "muse", "opencode", "zcode"] {
+        for source in ["claude", "codex", "antigravity", "freebuff", "devin", "factory", "muse", "opencode", "pi", "zcode"] {
             assert_eq!(report[source]["points"], serde_json::json!([]), "{source}");
             assert_eq!(report[source]["pointModels"], serde_json::json!([]), "{source}");
             assert!(report[source]["issue"].is_null(), "{source}");

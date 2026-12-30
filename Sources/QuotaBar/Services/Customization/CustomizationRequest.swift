@@ -10,29 +10,34 @@ extension ProviderCustomizationCLI {
 
         static let metricActions = ["show", "hide", "always", "on-demand", "pin", "unpin"]
 
+        static func isShortArgument(_ text: String) -> Bool {
+            !text.isEmpty && text.utf8.count <= 512 && !text.contains(where: \.isNewline) && !text.contains("\0")
+        }
+
         static func parse(_ commandLine: [String], document: CustomizationDocument? = nil) throws -> Self {
             let action = commandLine.first ?? "list"
             let arguments = Array(commandLine.dropFirst())
             let last = arguments.last ?? ""
             let valid = switch action {
             case "list", "undo", "export": arguments.isEmpty
-            case "import": arguments.isEmpty && document != nil
+            case "import", "check-import": arguments.isEmpty && document != nil
             case "show", "enable", "disable", "reset": arguments.count == 1
             case "menu-bar": arguments.count == 2 && ["show", "hide"].contains(last)
             case "history": arguments.isEmpty || (arguments.count == 2 && ["include", "exclude"].contains(last))
             case "metric": (2...3).contains(arguments.count) && metricActions.contains(last)
             case "move": Move(arguments) != nil
-            case "settings": arguments == ["list"] || (arguments.count == 3 && arguments[0] == "set")
+            case "settings": arguments == ["list"] || (arguments.count == 2 && arguments[0] == "get")
+                || (arguments.count == 3 && arguments[0] == "set")
             default: false
             }
             guard valid else {
                 let group = action == "settings" ? "settings" : "customize"
                 throw Failure("Use 'quotabar \(group) --help' for available commands.")
             }
-            guard arguments.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 512 && !$0.contains(where: \.isNewline) }) else {
-                throw Failure("Names and values can't be empty, span lines, or run past 512 characters.")
+            guard arguments.allSatisfy(isShortArgument) else {
+                throw Failure("Names and values must be single lines of 1 to 512 bytes.")
             }
-            return Self(action: action, arguments: arguments, document: action == "import" ? document : nil)
+            return Self(action: action, arguments: arguments, document: ["import", "check-import"].contains(action) ? document : nil)
         }
     }
 

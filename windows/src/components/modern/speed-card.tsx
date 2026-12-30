@@ -19,9 +19,9 @@ import {
   type SpeedSource,
 } from "@/lib/generation-speed"
 import { formatCountNumber } from "@/lib/locale-format"
+import { DEFAULT_TOKEN_SPEED_MODEL_LIMIT } from "@/lib/settings"
 import { cn } from "@/lib/utils"
-
-const COLLAPSED_MODEL_COUNT = 3
+import { useGenerationSpeedStore } from "@/stores/generation-speed-store"
 
 /** One tool's speed, one model at a time: tap a model's row to show its figures and line. */
 export function SpeedCard({
@@ -41,6 +41,7 @@ export function SpeedCard({
   compact?: boolean
   onSwap: () => void
 }) {
+  const modelLimit = useGenerationSpeedStore((state) => state.modelLimit) ?? DEFAULT_TOKEN_SPEED_MODEL_LIMIT
   const [pickedId, setPickedId] = useState<string | null>(null)
   const [showsAll, setShowsAll] = useState(false)
   const { models } = analytics
@@ -99,12 +100,12 @@ export function SpeedCard({
 
         {models.length > 1 ? (
           <div className={cn("mt-[10px] flex flex-col", compact ? "gap-[6px]" : "gap-[8px]")}>
-            {(showsAll ? models : models.slice(0, COLLAPSED_MODEL_COUNT)).map((model) => (
+            {(showsAll ? models : models.slice(0, modelLimit)).map((model) => (
               <ModelRow key={model.id} model={model} focus={focus} highest={highest} shown={model.id === shown.id}
                 countsWaiting={hasEstimates && !model.estimated}
                 onPick={() => setPickedId(model.id)} />
             ))}
-            {models.length > COLLAPSED_MODEL_COUNT ? (
+            {models.length > modelLimit ? (
               <button
                 type="button"
                 aria-expanded={showsAll}
