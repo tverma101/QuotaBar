@@ -21,7 +21,7 @@ esac
 
 
 class SplitSwiftTestsScriptTests(unittest.TestCase):
-    def run_suites(self, *, split="1", shards=None, fail=""):
+    def run_suites(self, *, split="1", shards=None, fail="", check_exit=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "script").mkdir()
@@ -33,7 +33,7 @@ class SplitSwiftTestsScriptTests(unittest.TestCase):
                 '[[ "$#" == 1 && "$1" == --test ]]\n', encoding="utf-8"
             )
             for name in ("test_ci_workflow.sh", "test_measure_token_accounting.sh"):
-                (root / "script" / name).write_text("exit 0\n", encoding="utf-8")
+                (root / "script" / name).write_text(f"exit {check_exit}\n", encoding="utf-8")
             for name, text in (
                 ("swift", FAKE_SWIFT),
                 ("rustc", "#!/usr/bin/env bash\necho 'host: aarch64-apple-darwin'\n"),
@@ -89,6 +89,12 @@ class SplitSwiftTestsScriptTests(unittest.TestCase):
                 result, _ = self.run_suites(fail=fail)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn("All QuotaBar test suites passed", result.stdout)
+
+    def test_a_failed_script_check_fails_the_run_before_swift_starts(self):
+        result, calls = self.run_suites(check_exit=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("The script checks failed", result.stderr)
+        self.assertEqual(calls, [])
 
     def test_single_process_mode_and_invalid_options(self):
         result, calls = self.run_suites(split="0")

@@ -14,9 +14,11 @@ bash script/test_suites.sh --build
 
 The default is four Swift build/test jobs on Macs with at least four cores and 16 GB of memory (two otherwise), with indexing disabled and line-table-only debug info to lower peak memory and link time. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed, or set `QUOTABAR_CI_SWIFT_LINE_TABLES=0` for full DWARF debug info. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure. Hosted macOS CI uses three, one per core. Local fast app builds (`script/build_and_run.sh`) use a separate `.build/fast-local` scratch directory so switching between app builds and tests preserves both build caches.
 
-Run only the script, workflow, and Python checks with `bash script/test_suites.sh --scripts`. They need no Swift or Rust build. CI runs them on Linux for every change, so the macOS job skips them with `QUOTABAR_SCRIPT_CHECKS=0`.
+Run only the script, workflow, and Python checks with `bash script/test_suites.sh --scripts`. They need no Swift or Rust build. CI runs them on Linux for every change, so the macOS job skips them with `QUOTABAR_SCRIPT_CHECKS=0`. In a full local run they run while the Rust core builds, and a failure stops the run before Swift starts.
 
 `test_suites.sh` splits Swift tests across parallel shards by default on multi-core Macs (up to four shards, or `QUOTABAR_TEST_SHARDS=1..4`). The final shard skips the exact union of earlier filters so every new test runs once, and a failure in any shard fails the run. Set `QUOTABAR_SPLIT_TESTS=0` to run in one process.
+
+For the Windows app, `bash script/test_windows_suites.sh` runs the type check, the frontend and provider tests, and the Rust core and CLI tests side by side on any computer with the frontend dependencies installed. Rust tests must not read the developer's own history or login shell: give scanners an empty home folder.
 
 `verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the shell and Swift build-policy checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 

@@ -67,6 +67,8 @@ export default defineConfig(async () => ({
       VITE_UPDATER_IN_DEV: "true",
     },
     testTimeout: 15_000,
+    // Threads start faster than the default child processes; each file still gets its own context.
+    pool: "threads",
     projects: [
       {
         extends: true,

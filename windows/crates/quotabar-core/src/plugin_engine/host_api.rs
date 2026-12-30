@@ -342,7 +342,8 @@ pub(crate) fn resolve_env_value(name: &str) -> Option<String> {
             }
         }
 
-        let resolved = read_env_from_interactive_shells(name);
+        // Tests must not depend on the developer's login shell, and starting one per name is slow.
+        let resolved = if cfg!(test) { None } else { read_env_from_interactive_shells(name) };
         if let Ok(mut cache) = terminal_env_cache().lock() {
             cache.insert(name.to_string(), resolved.clone());
         }
@@ -5006,6 +5007,7 @@ abc
 
     #[test]
     fn antigravity_logs_query_daily_returns_status() {
+        let home = tempfile::tempdir().expect("empty home");
         let rt = Runtime::new().expect("runtime");
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
@@ -5013,9 +5015,12 @@ abc
             inject_host_api(&ctx, "test", "test", None, &app_data, "0.0.0")
                 .expect("inject host api");
             patch_antigravity_logs_wrapper(&ctx).expect("patch antigravity logs wrapper");
-            let json: String = ctx
-                .eval(r#"JSON.stringify(__openusage_ctx.host.antigravityLogs.queryDaily({}))"#)
-                .expect("queryDaily");
+            // An empty home: the test covers the bridge, not the history saved on this machine.
+            let query = format!(
+                "JSON.stringify(__openusage_ctx.host.antigravityLogs.queryDaily({}))",
+                serde_json::json!({ "homePath": home.path() })
+            );
+            let json: String = ctx.eval(query).expect("queryDaily");
             let v: serde_json::Value = serde_json::from_str(&json).expect("json");
             let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
             assert!(status == "ok" || status == "no_data", "got {status}");
