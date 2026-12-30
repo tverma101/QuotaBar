@@ -223,7 +223,7 @@ pub(super) fn learn(
 }
 
 fn same_window(a: &Reading, b: &Reading) -> bool {
-    a.reset == b.reset
+    limit_speed::same_reset(a.reset, b.reset)
         && a.plan == b.plan
         && a.clock_epoch == b.clock_epoch
         && a.period_seconds == b.period_seconds

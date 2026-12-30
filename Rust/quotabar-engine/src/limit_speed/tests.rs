@@ -260,3 +260,15 @@ fn keeps_account_windows_separate_and_expires_old_findings() {
         })
         .unwrap();
 }
+
+#[test]
+fn reset_times_that_drift_by_seconds_are_the_same_window() {
+    let (mut readings, activity) = series(&[5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 7.5, 7.5, 7.5]);
+    for (index, reading) in readings.iter_mut().enumerate() {
+        reading.reset = Some(50_000.0 + [0.0, 1.0, 15.0][index % 3]);
+    }
+    assert_eq!(
+        result(&readings, &activity).unwrap().direction,
+        Direction::Faster
+    );
+}

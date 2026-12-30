@@ -175,7 +175,7 @@ impl Account {
         {
             if last.clock_epoch != reading.clock_epoch
                 || last.plan != reading.plan
-                || last.reset != reading.reset
+                || !super::same_reset(last.reset, reading.reset)
                 || reading.used < last.used
                 || reading.source == Source::Cached
             {
@@ -233,7 +233,7 @@ impl Account {
         let report = self.reports.get(&reading.window)?;
         (reading.source == Source::Live
             && reading.clock_epoch == report.clock_epoch
-            && reading.reset == Some(report.reset)
+            && super::same_reset(reading.reset, Some(report.reset))
             && reading.plan.as_deref() == Some(report.plan.as_str())
             && reading.at >= report.finding.at
             && reading.at - report.finding.at <= 100.0 * 60.0

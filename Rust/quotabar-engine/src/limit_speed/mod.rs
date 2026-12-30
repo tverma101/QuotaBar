@@ -60,12 +60,22 @@ impl Reading {
             && self.window == previous.window
             && self.period_seconds == previous.period_seconds
             && self.reset.is_some_and(|reset| reset > self.at)
-            && self.reset == previous.reset
+            && same_reset(self.reset, previous.reset)
             && previous.used > 0.0
             && self.used < 100.0
             && self.used >= previous.used
             && self.at > previous.at
             && self.at - previous.at <= MAX_GAP
+    }
+}
+
+/// Codex reports the same window's reset a few seconds apart between responses. Real windows
+/// are hours apart, so a minute of drift is still the same window.
+pub(crate) fn same_reset(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() <= 60.0,
+        (None, None) => true,
+        _ => false,
     }
 }
 
