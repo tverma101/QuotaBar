@@ -107,4 +107,4 @@ QuotaBar is maintained in this fork by [@tverma101](https://github.com/tverma101
 
 ## Questions?
 
-Open a [bug report](https://github.com/tverma101/QuotaBar/issues/new?template=bug_report.md) or [feature request](https://github.com/tverma101/QuotaBar/issues/new?template=feature_request.md) using the issue templates.
+Open a [bug report](https://github.com/tverma101/QuotaBar/issues/new?template=bug_report.yml) or [feature request](https://github.com/tverma101/QuotaBar/issues/new?template=feature_request.md) using the issue templates.

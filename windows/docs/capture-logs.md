@@ -1,6 +1,6 @@
 # Capture Logs for a Bug Report
 
-Use this when QuotaBar is not working and you need to share diagnostic information.
+Use this when QuotaBar is not working and you need to share diagnostic information. If you use a coding agent, it can do this for you: see [Diagnose a Problem](../../docs/triage.md).
 
 - Audience: non-technical users
 - Time: about two minutes

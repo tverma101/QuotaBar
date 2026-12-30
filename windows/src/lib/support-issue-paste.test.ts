@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { formatLogTailClipboard } from "@/lib/support-issue-paste"
+import { formatLogTailClipboard, formatTriagePrompt } from "@/lib/support-issue-paste"
 
 describe("formatLogTailClipboard", () => {
   it("prepends diagnostics header and log tail", () => {
@@ -33,4 +33,11 @@ describe("formatLogTailClipboard", () => {
       "(no redacted log tail available)"
     )
   })
+})
+
+it("puts the triage steps ahead of the redacted diagnostics", () => {
+  const bundle = { appVersion: "1.0.0", logTailRedacted: "line1" }
+  const prompt = formatTriagePrompt(bundle)
+  expect(prompt).toContain(".github/triage/PLAYBOOK.md")
+  expect(prompt.endsWith(formatLogTailClipboard(bundle))).toBe(true)
 })

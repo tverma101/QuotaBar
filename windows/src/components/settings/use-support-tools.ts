@@ -3,7 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core"
 import { writeText } from "@tauri-apps/plugin-clipboard-manager"
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "@/lib/log-level"
 import { formatOsDiagnosticsLine, type OsDiagnosticsPayload } from "@/lib/os-diagnostics-format"
-import { formatLogTailClipboard } from "@/lib/support-issue-paste"
+import { formatLogTailClipboard, formatTriagePrompt } from "@/lib/support-issue-paste"
 
 export const LOCAL_API_BASE = "http://127.0.0.1:6736"
 export const LOCAL_API_ENDPOINTS = ["/v1/usage", "/v1/limits", "/v1/insights", "/v1/history/quota", "/v1/history/daily"] as const
@@ -75,7 +75,7 @@ export function useSupportTools() {
     }
   };
 
-  const copyLogTail = async () => {
+  const copyBundle = async (format: (bundle: Record<string, unknown>) => string, copied: string) => {
     setSupportBundleMessage(null);
     if (!isTauri()) {
       setSupportBundleMessage("Support bundle is only available in the desktop app.");
@@ -90,10 +90,10 @@ export function useSupportTools() {
       setSupportBundleMessage(`Could not build bundle: ${msg}`);
       return;
     }
-    const text = formatLogTailClipboard(bundle);
+    const text = format(bundle);
     try {
       await writeText(text);
-      setSupportBundleMessage("Copied redacted log tail.");
+      setSupportBundleMessage(copied);
     } catch (e) {
       console.error("clipboard writeText (Tauri):", e);
       try {
@@ -106,6 +106,9 @@ export function useSupportTools() {
       }
     }
   };
+
+  const copyLogTail = () => copyBundle(formatLogTailClipboard, "Copied redacted log tail.");
+  const copyTriagePrompt = () => copyBundle(formatTriagePrompt, "Copied. Paste it into your coding agent.");
 
   const copyLogPath = async () => {
     setLogPathMessage(null);
@@ -139,7 +142,7 @@ export function useSupportTools() {
   };
 
   return {
-    logLevel, changeLogLevel: handleLogLevelChange, copyLogTail, copyLogPath, revealLog,
+    logLevel, changeLogLevel: handleLogLevelChange, copyLogTail, copyTriagePrompt, copyLogPath, revealLog,
     osLine: troubleshootingOsLine, bundleMessage: supportBundleMessage, logMessage: logPathMessage,
   };
 }

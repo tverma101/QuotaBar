@@ -29,6 +29,11 @@ card, so existing usage keeps working unchanged as multi-account support arrives
 contains every matched provider; an ID that names nothing exits with an error. There is no aliasing
 or account-picking logic.
 
+## Diagnose a Problem
+
+`quotabar triage` (`quotabar-cli triage` on Windows and Linux) saves the facts a coding agent needs to find out why QuotaBar
+is misbehaving. It sends nothing. See [Diagnose a Problem](triage.md).
+
 ## Installing or Moving the macOS App
 
 Put QuotaBar in Applications before installing the Terminal Helper in Settings. If you move

@@ -857,7 +857,7 @@ function ClassicSettings({
           <button
             type="button"
             className="inline cursor-pointer border-0 bg-transparent p-0 font-inherit text-sm text-primary underline-offset-2 hover:underline align-baseline"
-            onClick={() => openUrl(`${FORK_REPO_URL}/issues`).catch(console.error)}
+            onClick={() => openUrl(`${FORK_REPO_URL}/issues/new/choose`).catch(console.error)}
           >
             GitHub
           </button>
@@ -899,6 +899,15 @@ function ClassicSettings({
             onClick={() => void support.copyLogTail()}
           >
             Copy log tail
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-fit"
+            onClick={() => void support.copyTriagePrompt()}
+          >
+            Copy agent prompt
           </Button>
           <Button
             type="button"

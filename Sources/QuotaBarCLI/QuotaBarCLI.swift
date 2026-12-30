@@ -33,6 +33,13 @@ struct QuotaBarCLI {
                 QuotaBarLogging.flush()
                 exit(0)
             }
+            if commandLine.first == "triage" {
+                let arguments = Array(commandLine.dropFirst())
+                if let first = arguments.first, ["help", "--help", "-h"].contains(first) {
+                    return print(TriageCommand.usage)
+                }
+                return try TriageCommand.parse(arguments).run(app: AppBundleLocator.locate())
+            }
             if commandLine.first == "scan" {
                 try ScanCommand.parse(Array(commandLine.dropFirst())).run()
                 return
@@ -115,6 +122,7 @@ struct QuotaBarCLI {
            quotabar accounts --help
            quotabar headless-panel --help
            quotabar scan --help
+           quotabar triage --help
            quotabar customize --help
            quotabar settings --help
 
