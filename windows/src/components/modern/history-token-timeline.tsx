@@ -188,7 +188,7 @@ export function HistoryTokenTimeline({
       ? [...bucket.values.values()].reduce((a, b) => a + b, 0)
       : [...bucket.costValues.values()].reduce((a, b) => a + b, 0)
   const max = useMemo(
-    () => timeline.buckets.reduce((peak, bucket) => Math.max(peak, bucketMetricTotal(bucket)), 1),
+    () => timeline.buckets.reduce((peak, bucket) => Math.max(peak, bucketMetricTotal(bucket)), 0) || 1,
     // bucketMetricTotal depends on metric and timeline only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [timeline, metric],
@@ -207,7 +207,7 @@ export function HistoryTokenTimeline({
     [showDetails, index, range, activeBucket])
   // The pinned bucket wins the tab stop over a stale focus position.
   const tabStop = hoverIndex ?? pinnedIndex ?? focusIndex ?? last
-  const empty = !timeline.providers.some((provider) => provider.tokens > 0 || (provider.costUsd ?? 0) > 0)
+  const empty = !timeline.providers.some((provider) => provider.tokens > 0 || provider.costUsd != null)
 
   const chartMinWidth = timeline.buckets.length * MIN_COLUMN_WIDTH
     + Math.max(0, timeline.buckets.length - 1) * COLUMN_GAP

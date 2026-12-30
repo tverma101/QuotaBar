@@ -12,6 +12,10 @@ This update fixes missing and stale usage in the Windows app.
 - Keep the last measured quota during rate limits, and refresh again after sleep or reconnecting. [#325](https://github.com/tverma101/QuotaBar/pull/325)
 - Save Codex and Grok days to Usage History, keep tokens for Codex models without a price, and count Hermes reasoning tokens once. [#325](https://github.com/tverma101/QuotaBar/pull/325)
 - Restore damaged settings from a backup, make tray **Restart** work when the panel stops responding, and close the bundled CLI before updating or uninstalling. [#325](https://github.com/tverma101/QuotaBar/pull/325)
+- Show Antigravity and Antigravity CLI as one provider, so work both recorded is counted once. Original records stay in the export. [#310](https://github.com/tverma101/QuotaBar/pull/310)
+- Mark estimated Cursor costs with ≈ so they are not mistaken for recorded billing. [#242](https://github.com/tverma101/QuotaBar/pull/242)
+- Scale the cost chart for days under a dollar, and keep recorded $0 days. [#243](https://github.com/tverma101/QuotaBar/pull/243)
+- Count a resumed Cursor chat's earlier text only once, say when settings cannot be saved, and explain a Codex sign-in kept in its encrypted store. [#328](https://github.com/tverma101/QuotaBar/pull/328)
 
 ## v0.7.10-beta.6
 
