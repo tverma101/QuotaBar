@@ -10,7 +10,7 @@ The plugin reads `AIAssistantQuotaManager2.xml` from JetBrains IDE config direct
 
 - macOS: `~/Library/Application Support/JetBrains`
 - Linux: `~/.config/JetBrains`
-- Windows: `%APPDATA%\JetBrains` and `%LOCALAPPDATA%\JetBrains` (falling back to `~/AppData/Roaming/JetBrains` and `~/AppData/Local/JetBrains`)
+- Windows quota XML: the Windows Roaming AppData known folder, then `%APPDATA%\JetBrains` and `~/AppData/Roaming/JetBrains`. IDE logs use `%LOCALAPPDATA%\JetBrains` or `~/AppData/Local/JetBrains`.
 
 For each base directory, the plugin lists real IDE directories on disk (WebStorm, IntelliJ IDEA, PyCharm, etc.), then picks the valid entry with the latest quota window.
 

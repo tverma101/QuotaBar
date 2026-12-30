@@ -286,6 +286,334 @@ describe("jetbrains-ai-assistant plugin", () => {
     expect(quota && quota.used).toBe(50)
   })
 
+  const LEGACY_ROAMING = "~/AppData/Roaming/JetBrains"
+  const REDIRECTED_ROAMING = "D:/Redirected/Roaming/JetBrains"
+  const XML_REL = "/WebStorm2025.3/options/AIAssistantQuotaManager2.xml"
+
+  function writeWindowsQuota(ctx, root, used, until) {
+    ctx.host.fs.writeText(root + XML_REL, makeQuotaXml({
+      quotaInfo: {
+        current: String(used),
+        maximum: "100",
+        available: String(100 - used),
+        until,
+      },
+      nextRefill: null,
+    }))
+  }
+
+  it("discovers XML in the redirected Windows Roaming known folder, including true zero", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 0, "2099-01-31T00:00:00Z")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(0)
+    expect(ctx.host.fs.firstExistingAppSupport).toHaveBeenCalledExactlyOnceWith("JetBrains")
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("supports a redirected UNC Windows Roaming path", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const root = "\\\\fixture-server\\profile\\JetBrains"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => root + "\\")
+    writeWindowsQuota(ctx, root, 35, "2099-01-31T00:00:00Z")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(35)
+  })
+
+  it.each([
+    "D:/Company Fixture/Fixture User/Roaming/JetBrains",
+    "\\\\fixture-server\\Fixture Share\\Fixture User\\JetBrains",
+  ])("reports successful redirected XML without recording the source path (%s)", async (root) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => root)
+    writeWindowsQuota(ctx, root, 35, "2099-01-31T00:00:00Z")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(35)
+    expect(ctx.host.log.info.mock.calls).toEqual([["quota loaded from IDE quota XML"]])
+    const diagnostics = JSON.stringify([ctx.host.log.info.mock.calls, ctx.host.log.warn.mock.calls])
+    expect(diagnostics).not.toContain("Fixture User")
+    expect(diagnostics).not.toContain("Company Fixture")
+    expect(diagnostics).not.toContain("fixture-server")
+    expect(diagnostics).not.toContain("Fixture Share")
+  })
+
+  it.each([
+    ["listing", "D:/Company Fixture/Fixture User/Roaming/JetBrains", "JetBrains directory listing failed"],
+    ["reading", "\\\\fixture-server\\Fixture Share\\Fixture User\\JetBrains", "JetBrains quota XML read failed"],
+  ])("reports fallback after preferred %s failure without path or raw error text", async (operation, root, warning) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => root)
+    writeWindowsQuota(ctx, root, 35, "2099-01-31T00:00:00Z")
+    writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+    const sentinel = "synthetic-error-payload"
+    if (operation === "listing") {
+      const list = ctx.host.fs.listDir
+      ctx.host.fs.listDir = path => {
+        if (path === root) throw new Error(sentinel + ": " + root)
+        return list(path)
+      }
+    } else {
+      const read = ctx.host.fs.readText
+      ctx.host.fs.readText = path => {
+        if (path === root + XML_REL) throw new Error(sentinel + ": " + root)
+        return read(path)
+      }
+    }
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(75)
+    expect(ctx.host.log.warn.mock.calls).toEqual([[warning]])
+    expect(ctx.host.log.info.mock.calls).toEqual([["quota loaded from IDE quota XML"]])
+    const diagnostics = JSON.stringify([ctx.host.log.info.mock.calls, ctx.host.log.warn.mock.calls])
+    expect(diagnostics).not.toContain(sentinel)
+    expect(diagnostics).not.toContain("Fixture User")
+    expect(diagnostics).not.toContain("Company Fixture")
+    expect(diagnostics).not.toContain("fixture-server")
+    expect(diagnostics).not.toContain("Fixture Share")
+  })
+
+  it("does not fall back when redirected XML measures zero but the legacy copy has usage", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 0, "2099-01-31T00:00:00Z")
+    writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+    const read = vi.spyOn(ctx.host.fs, "readText")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(0)
+    expect(read).not.toHaveBeenCalledWith(LEGACY_ROAMING + XML_REL)
+  })
+
+  it.each(["valid", "malformed"])(
+    "reads a default known-folder path equivalent to the old home path only once (%s)",
+    async (kind) => {
+      const ctx = makeCtx()
+      ctx.app.platform = "windows"
+      ctx.host.fs.homeDir = "C:\\Users\\fixture"
+      const absolute = "c:/Users/fixture/AppData/Roaming/JetBrains"
+      ctx.host.fs.firstExistingAppSupport = vi.fn(() => absolute)
+      if (kind === "valid") writeWindowsQuota(ctx, absolute, 50, "2099-01-31T00:00:00Z")
+      else ctx.host.fs.writeText(absolute + XML_REL, "<invalid/>")
+      // The real host expands ~ to the same absolute directory. The fixture
+      // stores the absolute path; any legacy scan would be redundant.
+      const read = vi.spyOn(ctx.host.fs, "readText")
+      const list = vi.spyOn(ctx.host.fs, "listDir")
+      const plugin = await loadPlugin()
+      if (kind === "valid") expect(plugin.probe(ctx).lines.find(line => line.label === "Quota")?.used).toBe(50)
+      else expect(() => plugin.probe(ctx)).toThrow("quota data unavailable")
+      expect(ctx.host.fs.firstExistingAppSupport).toHaveBeenCalledExactlyOnceWith("JetBrains")
+      expect(read.mock.calls.filter(([path]) => path.endsWith(XML_REL))).toEqual([[absolute + XML_REL]])
+      expect(list.mock.calls.filter(([path]) => path.toLowerCase().endsWith("jetbrains"))).toEqual([[absolute]])
+    },
+  )
+
+  it.each([
+    { current: false }, { current: true }, { current: " " },
+    { current: [] }, { current: [25] }, { current: {} }, { current: { value: 25 } },
+  ])("does not treat an invalid preferred used value %j as quota", async ({ current }) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    ctx.host.fs.writeText(REDIRECTED_ROAMING + XML_REL, makeQuotaXml({
+      quotaInfo: { current, maximum: "100", until: "2099-01-31T00:00:00Z" },
+      nextRefill: null,
+    }))
+    writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(75)
+  })
+
+  it.each([
+    { current: 25, maximum: true },
+    { current: 25, maximum: [100] },
+    { creditsUsed: false, creditsMaximum: 100 },
+    { creditsAvailable: [], creditsMaximum: 100 },
+    { balanceLeft: " ", maximum: 100 },
+    { tariffQuota: { current: false, maximum: 100 } },
+    { tariffQuota: { current: false, maximum: 100 }, topUpQuota: { current: 0, maximum: 25 } },
+    { tariffQuota: { current: 25, maximum: [100] }, topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: { available: " ", maximum: 100 }, topUpQuota: { available: 25, maximum: 25 } },
+    { tariffQuota: { current: 25, maximum: 1e308 }, topUpQuota: { current: 0, maximum: 1e308 } },
+    { tariffQuota: true, topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: false, topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: [], topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: "bad", topUpQuota: { current: 1, maximum: 25 } },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: true },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: false },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: [] },
+    { tariffQuota: { current: 1, maximum: 25 }, topUpQuota: "bad" },
+  ])("does not treat coercible malformed preferred quota aliases as usable: %j", async (quotaInfo) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    ctx.host.fs.writeText(REDIRECTED_ROAMING + XML_REL, makeQuotaXml({ quotaInfo, nextRefill: null }))
+    writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(75)
+  })
+
+  it.each([
+    { quotaInfo: { current: 0, maximum: 100 }, expected: 0 },
+    { quotaInfo: { current: "0", maximum: "100" }, expected: 0 },
+    { quotaInfo: { available: 75, maximum: 100 }, expected: 25 },
+    { quotaInfo: { current: false, available: "75", maximum: "100" }, expected: 25 },
+    { quotaInfo: { creditsUsed: 0, creditsMaximum: 100 }, expected: 0 },
+    { quotaInfo: { creditsUsed: 20, creditsMaximum: 100, creditsAvailable: 80, tariffQuota: true, topUpQuota: [] }, expected: 20 },
+    { quotaInfo: { current: 0, maximum: 100, tariffQuota: [], topUpQuota: "bad" }, expected: 0 },
+    { quotaInfo: { maximum: 100, available: 75, tariffQuota: "bad", topUpQuota: true }, expected: 25 },
+    { quotaInfo: { tariffQuota: null, topUpQuota: { current: 25, maximum: 100 } }, expected: 25 },
+    { quotaInfo: { tariffQuota: { current: 25, maximum: 100 }, topUpQuota: null }, expected: 25 },
+    { quotaInfo: { tariffQuota: { available: "100", maximum: "100" } }, expected: 0 },
+    { quotaInfo: { tariffQuota: { current: 25, maximum: 100 }, topUpQuota: { maximum: 0 } }, expected: 25 },
+    { quotaInfo: { tariffQuota: { current: false, maximum: 100, available: 75 }, topUpQuota: { current: 0, maximum: 0 } }, expected: 25 },
+  ])("preserves measured or remaining-derived preferred numeric quota: %j", async ({ quotaInfo, expected }) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    ctx.host.fs.writeText(REDIRECTED_ROAMING + XML_REL, makeQuotaXml({ quotaInfo, nextRefill: null }))
+    writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+    const read = vi.spyOn(ctx.host.fs, "readText")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(expected)
+    expect(read).not.toHaveBeenCalledWith(LEGACY_ROAMING + XML_REL)
+  })
+
+  it("does not rank obsolete legacy XML over usable redirected Windows quota", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 25, "2099-01-31T00:00:00Z")
+    writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+    const read = vi.spyOn(ctx.host.fs, "readText")
+
+    const result = (await loadPlugin()).probe(ctx)
+    const quota = result.lines.find(line => line.label === "Quota")
+    expect(quota?.used).toBe(25)
+    expect(quota?.resetsAt).toBe("2099-01-31T00:00:00.000Z")
+    expect(read).not.toHaveBeenCalledWith(LEGACY_ROAMING + XML_REL)
+  })
+
+  it.each(["missing", "malformed", "unreadable", "unlistable"])(
+    "falls back to historical Windows XML when preferred XML is %s",
+    async (problem) => {
+      const ctx = makeCtx()
+      ctx.app.platform = "windows"
+      ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+      if (problem === "missing") {
+        ctx.host.fs.writeText(REDIRECTED_ROAMING + "/WebStorm2025.3/readme.txt", "fixture")
+      } else if (problem === "malformed") {
+        ctx.host.fs.writeText(REDIRECTED_ROAMING + XML_REL, "<invalid/>")
+      } else if (problem === "unreadable") {
+        writeWindowsQuota(ctx, REDIRECTED_ROAMING, 25, "2099-01-31T00:00:00Z")
+        const read = ctx.host.fs.readText
+        ctx.host.fs.readText = path => {
+          if (path === REDIRECTED_ROAMING + XML_REL) throw new Error("permission denied")
+          return read(path)
+        }
+      } else {
+        writeWindowsQuota(ctx, REDIRECTED_ROAMING, 25, "2099-01-31T00:00:00Z")
+        const list = ctx.host.fs.listDir
+        ctx.host.fs.listDir = path => {
+          if (path === REDIRECTED_ROAMING) throw new Error("permission denied")
+          return list(path)
+        }
+      }
+      writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+
+      const result = (await loadPlugin()).probe(ctx)
+      expect(result.lines.find(line => line.label === "Quota")?.used).toBe(75)
+      expect(ctx.host.fs.firstExistingAppSupport).toHaveBeenCalledExactlyOnceWith("JetBrains")
+    },
+  )
+
+  it.each(["absent", "null", "foreign", "throwing"])(
+    "uses legacy Windows XML if the known-folder resolver is %s",
+    async (kind) => {
+      const ctx = makeCtx()
+      ctx.app.platform = "windows"
+      if (kind === "absent") delete ctx.host.fs.firstExistingAppSupport
+      else ctx.host.fs.firstExistingAppSupport = vi.fn(() => {
+        if (kind === "throwing") throw new Error("fixture-path")
+        return kind === "foreign" ? "~/.config/JetBrains" : null
+      })
+      writeWindowsQuota(ctx, "~/.config/JetBrains", 10, "2099-05-31T00:00:00Z")
+      writeWindowsQuota(ctx, LEGACY_ROAMING, 75, "2099-02-28T00:00:00Z")
+
+      const result = (await loadPlugin()).probe(ctx)
+      expect(result.lines.find(line => line.label === "Quota")?.used).toBe(75)
+      if (kind === "throwing") {
+        expect(JSON.stringify(ctx.host.log.warn.mock.calls)).not.toContain("fixture-path")
+      }
+    },
+  )
+
+  it("keeps newer Local IDE log ranking with redirected Roaming XML", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 25, "2099-01-31T00:00:00Z")
+    ctx.host.fs.writeText(
+      "~/AppData/Local/JetBrains/WebStorm2025.3/log/idea.log",
+      '2099-02-01 10:00:00,000 INFO QuotaManager2Impl New quota info {"current":"30","maximum":"100","available":"70","until":"2099-02-28T00:00:00Z"}',
+    )
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(30)
+  })
+
+  it("retains usable preferred XML ahead of an older Local log", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 25, "2099-02-28T00:00:00Z")
+    ctx.host.fs.writeText(
+      "~/AppData/Local/JetBrains/WebStorm2025.3/log/idea.log",
+      '2099-01-01 10:00:00,000 INFO QuotaManager2Impl New quota info {"current":"90","maximum":"100","available":"10","until":"2099-01-31T00:00:00Z"}',
+    )
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(25)
+  })
+
+  it("retains existing Local log fallback when neither XML root has usable quota", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    ctx.host.fs.writeText(REDIRECTED_ROAMING + XML_REL, "<invalid/>")
+    ctx.host.fs.writeText(LEGACY_ROAMING + XML_REL, "<invalid/>")
+    ctx.host.fs.writeText(
+      "~/AppData/Local/JetBrains/WebStorm2025.3/log/idea.log",
+      '2099-01-01 10:00:00,000 INFO QuotaManager2Impl New quota info {"current":"65","maximum":"100","available":"35","until":"2099-01-31T00:00:00Z"}',
+    )
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(65)
+  })
+
+  it("leaves non-Windows XML discovery independent of the Windows known-folder resolver", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "linux"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => REDIRECTED_ROAMING)
+    writeWindowsQuota(ctx, "~/.config/JetBrains", 15, "2099-01-31T00:00:00Z")
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 85, "2099-02-28T00:00:00Z")
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(15)
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+  })
+
   it("continues gracefully when listDir throws", async () => {
     const ctx = makeCtx()
     ctx.host.fs.writeText(DARWIN_PATH, makeQuotaXml({
@@ -336,6 +664,21 @@ describe("jetbrains-ai-assistant plugin", () => {
     const result2 = plugin2.probe(ctx)
     const quota2 = result2.lines.find((line) => line.label === "Quota")
     expect(quota2 && quota2.periodDurationMs).toBe(4 * 7 * 24 * 60 * 60 * 1000)
+  })
+
+  it("uses roaming quota when live IDE RPC throws with the native log API", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    delete ctx.host.log.debug
+    ctx.host.fs.firstExistingAppSupport = () => REDIRECTED_ROAMING
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 35, "2099-01-31T00:00:00Z")
+    ctx.host.fs.writeText("~/.junie/instances/ide.json", JSON.stringify({ port: 54321, rpc_token: "fixture" }))
+    ctx.host.http.request.mockImplementation(() => { throw new Error("fixture RPC failure") })
+
+    const result = (await loadPlugin()).probe(ctx)
+
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(35)
+    expect(ctx.host.log.warn).toHaveBeenCalledWith("JetBrains IDE RPC probe failed")
   })
 
   it("prefers live IDE JSON-RPC over stale AIAssistantQuotaManager2.xml (#41)", async () => {
