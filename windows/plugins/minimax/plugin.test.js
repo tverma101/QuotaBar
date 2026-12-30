@@ -55,8 +55,32 @@ describe("minimax plugin", () => {
     )
   })
 
+  it.each([null, "  "])("does not borrow base regional API keys for an extra MiniMax account with %j", async key => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "minimax:work", baseProviderId: "minimax" }
+    ctx.util.providerApiKey = vi.fn(() => key)
+    setEnv(ctx, { MINIMAX_API_KEY: "fixture-machine-key", MINIMAX_CN_API_KEY: "fixture-machine-cn" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload()) })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved MiniMax API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("uses only the saved MiniMax key while preserving regional priority", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "minimax:work", baseProviderId: "minimax" }
+    ctx.util.providerApiKey = vi.fn(() => "fixture-saved-key")
+    setEnv(ctx, { MINIMAX_API_KEY: "fixture-machine-key", MINIMAX_CN_API_KEY: "fixture-machine-cn" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(successPayload()) })
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].url).toBe(CN_PRIMARY_USAGE_URL)
+    expect(ctx.host.http.request.mock.calls.every(([opts]) => opts.headers.Authorization === "Bearer fixture-saved-key")).toBe(true)
+  })
+
   it("uses MINIMAX_API_KEY for auth header", async () => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "minimax", baseProviderId: "minimax" }
     setEnv(ctx, { MINIMAX_API_KEY: "mini-key" })
     ctx.host.http.request.mockReturnValue({
       status: 200,
