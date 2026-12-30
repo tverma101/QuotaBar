@@ -1,11 +1,11 @@
 {
-  "version": "0.7.10-beta.8",
-  "notes": "QuotaBar 0.7.10-beta.8. Source: https://github.com/tverma101/QuotaBar/commit/623c085b8f127804e78d7d3803aad5b8f2a09dcb",
-  "pub_date": "2026-12-23T00:46:35Z",
+  "version": "0.7.10",
+  "notes": "QuotaBar 0.7.10. Release notes: https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10",
+  "pub_date": "2026-12-30T15:09:07Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUa0FoTDgwSXFaZlF1MUVDSXlJMitKOWg2dHZWNEdUbHNnZmJwNytwc2V4ejk1R1ZVMm1NS3JCWW9STzFwNHNvMGluUW53cWdlMGlRQmEwVTl2TnYyYnBiMUZMWFE4UEE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTg2NzExCWZpbGU6UXVvdGFCYXJfMC43LjEwLWJldGEuOF94NjQtc2V0dXAuZXhlClc1NlNDNFhJc25lYzV3QzNQVzVRMEh3T1lXajFxNDFjcnpOL3dCZTA1Rk9xMlJ3SGFjWjJidWIwNzUvS1dvWFo4M0owSXZLRGhaT0xzb2Z2bFJGUUJnPT0K",
-      "url": "https://raw.githubusercontent.com/tverma101/QuotaBar/1bb1956d501de07e156f9ca4abe070c71c2311cd/windows/quick-update/QuotaBar-x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUa0FoTDgwSXFaZlk4ZEF3ZkY5RmpYbEtSQ3VpVnhQU0tNLzZrNXBpOXhHQllkdGtVZCtPRC9hMnRJRzBNVDN1NldkQ09FWHRTdkdodWk1OVZEeTJzNjZZZjNielh3NEFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjQyMzI0CWZpbGU6UXVvdGFCYXJfMC43LjEwX3g2NC1zZXR1cC5leGUKR1M0UkpyZjl3REtpOTJrTmxyRjBCL2NzdjlnS1VhVXRpdGZBOEw1UlYyMkZ1eVlQdVppWVdWSE9ScGVVTDlFRmc1cmJEMnVkaktZb1FoMUswQWhvQVE9PQo=",
+      "url": "https://github.com/tverma101/QuotaBar/releases/download/v0.7.10/QuotaBar_0.7.10_x64-setup.exe"
     }
   }
 }
