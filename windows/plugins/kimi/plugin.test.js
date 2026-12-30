@@ -397,6 +397,31 @@ describe("kimi plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
   })
 
+  it.each([
+    [{limit:100,used:null,remaining:25},75],
+    [{limit:100,used:"",remaining:25},75],
+    [{limit:100,used:"  ",remaining:25},75],
+    [{limit:100,used:false,remaining:25},75],
+    [{limit:100,used:true,remaining:25},75],
+    [{limit:100,used:[],remaining:25},75],
+    [{limit:100,used:{},remaining:25},75],
+    [{limit:100,remaining:null},null],
+    [{limit:100,remaining:""},null],
+    [{limit:100,remaining:false},null],
+    [{limit:100,remaining:[]},null],
+    [{limit:100,used:0,remaining:25},0],
+    [{limit:"100",used:"0",remaining:"25"},0],
+    [{limit:100,remaining:0},100],
+    [{limit:100,remaining:"100"},0],
+  ])("distinguishes malformed fields from measured quota %#", async (detail, expected) => {
+    const ctx = makeCtx()
+    ctx.host.fs.writeText(CRED_PATH, JSON.stringify({ access_token:"fixture", refresh_token:"fixture", expires_at:Math.floor(Date.now()/1000)+3600 }))
+    ctx.host.http.request.mockReturnValue({status:200, bodyText:JSON.stringify({ limits:[{window:{duration:300,timeUnit:"TIME_UNIT_MINUTE"},detail}] })})
+    const { lines } = (await loadPlugin()).probe(ctx)
+    if (expected === null) expect(lines).toEqual([{type:"badge",label:"Status",text:"No usage data",color:"#a3a3a3"}])
+    else expect(lines.find(line => line.label === "Session")).toMatchObject({used:expected,limit:100})
+  })
+
   it("returns badge when no valid quota is available", async () => {
     const ctx = makeCtx()
     const nowSec = Math.floor(Date.now() / 1000)

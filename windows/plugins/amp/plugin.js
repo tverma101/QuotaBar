@@ -1,4 +1,5 @@
 (function () {
+  var PROVIDER_ID = "amp"
   var SECRETS_FILE = "~/.local/share/amp/secrets.json"
   var SECRETS_KEY = "apiKey@https://ampcode.com/"
   var API_URL = "https://ampcode.com/api/internal"
@@ -8,6 +9,14 @@
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return providerKey
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
+      throw "No saved Amp API key for this account."
+    }
+    var envKey = ctx.host.env.get("AMP_API_KEY")
+    if (typeof envKey === "string" && envKey.trim()) {
+      ctx.host.log.info("api key loaded from AMP_API_KEY")
+      return envKey.trim()
     }
     if (!ctx.host.fs.exists(SECRETS_FILE)) return null
     try {
@@ -176,5 +185,5 @@
     return { plan: plan, lines: lines }
   }
 
-  globalThis.__openusage_plugin = { id: "amp", probe: probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe: probe }
 })()
