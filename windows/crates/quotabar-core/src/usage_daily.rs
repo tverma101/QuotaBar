@@ -414,6 +414,32 @@ mod tests {
     }
 
     #[test]
+    fn day_key_normalization_rejects_malformed_without_panicking() {
+        assert_eq!(normalize_day_key(" 2026-05-01T12:00:00Z "), Some("2026-05-01".into()));
+        assert_eq!(normalize_day_key("20260502"), Some("2026-05-02".into()));
+        // Byte 10 falls inside the two-byte 'é'; slicing without the ASCII
+        // check used to panic while parsing a plugin date.
+        assert_eq!(normalize_day_key("2026-05-0é"), None);
+        assert_eq!(normalize_day_key("2026/05/01"), Some("2026-05-01".into()));
+        assert_eq!(normalize_day_key("not a date"), None);
+        // Impossible calendar dates are rejected instead of polluting history.
+        assert_eq!(normalize_day_key("2026-99-99"), None);
+        assert_eq!(normalize_day_key("20260230"), None);
+    }
+
+    #[test]
+    fn malformed_plugin_date_is_skipped_while_valid_days_ingest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let payload = r#"{"daily":[{"date":"2026-05-0é","totalTokens":50},{"date":"2026-05-01","totalTokens":100}]}"#;
+        ingest_json(dir.path(), "claude", payload).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].day_key, "2026-05-01");
+        assert_eq!(rows[0].total_tokens, Some(100));
+    }
+
+    #[test]
     fn ingest_upserts_daily_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_settings(dir.path(), true);

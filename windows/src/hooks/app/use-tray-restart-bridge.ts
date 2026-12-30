@@ -41,7 +41,7 @@ export function useTrayRestartBridge(
       if (cancelled) {
         unlisten()
       }
-    })()
+    })().catch((error) => console.error("Failed to listen for tray restart:", error))
     return () => {
       cancelled = true
       unlisten?.()

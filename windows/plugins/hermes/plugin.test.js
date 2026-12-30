@@ -109,3 +109,11 @@ it("emits a partial billion-token Today summary before model-level rows arrive",
   expect(probe(ctx).lines[0]).toMatchObject({ label: "Today", value: "~1.2B tokens", modelBreakdown: [] })
   db.close()
 })
+
+it("refuses extra accounts before reading machine-local history", () => {
+  const ctx = makeCtx()
+  ctx.account = { instanceId: "hermes:work", baseProviderId: "hermes" }
+  expect(() => probe(ctx)).toThrow(/Extra Hermes accounts/)
+  expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+  expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+})

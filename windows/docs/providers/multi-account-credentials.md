@@ -4,6 +4,8 @@ QuotaBar can track **more than one login per provider** (for example personal an
 
 **Scope (QuotaBar 1.3.1+):** every bundled provider except **Mock** supports **Add account** and **Set credentials** in Settings.
 
+Providers that read only this PC's local history or login (**Antigravity**, **Antigravity CLI**, **Freebuff**, **Hermes**, **JetBrains AI Assistant**, and **Muse Code**) do not support extra accounts. An extra account row for one of these providers shows an error and does not copy the local data.
+
 ## Storage and security
 
 | Layer | What happens |

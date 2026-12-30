@@ -3,7 +3,7 @@
   const LOCAL_HISTORY_MESSAGE =
     "No Antigravity CLI usage found yet. QuotaBar counts tokens from Antigravity's local conversation history."
   const PUBLIC_ACCOUNT_MESSAGE =
-    "Extra Antigravity accounts need Antigravity's Google sign-in, which Google's terms do not allow third-party apps to use."
+    "Extra Antigravity CLI accounts need Antigravity's Google sign-in, which Google's terms do not allow third-party apps to use."
 
   // --- Local conversation spend (native history scanner) ---
 

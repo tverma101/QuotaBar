@@ -326,11 +326,11 @@ impl RawUsage {
     fn subtracting(&self, previous: Option<&RawUsage>) -> RawUsage {
         let p = previous.cloned().unwrap_or_default();
         RawUsage {
-            input: (self.input - p.input).max(0),
-            cached: (self.cached - p.cached).max(0),
-            output: (self.output - p.output).max(0),
-            reasoning: (self.reasoning - p.reasoning).max(0),
-            total: (self.total - p.total).max(0),
+            input: self.input.saturating_sub(p.input).max(0),
+            cached: self.cached.saturating_sub(p.cached).max(0),
+            output: self.output.saturating_sub(p.output).max(0),
+            reasoning: self.reasoning.saturating_sub(p.reasoning).max(0),
+            total: self.total.saturating_sub(p.total).max(0),
         }
     }
 }
@@ -1128,6 +1128,81 @@ mod tests {
         assert!(rows[0].models.contains_key("gpt-reserve"));
         assert!(!rows[0].models.contains_key("gpt-5.6-luna"));
         assert!(rows[0].total_cost.unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn unpriced_models_keep_their_tokens_without_inventing_a_cost() {
+        let ts = DateTime::<Utc>::from_timestamp(1_774_947_200, 0).expect("ts");
+        let pricing = ModelPricing::from_bundled();
+        let unpriced = CodexEvent {
+            timestamp: ts,
+            model: "mystery-model-9".into(),
+            pricing_model: None,
+            input: 100,
+            cached: 20,
+            output: 50,
+            reasoning: 0,
+            total: 150,
+            is_fast: false,
+            is_ultrafast: false,
+        };
+        let priced = CodexEvent {
+            timestamp: ts,
+            model: "gpt-5.5".into(),
+            pricing_model: None,
+            input: 1000,
+            cached: 0,
+            output: 100,
+            reasoning: 0,
+            total: 1100,
+            is_fast: false,
+            is_ultrafast: false,
+        };
+        let rows = aggregate(&[unpriced.clone(), priced], ts, &pricing);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, 1250);
+        assert_eq!(rows[0].input_tokens, 1100);
+        assert_eq!(rows[0].output_tokens, 150);
+        assert!(rows[0].total_cost.unwrap_or(0.0) > 0.0);
+        assert_eq!(rows[0].models["mystery-model-9"].total_tokens, 150);
+        assert_eq!(rows[0].models["mystery-model-9"].total_cost, None);
+        assert_eq!(rows[0].models["gpt-5.5"].total_tokens, 1100);
+        assert!(rows[0].models["gpt-5.5"].total_cost.is_some());
+
+        let only = aggregate(&[unpriced], ts, &pricing);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].total_tokens, 150);
+        assert_eq!(only[0].total_cost, None);
+    }
+
+    #[test]
+    fn very_large_token_totals_add_without_panicking() {
+        let ts = DateTime::<Utc>::from_timestamp(1_774_947_200, 0).expect("ts");
+        let usage = json!({
+            "input_tokens": i32::MAX,
+            "output_tokens": i32::MAX,
+            "reasoning_output_tokens": i32::MAX
+        });
+        let raw = RawUsage::from_json(usage.as_object().unwrap());
+        assert_eq!(raw.total, i32::MAX);
+        let event = CodexEvent {
+            timestamp: ts,
+            model: "gpt-5.5".into(),
+            pricing_model: None,
+            input: i32::MAX,
+            cached: 0,
+            output: 1,
+            reasoning: 1,
+            total: i32::MAX,
+            is_fast: false,
+            is_ultrafast: false,
+        };
+        let rows = aggregate(&[event.clone(), event], ts, &ModelPricing::from_bundled());
+        let doubled = 2 * i64::from(i32::MAX);
+        assert_eq!(rows[0].total_tokens, doubled);
+        assert_eq!(rows[0].input_tokens, doubled);
+        assert_eq!(rows[0].output_tokens, 2);
+        assert_eq!(rows[0].models["gpt-5.5"].total_tokens, doubled);
     }
 
     #[test]

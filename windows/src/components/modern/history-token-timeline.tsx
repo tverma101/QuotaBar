@@ -6,7 +6,7 @@ import { PeriodSegments } from "@/components/modern/period-segments"
 import { SpendHero } from "@/components/modern/spend-hero"
 import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import type { UsageDailyRow } from "@/lib/usage-daily"
-import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
+import { formatCompactMoney, formatCountNumber, formatMoney, getEffectiveIntlLocale } from "@/lib/locale-format"
 import { formatCompactTokens } from "@/lib/usage-history-summary"
 import {
   TOKEN_TIMELINE_RANGES,
@@ -83,8 +83,21 @@ function anchorPosition(chart: HTMLElement, content: HTMLElement, anchor: Scroll
   return chart.scrollLeft + rect.left - viewportEdge(chart) + offset
 }
 
-const dateLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
-const monthYearLabel = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" })
+type DateLabels = { day: Intl.DateTimeFormat; monthYear: Intl.DateTimeFormat }
+const dateLabelsByLocale = new Map<string, DateLabels>()
+
+function dateLabels(): DateLabels {
+  const locale = getEffectiveIntlLocale()
+  let labels = dateLabelsByLocale.get(locale)
+  if (!labels) {
+    labels = {
+      day: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }),
+      monthYear: new Intl.DateTimeFormat(locale, { month: "short", year: "numeric" }),
+    }
+    dateLabelsByLocale.set(locale, labels)
+  }
+  return labels
+}
 
 const RANGE_CAPTION: Record<Exclude<TokenTimelineRange, "All Time">, string> = {
   "30 Days": "Last 30 Days",
@@ -95,8 +108,8 @@ const INFO_NOTE =
   "Dollar totals are estimates where a provider records no cost; known subtotals are shown when cost data is incomplete. Saturated token totals are lower bounds."
 
 function bucketLabel(bucket: TokenTimelineBucket): string {
-  const start = dateLabel.format(bucket.date)
-  const end = dateLabel.format(bucket.end)
+  const start = dateLabels().day.format(bucket.date)
+  const end = dateLabels().day.format(bucket.end)
   return start === end ? start : `${start} – ${end}`
 }
 
@@ -263,7 +276,7 @@ export function HistoryTokenTimeline({
   const rangeCaption =
     range === "All Time"
       ? timeline.firstUsageDayKey
-        ? `Since ${monthYearLabel.format(parseDayKey(timeline.firstUsageDayKey))}`
+        ? `Since ${dateLabels().monthYear.format(parseDayKey(timeline.firstUsageDayKey))}`
         : "All Time"
       : RANGE_CAPTION[range]
 
@@ -274,7 +287,7 @@ export function HistoryTokenTimeline({
   const legend = tokenTimelineRows(timeline, active, metric, (id) => colors.get(id) ?? adaptiveTotalSpendColor(id))
   const exact = [
     totals.cost ? `${totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}` : null,
-    totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${totals.tokens.value.toLocaleString()} tokens` : null,
+    totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${formatCountNumber(totals.tokens.value)} tokens` : null,
   ].filter((part) => part != null).join(" · ")
 
   const periodPicker = <PeriodSegments options={TOKEN_TIMELINE_RANGES} selected={range} onSelect={changeRange} />

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { setLocaleFormatContext } from "@/lib/locale-format"
 import { formatResetAbsoluteLabel, formatResetRelativeLabel, formatResetTooltipText, getTimeFormatter } from "@/lib/reset-tooltip"
 
 describe("reset-tooltip", () => {
@@ -66,6 +67,17 @@ describe("reset-tooltip", () => {
     }).format(Date.parse(resetsAtIso))
 
     expect(formatResetAbsoluteLabel(nowMs, resetsAtIso)).toBe(`Resets today at ${timeText}`)
+  })
+
+  it("formats absolute reset labels in the app language", () => {
+    setLocaleFormatContext({ appLocale: "de", displayCurrency: "auto" })
+    try {
+      const nowMs = new Date(2026, 1, 3, 0, 0, 0).getTime()
+      const resetsAtIso = new Date(2026, 1, 3, 12, 34, 0).toISOString()
+      expect(formatResetAbsoluteLabel(nowMs, resetsAtIso, "auto")).toBe("Resets today at 12:34")
+    } finally {
+      setLocaleFormatContext({ appLocale: "auto", displayCurrency: "auto" })
+    }
   })
 
   it("formats absolute reset labels with tomorrow context", () => {

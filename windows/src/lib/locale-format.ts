@@ -38,21 +38,66 @@ export function currencyFractionDigits(code: DisplayCurrencyCode): number {
   return ZERO_DECIMAL_CURRENCIES.has(code) ? 0 : 2
 }
 
+// NumberFormat construction is expensive and these run on every countdown tick
+// for every widget, so reuse one formatter per locale/options combination.
+const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>()
+
+export function getDateTimeFormatter(
+  options: Intl.DateTimeFormatOptions,
+  locale = getEffectiveIntlLocale(),
+  key = "",
+): Intl.DateTimeFormat {
+  const cacheKey = `${locale}|${key}|${JSON.stringify(options)}`
+  let formatter = dateTimeFormatCache.get(cacheKey)
+  if (!formatter) {
+    if (dateTimeFormatCache.size >= 256) dateTimeFormatCache.clear()
+    formatter = new Intl.DateTimeFormat(locale, options)
+    dateTimeFormatCache.set(cacheKey, formatter)
+  }
+  return formatter
+}
+
+const numberFormatCache = new Map<string, Intl.NumberFormat>()
+
+function getNumberFormat(
+  locale: string,
+  key: string,
+  options: Intl.NumberFormatOptions,
+): Intl.NumberFormat {
+  const cacheKey = `${locale}|${key}`
+  let formatter = numberFormatCache.get(cacheKey)
+  if (!formatter) {
+    if (numberFormatCache.size >= 256) numberFormatCache.clear()
+    formatter = new Intl.NumberFormat(locale, options)
+    numberFormatCache.set(cacheKey, formatter)
+  }
+  return formatter
+}
+
 export function formatCountNumber(value: number, locale?: string): string {
   if (!Number.isFinite(value)) return "0"
   const maximumFractionDigits = Number.isInteger(value) ? 0 : 2
-  return new Intl.NumberFormat(locale ?? getEffectiveIntlLocale(), {
-    maximumFractionDigits,
-  }).format(value)
+  return getNumberFormat(
+    locale ?? getEffectiveIntlLocale(),
+    `count:${maximumFractionDigits}`,
+    { maximumFractionDigits },
+  ).format(value)
 }
 
 export function formatFixedPrecisionNumber(value: number, locale?: string): string {
   if (!Number.isFinite(value)) return "0"
-  const fractionDigits = Number.isInteger(value) ? 0 : 2
-  return new Intl.NumberFormat(locale ?? getEffectiveIntlLocale(), {
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-  }).format(value)
+  return formatNumberWithDigits(value, Number.isInteger(value) ? 0 : 2, locale)
+}
+
+/** Fixed-decimal count in the active (or given) locale, e.g. Token Speed values. */
+export function formatNumberWithDigits(value: number, fractionDigits: number, locale?: string): string {
+  if (!Number.isFinite(value)) return "0"
+  const digits = Math.max(0, Math.min(20, Math.trunc(fractionDigits)))
+  return getNumberFormat(
+    locale ?? getEffectiveIntlLocale(),
+    `digits:${digits}`,
+    { minimumFractionDigits: digits, maximumFractionDigits: digits },
+  ).format(value)
 }
 
 /**
@@ -77,7 +122,7 @@ export function formatMoney(
     value = convertFromUsd(amount, target)
   }
   const fractionDigits = currencyFractionDigits(target)
-  return new Intl.NumberFormat(locale, {
+  return getNumberFormat(locale, `money:${target}`, {
     style: "currency",
     currency: target,
     minimumFractionDigits: fractionDigits,
@@ -92,7 +137,7 @@ export function formatCompactMoney(usd: number): string {
   const currency = isExchangeRateAvailable(requested) ? requested : "USD"
   const value = currency === "USD" ? usd : convertFromUsd(usd, currency)
   if (Math.abs(value) < 1_000) return formatMoney(usd, { sourceCurrency: "USD" })
-  return new Intl.NumberFormat(getEffectiveIntlLocale(), {
+  return getNumberFormat(getEffectiveIntlLocale(), `compact:${currency}`, {
     style: "currency",
     currency,
     notation: "compact",

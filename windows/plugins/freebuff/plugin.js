@@ -313,6 +313,10 @@
   }
 
   function probe(ctx) {
+    var providerAccount = ctx.account
+    if (providerAccount && providerAccount.instanceId !== providerAccount.baseProviderId) {
+      throw "Extra Freebuff accounts need a separate Freebuff login. QuotaBar reads this PC's Freebuff history."
+    }
     var token = loadToken(ctx)
     var result = { plan: null, lines: [] }
     var fs = ctx.host.fs

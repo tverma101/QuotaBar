@@ -135,11 +135,11 @@ export function ProviderCard({
   iconUrl,
   onTitleClick,
 }: ProviderCardProps) {
-  const cooldownRemainingMs = useMemo(() => {
-    if (!lastManualRefreshAt) return 0
-    const remaining = REFRESH_COOLDOWN_MS - (Date.now() - lastManualRefreshAt)
-    return remaining > 0 ? remaining : 0
-  }, [lastManualRefreshAt])
+  // Recompute on every render: `now` ticks while the cooldown runs, so the
+  // ticker interval and retry state stay current as the cooldown expires.
+  const cooldownRemainingMs = lastManualRefreshAt
+    ? Math.max(0, REFRESH_COOLDOWN_MS - (Date.now() - lastManualRefreshAt))
+    : 0
 
   // Filter lines based on scope - match by label since runtime lines can differ from manifest
   const overviewLabels = useMemo(
@@ -191,18 +191,25 @@ export function ProviderCard({
   const hasStaleData = lastUpdatedAt != null || filteredLines.length > 0
   const isRefreshingWithData = loading && hasStaleData
 
+  // Read the clock once per refresh. A value derived from Date.now() on every render
+  // restarts the ticker, which renders again.
+  const inFiniteCooldown = cooldownRemainingMs > 0 && !hasResetCountdown
+  const cooldownStopMs = useMemo(
+    () => inFiniteCooldown && lastManualRefreshAt
+      ? Math.max(0, REFRESH_COOLDOWN_MS - (Date.now() - lastManualRefreshAt))
+      : null,
+    [inFiniteCooldown, lastManualRefreshAt],
+  )
   const tickerIntervalMs = cooldownRemainingMs > 0 ? 1000 : 30_000
 
   const now = useNowTicker({
     enabled: cooldownRemainingMs > 0 || hasResetCountdown,
     intervalMs: tickerIntervalMs,
-    stopAfterMs: cooldownRemainingMs > 0 && !hasResetCountdown ? cooldownRemainingMs : null,
+    stopAfterMs: cooldownStopMs,
     resetKey: lastManualRefreshAt,
   })
 
-  const inCooldown = lastManualRefreshAt
-    ? now - lastManualRefreshAt < REFRESH_COOLDOWN_MS
-    : false
+  const inCooldown = cooldownRemainingMs > 0
 
   const visibleLinks = useMemo(
     () =>
@@ -252,10 +259,8 @@ export function ProviderCard({
 
   // Format remaining cooldown time as "Xm Ys"
   const formatRemainingTime = () => {
-    if (!lastManualRefreshAt) return ""
-    const remainingMs = REFRESH_COOLDOWN_MS - (now - lastManualRefreshAt)
-    if (remainingMs <= 0) return ""
-    const totalSeconds = Math.ceil(remainingMs / 1000)
+    if (cooldownRemainingMs <= 0) return ""
+    const totalSeconds = Math.ceil(cooldownRemainingMs / 1000)
     const minutes = Math.floor(totalSeconds / 60)
     const seconds = totalSeconds % 60
     if (minutes > 0) {
@@ -946,6 +951,8 @@ function MetricLineRenderer({
         ? line.used
         : Math.max(0, line.limit - line.used)
     const percent = Math.round(clamp01(shownAmount / line.limit) * 10000) / 100
+    // The hot glow warns about high usage, not about a long remaining bar.
+    const mostlyUsed = clamp01(line.used / line.limit) >= 0.85
     const leftSuffix = displayMode === "left" ? " left" : ""
 
     const primaryText =
@@ -1039,6 +1046,7 @@ function MetricLineRenderer({
           indicatorColor={line.color}
           markerValue={paceMarkerValue}
           refreshing={refreshing}
+          hot={mostlyUsed}
         />
         <div className="flex justify-between items-center mt-1.5">
           <span className="text-xs text-muted-foreground tabular-nums">

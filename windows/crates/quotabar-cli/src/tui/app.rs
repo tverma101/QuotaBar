@@ -2,7 +2,7 @@
 
 use std::io::{stdin, stdout, IsTerminal, Stdout};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,7 +86,9 @@ async fn run_probe_with_timeout(
 
 enum ProbeMsg {
     Progress { current: usize, total: usize },
-    Done(usize, PluginOutput, bool),
+    Done(usize, PluginOutput),
+    /// Sent only after every `Done` in the current batch was queued.
+    BatchComplete,
 }
 
 fn tui_trace(debug: bool, msg: &str) {
@@ -171,6 +173,65 @@ fn probe_error_output(plugin: &LoadedPlugin, message: String) -> PluginOutput {
     }
 }
 
+/// Probe every selected provider with at most `MAX_PARALLEL_PROBES` probes in
+/// flight (same cap as `list` / `probe` / the desktop coordinator). Positions
+/// stay in selection order, so results map back to `state.outputs`.
+fn spawn_probe_batch(
+    handle: &tokio::runtime::Handle,
+    tx: Sender<ProbeMsg>,
+    plugins: Arc<Vec<LoadedPlugin>>,
+    selected_indices: Vec<usize>,
+    app_data: PathBuf,
+    version: String,
+) {
+    let total = selected_indices.len();
+    if total == 0 {
+        return;
+    }
+    let selected_indices = Arc::new(selected_indices);
+    let next = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let worker_count = total.min(crate::batch_probe::MAX_PARALLEL_PROBES);
+    for _ in 0..worker_count {
+        let tx = tx.clone();
+        let plugins = Arc::clone(&plugins);
+        let selected_indices = Arc::clone(&selected_indices);
+        let app_data = app_data.clone();
+        let version = version.clone();
+        let next = Arc::clone(&next);
+        let finished = Arc::clone(&finished);
+        handle.spawn(async move {
+            loop {
+                let pos = next.fetch_add(1, Ordering::SeqCst);
+                if pos >= total {
+                    break;
+                }
+                let idx = selected_indices[pos];
+                let _ = tx.send(ProbeMsg::Progress {
+                    current: pos + 1,
+                    total,
+                });
+                let plugin_for_err = plugins[idx].clone();
+                let out = run_probe_with_timeout(
+                    Arc::clone(&plugins),
+                    idx,
+                    app_data.clone(),
+                    version.clone(),
+                    plugin_for_err,
+                )
+                .await;
+                if tx.send(ProbeMsg::Done(pos, out)).is_err() {
+                    break;
+                }
+                // Queue BatchComplete only after every worker queued its Done.
+                if finished.fetch_add(1, Ordering::SeqCst) + 1 == total {
+                    let _ = tx.send(ProbeMsg::BatchComplete);
+                }
+            }
+        });
+    }
+}
+
 fn spawn_initial_probe_batch(
     handle: &tokio::runtime::Handle,
     tx: Sender<ProbeMsg>,
@@ -179,22 +240,7 @@ fn spawn_initial_probe_batch(
     app_data: PathBuf,
     version: String,
 ) {
-    let n = selected_indices.len();
-    handle.spawn(async move {
-        for (pos, &idx) in selected_indices.iter().enumerate() {
-            let _ = tx.send(ProbeMsg::Progress {
-                current: pos + 1,
-                total: n,
-            });
-            let plugin_for_err = plugins[idx].clone();
-            let plugins_c = Arc::clone(&plugins);
-            let app_data = app_data.clone();
-            let version = version.clone();
-            let out = run_probe_with_timeout(plugins_c, idx, app_data, version, plugin_for_err).await;
-            let is_last = pos + 1 == n;
-            let _ = tx.send(ProbeMsg::Done(pos, out, is_last));
-        }
-    });
+    spawn_probe_batch(handle, tx, plugins, selected_indices, app_data, version);
 }
 
 pub fn run(
@@ -290,12 +336,23 @@ pub fn run(
 
     enable_raw_mode().context("enable_raw_mode")?;
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen, Hide).context("enter alternate screen")?;
+    if let Err(error) = execute!(out, EnterAlternateScreen, Hide) {
+        let _ = disable_raw_mode();
+        return Err(anyhow::anyhow!("Could not enter alternate screen: {error}"));
+    }
+    crate::panic_hook::set_interactive(true);
     if state.config.mouse {
-        execute!(out, EnableMouseCapture)?;
+        let _ = execute!(out, EnableMouseCapture);
     }
     let backend = CrosstermBackend::new(out);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = match Terminal::new(backend) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            crate::panic_hook::set_interactive(false);
+            crate::panic_hook::restore_terminal();
+            return Err(anyhow::anyhow!("Could not create the dashboard terminal: {error}"));
+        }
+    };
     let mut tick = Instant::now();
     let mut layout_ratios = normalize_ratios(config.pane_ratios);
 
@@ -320,7 +377,13 @@ pub fn run(
         let _ = execute!(term_out, DisableMouseCapture);
     }
     let _ = execute!(term_out, LeaveAlternateScreen, Show);
-    disable_raw_mode()?;
+    let raw_mode_result = disable_raw_mode();
+    crate::panic_hook::set_interactive(false);
+    // Dropping the runtime would wait for a timed-out probe still running in
+    // `spawn_blocking`; quit immediately instead.
+    drop(handle);
+    rt.shutdown_background();
+    raw_mode_result?;
     result
 }
 
@@ -406,7 +469,9 @@ fn run_inner(
     tui_debug: bool,
 ) -> Result<()> {
     let mut scroll_detail: u16 = 0;
-    let mut sys = sysinfo::System::new_all();
+    // Only CPU and memory totals are read, so avoid loading processes, disks,
+    // networks and components that `new_all()` would scan at startup.
+    let mut sys = sysinfo::System::new();
 
     loop {
         if shutdown.load(Ordering::SeqCst) {
@@ -420,25 +485,30 @@ fn run_inner(
                 ProbeMsg::Progress { current, total } => {
                     state.probe_progress = Some((current, total));
                 }
-                ProbeMsg::Done(i, out, is_last) => {
+                ProbeMsg::Done(i, out) => {
                     if i < state.outputs.len() {
-                        let m = NormalizedMetricsMapper::from_output(&out);
-                        if i < state.rings.len() {
-                            state.rings[i].push_percent(m.primary_percent);
-                        }
-                        if state.config.persist_history {
-                            let rec = crate::history::record_from_output(&out, chrono::Utc::now());
-                            let _ = crate::history::append_jsonl(&rec);
+                        // Failed probes keep the error card on screen, but must not
+                        // add a fake 0% point to the sparkline or history file.
+                        if quotabar_core::limits_export::probe_error_message(&out).is_none() {
+                            let m = NormalizedMetricsMapper::from_output(&out);
+                            if i < state.rings.len() {
+                                state.rings[i].push_percent(m.primary_percent);
+                            }
+                            if state.config.persist_history {
+                                let rec =
+                                    crate::history::record_from_output(&out, chrono::Utc::now());
+                                let _ = crate::history::append_jsonl(&rec);
+                            }
                         }
                         state.outputs[i] = out;
                         state.last_probe[i] = Some(Instant::now());
                     }
-                    if is_last {
-                        state.probe_busy = false;
-                        state.refreshing = false;
-                        state.probe_progress = None;
-                        state.initial_load_complete = true;
-                    }
+                }
+                ProbeMsg::BatchComplete => {
+                    state.probe_busy = false;
+                    state.refreshing = false;
+                    state.probe_progress = None;
+                    state.initial_load_complete = true;
                 }
             }
         }
@@ -594,9 +664,19 @@ fn handle_terminal_event(
                 KeyCode::Tab => state.cycle_pane(),
                 KeyCode::Char('p') | KeyCode::Char('P') => {
                     state.config.low_power_mode = !state.config.low_power_mode;
-                    let _ = state.config.save_to(&state.config_path);
-                    state.status_msg =
-                        Some(format!("Low-power: {}", state.config.low_power_mode));
+                    let save_error = state.config.save_to(&state.config_path).err();
+                    if let Some(error) = &save_error {
+                        log::warn!("Could not save config: {error:#}");
+                    }
+                    state.status_msg = Some(format!(
+                        "Low-power: {}{}",
+                        state.config.low_power_mode,
+                        if save_error.is_some() {
+                            " (not saved)"
+                        } else {
+                            ""
+                        }
+                    ));
                 }
                 KeyCode::Char('r') | KeyCode::Char('R') => {
                     spawn_full_probe(
@@ -715,8 +795,21 @@ fn poll_config_reload(state: &mut AppState) {
         return;
     };
     if state.config_path_mtime != Some(mtime) {
-        state.config = CliConfig::load_from_path(path);
         state.config_path_mtime = Some(mtime);
+        match CliConfig::try_load_from_path(path) {
+            Ok(Some(mut fresh)) => {
+                // Keep CLI flags (--theme, --refresh-sec, --no-mouse) active after a reload.
+                fresh.overrides = state.config.overrides.clone();
+                fresh.apply_session_overrides();
+                state.config = fresh;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // Keep the working settings instead of silently reverting to defaults.
+                log::warn!("Ignoring config reload: {error}");
+                state.status_msg = Some("Config error: keeping previous settings".into());
+            }
+        }
     }
 }
 
@@ -745,7 +838,6 @@ fn maybe_schedule_probe(
             tx,
             handle,
         );
-        state.last_full_probe = now;
         return;
     }
 
@@ -769,7 +861,8 @@ fn maybe_schedule_probe(
             });
             let out =
                 run_probe_with_timeout(plugins_block, idx, app_data, version, plugin_for_err).await;
-            let _ = tx.send(ProbeMsg::Done(i, out, true));
+            let _ = tx.send(ProbeMsg::Done(i, out));
+            let _ = tx.send(ProbeMsg::BatchComplete);
         });
     }
 }
@@ -786,30 +879,17 @@ fn spawn_full_probe(
     if state.probe_busy {
         return;
     }
+    state.last_full_probe = Instant::now();
     state.probe_busy = true;
     state.refreshing = true;
-    let plugins = Arc::clone(plugins);
-    let app_data = app_data.clone();
-    let version = version.to_string();
-    let indices = selected_indices.to_vec();
-    let tx = tx.clone();
-    let n = indices.len();
-    handle.spawn(async move {
-        for (pos, &idx) in indices.iter().enumerate() {
-            let _ = tx.send(ProbeMsg::Progress {
-                current: pos + 1,
-                total: n,
-            });
-            let plugin_for_err = plugins[idx].clone();
-            let plugins_block = Arc::clone(&plugins);
-            let app_data = app_data.clone();
-            let version = version.clone();
-            let out =
-                run_probe_with_timeout(plugins_block, idx, app_data, version, plugin_for_err).await;
-            let is_last = pos + 1 == n;
-            let _ = tx.send(ProbeMsg::Done(pos, out, is_last));
-        }
-    });
+    spawn_probe_batch(
+        handle,
+        tx.clone(),
+        Arc::clone(plugins),
+        selected_indices.to_vec(),
+        app_data.clone(),
+        version.to_string(),
+    );
 }
 
 fn draw_header(f: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
@@ -1091,6 +1171,81 @@ fn draw_help_modal(f: &mut Frame, r: Rect, theme: &Theme) {
     .style(Style::default().fg(theme.fg))
     .wrap(Wrap { trim: true });
     f.render_widget(help, inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_batch_runs_every_provider_once_then_completes() {
+        let plugin_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/mock");
+        let plugin = quotabar_core::plugin_engine::manifest::load_single_plugin(&plugin_dir)
+            .expect("load mock plugin");
+        let total = 5usize;
+        let plugins = Arc::new(vec![plugin; total]);
+        let app_data = std::env::temp_dir().join(format!(
+            "quotabar-cli-tui-batch-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let (tx, rx) = mpsc::channel();
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        spawn_probe_batch(
+            rt.handle(),
+            tx,
+            plugins,
+            (0..total).collect(),
+            app_data.clone(),
+            "test".into(),
+        );
+        let mut done_positions = Vec::new();
+        let mut saw_complete = false;
+        while !saw_complete {
+            match rx.recv_timeout(Duration::from_secs(30)).expect("probe batch message") {
+                ProbeMsg::Progress { total: t, .. } => assert_eq!(t, total),
+                ProbeMsg::Done(pos, out) => {
+                    assert_eq!(out.provider_id, "mock");
+                    done_positions.push(pos);
+                }
+                ProbeMsg::BatchComplete => {
+                    saw_complete = true;
+                }
+            }
+        }
+        done_positions.sort_unstable();
+        assert_eq!(done_positions, (0..total).collect::<Vec<_>>());
+        rt.shutdown_background();
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
+    #[test]
+    fn normalize_ratios_always_sums_to_100_and_keeps_minimums() {
+        let cases = [
+            [0, 0, 0],
+            [1, 1, 1],
+            [0, 0, 100],
+            [u16::MAX, u16::MAX, u16::MAX],
+            [80, 15, 5],
+            [50, 500, 50],
+            [22, 48, 30],
+        ];
+        for ratios in cases {
+            let out = normalize_ratios(ratios);
+            assert_eq!(
+                out.iter().map(|&v| v as u32).sum::<u32>(),
+                100,
+                "{ratios:?} -> {out:?}"
+            );
+            assert!(
+                out.iter().all(|&v| v >= MIN_PANE_PCT),
+                "{ratios:?} -> {out:?}"
+            );
+        }
+    }
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

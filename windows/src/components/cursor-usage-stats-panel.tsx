@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -66,9 +66,11 @@ export function CursorUsageStatsPanel({
   const [data, setData] = useState<UsageStatsPayload | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const requestSeq = useRef(0)
 
   const load = useCallback(async () => {
     if (!isTauri()) return
+    const seq = ++requestSeq.current
     const range = presetRange(preset)
     setLoading(true)
     setError(null)
@@ -80,18 +82,24 @@ export function CursorUsageStatsPanel({
         until: range.until,
         group,
       })
+      if (seq !== requestSeq.current) return
       setData(result)
     } catch (e) {
+      if (seq !== requestSeq.current) return
       console.error("query_cursor_usage_stats:", e)
       setData(null)
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setLoading(false)
+      if (seq === requestSeq.current) setLoading(false)
     }
   }, [pluginId, instanceId, preset, group])
 
   useEffect(() => {
     void load()
+    return () => {
+      // Ignore results that arrive after the panel closes or the filters change.
+      requestSeq.current += 1
+    }
   }, [load])
 
   if (!isTauri()) return null

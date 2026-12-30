@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/tooltip"
 import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import { useRetainedSpend } from "@/hooks/app/use-retained-spend"
-import { formatMoney } from "@/lib/locale-format"
+import { formatMoney, formatNumberWithDigits } from "@/lib/locale-format"
 import type { PluginOutput } from "@/lib/plugin-types"
 import { saveShowTotalSpend } from "@/lib/settings"
 import { retainedSpendDays, SPEND_PERIOD_SLOTS, type SpendPeriodSlot } from "@/lib/spend-periods"
@@ -75,7 +75,7 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
   }
   const exact = [
     totals.cost ? `${totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}` : null,
-    totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${Math.round(totals.tokens.value).toLocaleString()} tokens` : null,
+    totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${formatNumberWithDigits(Math.round(totals.tokens.value), 0)} tokens` : null,
     total.slices.some((slice) => slice.estimated) ? "Estimated from local logs" : null,
   ].filter((part) => part != null).join(" · ")
 

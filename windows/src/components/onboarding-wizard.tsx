@@ -17,7 +17,7 @@ type OnboardingWizardProps = {
 
 type Step = "welcome" | "layout"
 
-export function OnboardingWizard({ onComplete, onSkip: _onSkip }: OnboardingWizardProps) {
+export function OnboardingWizard({ onComplete, onSkip }: OnboardingWizardProps) {
   const { t } = useTranslation()
   const { uiLayoutOptions } = useTranslatedSettingsOptions()
   const [step, setStep] = useState<Step>("welcome")
@@ -48,7 +48,7 @@ export function OnboardingWizard({ onComplete, onSkip: _onSkip }: OnboardingWiza
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => finish(DEFAULT_UI_LAYOUT)}
+                onClick={onSkip}
                 className="w-full sm:w-auto"
               >
                 {t("common.skip")}
@@ -103,7 +103,7 @@ export function OnboardingWizard({ onComplete, onSkip: _onSkip }: OnboardingWiza
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => finish(DEFAULT_UI_LAYOUT)}
+                onClick={onSkip}
                 className="w-full sm:w-auto"
               >
                 {t("common.skip")}
