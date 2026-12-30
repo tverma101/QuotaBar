@@ -1,3 +1,4 @@
+import { useSettingsSaveStore } from "@/stores/settings-save-store";
 import type { LocalModelName } from "@/stores/model-name-store";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { parseSpeedPeriod, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
@@ -368,7 +369,11 @@ function saveSettings(changes: readonly SettingChange[] | (() => Promise<readonl
       throw failure;
     }
   });
-  pendingSettingsWrite = operation.catch(() => {});
+  // Most callers only log a rejection, so the panel reports it from here.
+  pendingSettingsWrite = operation.then(
+    () => useSettingsSaveStore.getState().setFailed(false),
+    () => useSettingsSaveStore.getState().setFailed(true),
+  );
   return operation;
 }
 

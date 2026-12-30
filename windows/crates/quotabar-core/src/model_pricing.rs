@@ -14,6 +14,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 #[path = "pricing_live.rs"]
 mod live;
 pub use live::enable_live_pricing;
+pub(crate) use live::write_atomic;
 
 #[path = "pricing_fallback.rs"]
 mod fallback;

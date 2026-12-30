@@ -1,3 +1,4 @@
+import { useSettingsSaveStore } from "@/stores/settings-save-store"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   DEFAULT_AUTO_UPDATE_INTERVAL,
@@ -217,9 +218,13 @@ describe("settings", () => {
     await Promise.resolve()
     expect(storeSaveMock).toHaveBeenCalledTimes(1)
     expect(storeState.has("themeMode")).toBe(false)
+    const reported: boolean[] = []
+    const stop = useSettingsSaveStore.subscribe((state) => reported.push(state.failed))
     rejectSave(new Error("disk full"))
     await failed
     await independent
+    await vi.waitFor(() => expect(reported).toEqual([true, false]))
+    stop()
     expect(flushes.every((flush) => flush.plugins === previous)).toBe(true)
     expect(flushes.at(-1)).toMatchObject({ plugins: previous, themeMode: "dark" })
   })
