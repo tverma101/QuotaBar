@@ -31,7 +31,7 @@ pub enum CodexRouterScanResult {
     Incomplete,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RouterEvent {
     pub timestamp: f64,
     pub model: Arc<str>,
@@ -49,6 +49,8 @@ pub struct RouterEvent {
     pub account_id: Option<Arc<str>>,
     pub account_fingerprint: Option<Arc<str>>,
     pub service_tier: Option<Arc<str>>,
+    pub(crate) effort: Option<Arc<str>>,
+    pub(crate) request_id: Option<Arc<str>>,
     pub valid_status: bool,
     pub valid_timestamp: bool,
     pub valid_model: bool,
@@ -59,7 +61,7 @@ pub struct RouterEvent {
 }
 
 impl RouterEvent {
-    fn is_malformed(&self) -> bool {
+    pub(super) fn is_malformed(&self) -> bool {
         !self.valid_status
             || !self.valid_timestamp
             || !self.valid_model
@@ -67,7 +69,7 @@ impl RouterEvent {
             || !self.valid_provider
     }
 
-    fn is_success(&self) -> bool {
+    pub(super) fn is_success(&self) -> bool {
         self.valid_status && (200..300).contains(&self.status)
     }
 
@@ -156,6 +158,8 @@ impl crate::scan::Record for RouterEvent {
         w.opt_str(self.account_id.as_deref());
         w.opt_str(self.account_fingerprint.as_deref());
         w.opt_str(self.service_tier.as_deref());
+        w.opt_str(self.effort.as_deref());
+        w.opt_str(self.request_id.as_deref());
     }
 
     fn decode(r: &mut crate::scan::Reader<'_>) -> Option<Self> {
@@ -205,6 +209,8 @@ impl crate::scan::Record for RouterEvent {
             account_id: r.opt_str()?,
             account_fingerprint: r.opt_str()?,
             service_tier: r.opt_str()?,
+            effort: r.opt_str()?,
+            request_id: r.opt_str()?,
         })
     }
 }
@@ -219,7 +225,7 @@ struct RouterParser {
 impl LineParser for RouterParser {
     type Item = RouterEvent;
     type State = ();
-    const LAYOUT: u32 = 5;
+    const LAYOUT: u32 = 6;
 
     fn wants(&self, line: &[u8]) -> bool {
         line.iter()
@@ -279,7 +285,9 @@ impl LineParser for RouterParser {
     }
 }
 
-fn parse_event(object: &serde_json::Map<String, Value>) -> Result<RouterEvent, LineError> {
+pub(super) fn parse_event(
+    object: &serde_json::Map<String, Value>,
+) -> Result<RouterEvent, LineError> {
     let string = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_string);
     let number = |key: &str| object.get(key).and_then(Value::as_f64);
     let integer = |key: &str| {
@@ -375,6 +383,12 @@ fn parse_event(object: &serde_json::Map<String, Value>) -> Result<RouterEvent, L
             .map(|value| Arc::<str>::from(value.trim()))
             .filter(|value| !value.is_empty()),
         service_tier: service_tier.map(Arc::from),
+        effort: string("reasoningEffort")
+            .filter(|value| value.len() <= 32)
+            .map(Arc::from),
+        request_id: string("requestId")
+            .filter(|value| !value.is_empty() && value.len() <= 180)
+            .map(Arc::from),
         valid_status,
         valid_timestamp: timestamp.is_some(),
         valid_model: object.get("model").map_or(true, Value::is_string),
@@ -413,6 +427,7 @@ struct PersistedRouterFold {
     oldest_in_window: Option<f64>,
     next_future: Option<f64>,
     result: Option<LogUsageScan>,
+    recent_quota_events: Option<Arc<Vec<RouterEvent>>>,
 }
 
 fn router_fold_store_key(key: &FoldKey, ledgers: &[PathBuf]) -> String {
@@ -433,7 +448,7 @@ fn router_fold_store_key(key: &FoldKey, ledgers: &[PathBuf]) -> String {
         .take(12)
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("codex-router-fold-v1:{hex}")
+    format!("codex-router-fold-v2:{hex}")
 }
 
 fn router_fold_fingerprint(
@@ -487,7 +502,7 @@ fn router_opencode_store_key(ledgers: &[PathBuf], retention_days: usize) -> Stri
         .take(12)
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("codex-router-opencode-v1:{hex}")
+    format!("codex-router-opencode-v2:{hex}")
 }
 
 fn encode_opencode_projection(
@@ -520,6 +535,7 @@ struct CachedFold {
     oldest_in_window: Option<f64>,
     next_future: Option<f64>,
     result: Option<LogUsageScan>,
+    recent_quota_events: Option<Arc<Vec<RouterEvent>>>,
 }
 
 pub struct CodexRouterScanner {
@@ -675,6 +691,24 @@ impl CodexRouterScanner {
         )
     }
 
+    pub(super) fn recent_quota_events(
+        &self,
+        account: &str,
+        allows_unscoped_events: bool,
+        days: usize,
+        now: f64,
+    ) -> Option<Arc<Vec<RouterEvent>>> {
+        let key = FoldKey {
+            identity: Some(account.to_lowercase()),
+            allows_unscoped_events,
+            days: days.max(1),
+        };
+        let cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+        let fold = cache.get(&key)?;
+        (now >= fold.observed_at).then_some(())?;
+        fold.recent_quota_events.clone()
+    }
+
     pub fn scan_result(
         &self,
         account_identity_key: Option<&str>,
@@ -752,6 +786,7 @@ impl CodexRouterScanner {
                                 oldest_in_window: persisted.oldest_in_window,
                                 next_future: persisted.next_future,
                                 result: persisted.result.clone(),
+                                recent_quota_events: persisted.recent_quota_events,
                             },
                         );
                         return CodexRouterScanResult::Complete(persisted.result);
@@ -781,6 +816,7 @@ impl CodexRouterScanner {
         let mut saw_rows = false;
         let mut oldest_in_window: Option<f64> = None;
         let mut next_future: Option<f64> = None;
+        let mut quota_events = Vec::new();
         for file in &parsed {
             for event in file.iter() {
                 if cancel.is_cancelled() {
@@ -800,6 +836,21 @@ impl CodexRouterScanner {
                 }
                 if !event.is_success() {
                     continue;
+                }
+                if quota_events.len() <= crate::limit_speed::MAX_EVENTS
+                    && event.timestamp >= now - crate::limit_speed::LOOKBACK
+                    && event.timestamp <= now
+                    && event.provider.as_ref() == "openai"
+                    && !is_hosted_gateway_model(&event.model)
+                    && (belongs_to_account(
+                        event,
+                        expected_fingerprint.as_deref(),
+                        expected_account_id,
+                        &aliases,
+                        false,
+                    ) || (event.account_id.is_none() && event.account_fingerprint.is_none()))
+                {
+                    quota_events.push(event.clone());
                 }
                 if !belongs_to_account(
                     event,
@@ -910,6 +961,7 @@ impl CodexRouterScanner {
                     has_complete_cost_breakdown: event.complete_cost_breakdown(),
                     is_fast: is_priority || service_multiplier.is_some(),
                     service_tier: event.service_tier.clone(),
+                    quota: None,
                 };
                 let dollars = cost(
                     &resolution.rates,
@@ -950,12 +1002,15 @@ impl CodexRouterScanner {
         } else {
             None
         };
+        let recent_quota_events =
+            (quota_events.len() <= crate::limit_speed::MAX_EVENTS).then(|| Arc::new(quota_events));
         if use_store && !cancel.is_cancelled() {
             let persisted = PersistedRouterFold {
                 observed_at: now,
                 oldest_in_window,
                 next_future,
                 result: result.clone(),
+                recent_quota_events: recent_quota_events.clone(),
             };
             if let Ok(bytes) = serde_json::to_vec(&persisted) {
                 ScanStore::shared().store_result(&store_key, &store_fp, &bytes);
@@ -976,6 +1031,7 @@ impl CodexRouterScanner {
                 oldest_in_window,
                 next_future,
                 result: result.clone(),
+                recent_quota_events,
             },
         );
         CodexRouterScanResult::Complete(result)

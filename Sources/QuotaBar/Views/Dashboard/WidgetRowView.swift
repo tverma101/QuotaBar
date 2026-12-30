@@ -249,13 +249,27 @@ struct WidgetRowView: View {
     /// the reset onto a second line when warning + badge + reset don't fit one line (see
     /// `boundedFooterRow`), rather than truncating the badge and the reset together.
     private func hasBoundedFooter(_ state: WidgetData.MeterState) -> Bool {
-        hasWarning(state) || data.boundedDetail != nil || !activeSessions.isEmpty
+        hasWarning(state) || data.visibleBoundedDetail() != nil || !activeSessions.isEmpty
             || data.boundedTrailingText() != nil
     }
 
     @ViewBuilder
     private func boundedFooterRow(_ state: WidgetData.MeterState) -> some View {
-        if data.boundedDetail == nil, !activeSessions.isEmpty, data.boundedTrailingText() != nil {
+        if let detail = data.visibleBoundedDetail(), detail.contains("\n") {
+            VStack(alignment: .leading, spacing: density.rowInnerSpacing) {
+                if hasWarning(state) || data.boundedTrailingText() != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        warning(state)
+                        Spacer(minLength: 8)
+                        trailingContext
+                    }
+                }
+                Text(detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(footerFont)
+        } else if data.visibleBoundedDetail() == nil, !activeSessions.isEmpty, data.boundedTrailingText() != nil {
             // Only the Freebuff Daily Hours row carries the sessions badge, and its footer can
             // overflow the ~255pt line inside the 320pt panel: a pace warning ("Limit reached",
             // "Limit in …", "~3% spare" — all fixed-size) plus the badge plus an absolute reset
@@ -291,7 +305,7 @@ struct WidgetRowView: View {
                 warning(state)
                 // Secondary figure (a percent meter's local dollar context, e.g. "$1.08 of $12"). The row's
                 // payload stays the reading; this is context. `boundedDetail` never reaches the tray.
-                if let detail = data.boundedDetail {
+                if let detail = data.visibleBoundedDetail() {
                     Text(detail)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

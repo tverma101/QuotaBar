@@ -32,11 +32,14 @@ final class HeadlessPanel {
     private var isBusy = false
     private let show: (PopoverScreen) -> Void
 
-    init(rootView: AnyView, show: @escaping (PopoverScreen) -> Void) {
+    init(rootView: AnyView, height: CGFloat? = nil, show: @escaping (PopoverScreen) -> Void) {
         self.show = show
         controller = NSHostingController(rootView: rootView)
         window = NSPanel(
-            contentRect: NSRect(x: -20_000, y: -20_000, width: PanelHeightController.panelWidth, height: PanelHeightController.defaultHeight),
+            contentRect: NSRect(
+                x: -20_000, y: -20_000, width: PanelHeightController.panelWidth,
+                height: height ?? PanelHeightController.defaultHeight
+            ),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false

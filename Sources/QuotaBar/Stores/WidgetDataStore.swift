@@ -2929,6 +2929,13 @@ final class WidgetDataStore {
             result.hasData = false
         }
         if let selection { result.title = selection.title }
+        if let snapshot, ProviderAccountID.family(of: descriptor.providerID) == "codex",
+           result.boundedDetail != nil {
+            let quotedAt = snapshot.quotaRefreshedAt ?? snapshot.refreshedAt
+            result.boundedDetailExpiresAt = codexLiveQuotaError(for: descriptor.providerID) == nil
+                ? WidgetData.quotaComparisonExpiry(quotedAt: quotedAt, resetsAt: result.resetsAt)
+                : .distantPast
+        }
 
         if case .sessionCountdowns(let metricLabel) = descriptor.sample.trayStyle {
             // Read only explicit session expiries. Cached daily spend is not session activity.

@@ -10,7 +10,7 @@ name = "quotabar_engine"
 path = "src/lib.rs"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # `float_roundtrip`: correctly rounded float parsing, so feed and cache rates decode to the same
 # doubles Foundation produced (prices are compared field for field across snapshots).
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }

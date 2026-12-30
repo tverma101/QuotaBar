@@ -57,6 +57,16 @@ struct WidgetData: Hashable {
     /// local dollar context: "9% used · $1.08 of $12"). Carried from the metric line's `detail`; the
     /// tray (menu bar) never renders it, so the compact value stays short.
     var boundedDetail: String?
+    var boundedDetailExpiresAt: Date?
+
+    func visibleBoundedDetail(at now: Date = Date()) -> String? {
+        if let boundedDetailExpiresAt, boundedDetailExpiresAt <= now { return nil }
+        return boundedDetail
+    }
+
+    static func quotaComparisonExpiry(quotedAt: Date, resetsAt: Date?) -> Date {
+        min(quotedAt.addingTimeInterval(25 * 60), resetsAt ?? .distantFuture)
+    }
     var subtitleOverride: String?
     var limitNoun: String?     // word after a dollar limit, e.g. "$100 limit" (defaults to "limit")
     /// Fixed trailing word for an unbounded row, e.g. "left" for an extra balance or "spent" for a

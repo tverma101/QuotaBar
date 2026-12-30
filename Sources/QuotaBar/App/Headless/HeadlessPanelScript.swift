@@ -15,6 +15,7 @@ struct HeadlessPanelScript: Equatable {
     }
 
     enum Appearance: String { case light, dark }
+    enum Fixture: String { case codexLimitSpeed = "codex-limit-speed" }
 
     struct InvalidArguments: LocalizedError {
         let message: String
@@ -23,10 +24,11 @@ struct HeadlessPanelScript: Equatable {
 
     var steps: [Step] = []
     var appearance: Appearance?
+    var fixture: Fixture?
     var output = FileManager.default.currentDirectoryPath
 
     static let help = """
-    Usage: quotabar headless-panel [--light | --dark] [--out FOLDER] STEP...
+    Usage: quotabar headless-panel [--light | --dark] [--out FOLDER] [--fixture codex-limit-speed] STEP...
 
     Runs a second, invisible QuotaBar panel on this Mac's saved usage. The real panel, the
     pointer, and the keyboard are never touched, and nothing it does is saved or sent.
@@ -59,6 +61,11 @@ struct HeadlessPanelScript: Equatable {
             switch word {
             case "--light": script.appearance = .light
             case "--dark": script.appearance = .dark
+            case "--fixture":
+                guard let fixture = Fixture(rawValue: try value(word)) else {
+                    throw InvalidArguments(message: "Unknown fixture.")
+                }
+                script.fixture = fixture
             case "--out": script.output = (try value(word) as NSString).expandingTildeInPath
             case "open": script.steps.append(.open(try screen(try value(word))))
             case "click": script.steps.append(.click(try value(word)))

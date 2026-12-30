@@ -117,7 +117,7 @@ struct PooledAccountQuotaView: View {
     private func entries(for meterLabel: String) -> [PooledQuotaEntry] {
         accounts.compactMap { account in
             guard let meter = account.meters.first(where: { $0.label == meterLabel }),
-                  case .progress(_, let used, let limit, .percent, let resetsAt, _, _, _) = meter, limit > 0
+                  case .progress(_, let used, let limit, .percent, let resetsAt, _, _, let detail) = meter, limit > 0
             else { return nil }
             var weeklyBlockText: String?
             if iconID == "codex",
@@ -125,10 +125,14 @@ struct PooledAccountQuotaView: View {
                 let reset = weeklyReset.flatMap { Formatters.deadlineLabel("Resets", at: $0, mode: resetDisplayMode) }
                 weeklyBlockText = reset.map { "Weekly limit reached · \($0)" } ?? "Weekly limit reached"
             }
-            let data = WidgetData(title: meterLabel, icon: .providerMark(iconID), kind: .percent,
+            var data = WidgetData(title: meterLabel, icon: .providerMark(iconID), kind: .percent,
                                   showsFractionalPercentAtEdges: true, used: used, limit: limit,
                                   displayMode: displayMode, resetDisplayMode: resetDisplayMode,
                                   resetsAt: resetsAt, sessionStartSignal: nil)
+            if iconID == "codex", let detail, let quotedAt = account.quotaObservedAt {
+                data.boundedDetail = detail
+                data.boundedDetailExpiresAt = WidgetData.quotaComparisonExpiry(quotedAt: quotedAt, resetsAt: resetsAt)
+            }
             return PooledQuotaEntry(id: account.id, number: account.id, name: account.name,
                                     color: PooledQuotaWindowSection.color(forAccountNumber: account.id), data: data,
                                     remainingFraction: 1 - min(max(used / limit, 0), 1),

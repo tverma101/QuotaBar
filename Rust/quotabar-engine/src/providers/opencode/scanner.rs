@@ -1859,6 +1859,8 @@ mod tests {
             account_id: account_id.map(Arc::from),
             account_fingerprint: fingerprint.map(Arc::from),
             service_tier: None,
+            effort: None,
+            request_id: None,
             valid_status: true,
             valid_timestamp: true,
             valid_model: true,

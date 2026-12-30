@@ -2,6 +2,7 @@
 //! `ChildReplayGate`). It is saved at every checkpoint, so an append resumes exactly where the
 //! previous read stopped.
 
+use super::quota_rollout::Context;
 use super::raw_usage::RawUsage;
 use crate::scan::{Reader, Record, Writer};
 use crate::time::parse_iso8601;
@@ -38,6 +39,7 @@ pub struct RolloutState {
     pub(super) current_service_tier: Option<Arc<str>>,
     pub(super) current_service_tier_is_valid: bool,
     pub(super) saw_session_meta: bool,
+    pub(super) quota: Arc<Context>,
     pub(super) replay_gate: Option<ReplayGate>,
 }
 
@@ -50,6 +52,7 @@ impl Default for RolloutState {
             current_service_tier: None,
             current_service_tier_is_valid: true,
             saw_session_meta: false,
+            quota: Arc::default(),
             replay_gate: None,
         }
     }
@@ -69,6 +72,7 @@ impl Record for RolloutState {
         w.opt_str(self.current_service_tier.as_deref());
         w.bool(self.current_service_tier_is_valid);
         w.bool(self.saw_session_meta);
+        self.quota.encode(w);
         match self.replay_gate {
             None => w.varint(0),
             Some(ReplayGate::UntilStartedAt(at)) => {
@@ -91,6 +95,7 @@ impl Record for RolloutState {
             current_service_tier: r.opt_str()?,
             current_service_tier_is_valid: r.bool()?,
             saw_session_meta: r.bool()?,
+            quota: Arc::new(Context::decode(r)?),
             replay_gate: match r.varint()? {
                 0 => None,
                 1 => Some(ReplayGate::UntilStartedAt(r.i64()?)),
