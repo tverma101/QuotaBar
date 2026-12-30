@@ -13,6 +13,14 @@ export type UsageDailyRow = {
   ingestedAtMs: number
 }
 
+/** Saturation ceilings for retained rows from native log scanners and the JSON bridge. */
+export const SATURATED_TOKEN_COUNTS = [2_147_483_647, Number.MAX_SAFE_INTEGER] as const
+
+export function isSaturatedTokenCount(tokens: number): boolean {
+  // Legacy scanners saturate at the i32 ceiling; i64 counts at or beyond the
+  // largest safe JS integer may lose precision through the JSON bridge.
+  return tokens === SATURATED_TOKEN_COUNTS[0] || tokens >= SATURATED_TOKEN_COUNTS[1]
+}
 
 /** Validate the same local calendar-day keys accepted by usage history charts. */
 export function isUsageDayKey(key: string): boolean {

@@ -763,6 +763,283 @@ describe("zai plugin", () => {
     ])
   })
 
+  it("finds redirected Windows Roaming configuration and preserves measured zero", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const redirected = "D:/Roaming/openusage/zai.json"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(relative => relative === "openusage/zai.json" ? redirected : null)
+    ctx.host.fs.writeText(redirected, JSON.stringify({ api_key: "  fixture-roaming-key  " }))
+    ctx.host.http.request.mockImplementation(({ url }) => ({
+      status: 200,
+      bodyText: JSON.stringify(url.includes("subscription") ? SUBSCRIPTION_RESPONSE : {
+        data: { limits: [{ type: "TOKENS_LIMIT", percentage: 0 }] },
+      }),
+    }))
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Session")).toMatchObject({ used: 0, limit: 100 })
+    expect(result.plan).toBe("GLM Coding Max")
+    expect(ctx.host.fs.firstExistingAppSupport).toHaveBeenCalledWith("openusage/zai.json")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-roaming-key", "Bearer fixture-roaming-key",
+    ])
+  })
+
+  it("prefers redirected config over the same-name legacy file", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "D:/Roaming/openusage/zai.json")
+    ctx.host.fs.writeText("D:/Roaming/openusage/zai.json", "redirected-key")
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "legacy-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer redirected-key", "Bearer redirected-key",
+    ])
+  })
+
+  it("discovers the redirected secondary filename when the primary is absent", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(relative => relative === "zai/key.json" ? "D:/Roaming/zai/key.json" : null)
+    ctx.host.fs.writeText("D:/Roaming/zai/key.json", JSON.stringify({ apiKey: "secondary-redirected-key" }))
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer secondary-redirected-key", "Bearer secondary-redirected-key",
+    ])
+  })
+
+  it("preserves filename priority when a lower-priority file is redirected", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(relative => relative === "zai/key.json" ? "D:/Roaming/zai/key.json" : null)
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "primary-legacy-key")
+    ctx.host.fs.writeText("D:/Roaming/zai/key.json", "secondary-redirected-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer primary-legacy-key", "Bearer primary-legacy-key",
+    ])
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalledWith("zai/key.json")
+  })
+
+  it.each(["", "{not-json", '{"key":"   "}'])("falls back to same-name legacy config when redirected config is unusable: %s", async (content) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "D:/Roaming/openusage/zai.json")
+    ctx.host.fs.writeText("D:/Roaming/openusage/zai.json", content)
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", JSON.stringify({ key: "legacy-key" }))
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer legacy-key", "Bearer legacy-key",
+    ])
+  })
+
+  it.each(['[]', '["fixture-other"]', 'null', 'true', 'false', '42', '"fixture-other"', '[malformed', '"unterminated'])("rejects a structured or malformed redirected config and uses the same-name historical raw key: %s", async (content) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "D:/Roaming/openusage/zai.json")
+    ctx.host.fs.writeText("D:/Roaming/openusage/zai.json", content)
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "  fixture-legacy-opaque.key  ")
+    ctx.host.http.request.mockImplementation(({ url }) => ({
+      status: 200,
+      bodyText: JSON.stringify(url.includes("subscription") ? SUBSCRIPTION_RESPONSE : {
+        data: { limits: [{ type: "TOKENS_LIMIT", percentage: 0 }] },
+      }),
+    }))
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(line => line.label === "Session")).toMatchObject({ used: 0, limit: 100 })
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-legacy-opaque.key", "Bearer fixture-legacy-opaque.key",
+    ])
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.log.warn.mock.calls.flat().join("\n")).not.toContain(content)
+  })
+
+  it.each([
+    ["fixture-opaque.key", "fixture-opaque.key"],
+    ['  {"apiKey":"  fixture-json.key  "}  ', "fixture-json.key"],
+    ['{"apiKey":false,"api_key":"  fixture-alias.key  "}', "fixture-alias.key"],
+    ['{"key":"42"}', "42"],
+  ])("retains the supported raw and JSON-object config formats: %s", async (content, key) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "D:/Roaming/openusage/zai.json")
+    ctx.host.fs.writeText("D:/Roaming/openusage/zai.json", content)
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "fixture-legacy-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer " + key, "Bearer " + key,
+    ])
+  })
+
+  it.each(["windows", "darwin", "linux"])("preserves environment fallback when legacy JSON contains a primitive on %s", async (platform) => {
+    const ctx = makeCtx()
+    ctx.app.platform = platform
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "42")
+    mockEnvWithKey(ctx, "fixture-env-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-env-key", "Bearer fixture-env-key",
+    ])
+  })
+
+  it("does not log a redirected read error or path and falls back to historical config", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const redirected = "D:/Roaming-fixture-sensitive/openusage/zai.json"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => redirected)
+    ctx.host.fs.writeText(redirected, "unreadable")
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "legacy-key")
+    const readText = ctx.host.fs.readText
+    ctx.host.fs.readText = vi.fn(path => {
+      if (path === redirected) throw new Error("read denied " + path)
+      return readText(path)
+    })
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.log.warn).toHaveBeenCalledWith("Z.ai configuration could not be read")
+    expect(JSON.stringify(ctx.host.log.warn.mock.calls)).not.toContain(redirected)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer legacy-key", "Bearer legacy-key",
+    ])
+  })
+
+  it("uses the legacy config when the Windows location resolver is absent", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    delete ctx.host.fs.firstExistingAppSupport
+    ctx.host.fs.writeText("~/.config/zai/key.json", "legacy-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer legacy-key", "Bearer legacy-key",
+    ])
+  })
+
+  it("continues legacy lookup when the Windows location resolver throws", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => { throw new Error("fixture-sensitive-path") })
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "legacy-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.log.warn).toHaveBeenCalledWith("Z.ai configuration location could not be resolved")
+    expect(JSON.stringify(ctx.host.log.warn.mock.calls)).not.toContain("fixture-sensitive-path")
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer legacy-key", "Bearer legacy-key",
+    ])
+  })
+
+  it("skips a duplicate resolved path and retains the secondary filename fallback", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.fs.firstExistingAppSupport = vi.fn(relative => "~/.config/" + relative)
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", '{"key":"   "}')
+    ctx.host.fs.writeText("~/.config/zai/key.json", "secondary-key")
+    ctx.host.fs.readText = vi.fn(ctx.host.fs.readText)
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.fs.readText.mock.calls.map(([path]) => path)).toEqual([
+      "~/.config/openusage/zai.json", "~/.config/zai/key.json",
+    ])
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer secondary-key", "Bearer secondary-key",
+    ])
+  })
+
+  it.each(["darwin", "linux"])("preserves existing %s config/environment fallback", async (platform) => {
+    const ctx = makeCtx()
+    ctx.app.platform = platform
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "fixture-other-config")
+    ctx.host.fs.writeText("fixture-other-config", "unexpected-key")
+    mockEnvWithKey(ctx, "  fixture-env-key  ", "GLM_API_KEY")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-env-key", "Bearer fixture-env-key",
+    ])
+  })
+
+  it.each([null, undefined, "", "  \t  ", true, 42, {}, []].map(key => ({ key })))("rejects an extra account with unusable saved key: $key", async ({ key }) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.account = { instanceId: "zai:fixture", baseProviderId: "zai" }
+    ctx.util.providerApiKey = vi.fn(() => key)
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => "fixture-machine-config")
+    ctx.host.fs.exists = vi.fn(() => true)
+    ctx.host.fs.readText = vi.fn(() => "fixture-base-key")
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    ctx.host.zcode = { scan: vi.fn() }
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Z.ai API key for this account")
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.zcode.scan).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it.each(["zai", "zai:fixture"])("trims the saved key for %s and bypasses machine credentials", async (instanceId) => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.account = { instanceId, baseProviderId: "zai" }
+    ctx.util.providerApiKey = vi.fn(() => "  fixture-own-key  ")
+    ctx.host.fs.firstExistingAppSupport = vi.fn()
+    ctx.host.fs.exists = vi.fn()
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    ctx.host.zcode = { scan: vi.fn(() => "{}") }
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({ success: false, msg: "No Coding Plan" }),
+    })
+    expect((await loadPlugin()).probe(ctx)).toMatchObject({
+      plan: null,
+      lines: [expect.objectContaining({ type: "badge", text: "No usage data" })],
+      warning: expect.stringContaining("No active GLM Coding Plan"),
+    })
+    expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    if (instanceId !== "zai") expect(ctx.host.zcode.scan).not.toHaveBeenCalled()
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-own-key",
+    ])
+  })
+
+  it("falls back to base configuration instead of sending a whitespace-only saved key", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.account = { instanceId: "zai", baseProviderId: "zai" }
+    ctx.util.providerApiKey = vi.fn(() => "   ")
+    ctx.host.fs.writeText("~/.config/openusage/zai.json", "fixture-legacy-key")
+    mockHttp(ctx)
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls.map(([req]) => req.headers.Authorization)).toEqual([
+      "Bearer fixture-legacy-key", "Bearer fixture-legacy-key",
+    ])
+  })
+
   it("keeps a valid window beside malformed entries and drops stale resets and zero allowances", async () => {
     const ctx = makeCtx()
     mockEnvWithKey(ctx, "test-key")

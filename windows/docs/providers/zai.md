@@ -17,6 +17,11 @@ On Windows, the Z.ai card can also show ZCode's local usage without a quota API 
 - **Web searches:** count-based (used / limit)
 - **Reset periods:** session and weekly from the quota response; monthly for web searches
 
+Configuration files accept an opaque plaintext key or a JSON object with a nonblank string `apiKey`, `api_key`, or `key`.
+Standalone JSON values (such as a number, boolean, array, or quoted string) are not treated as keys; for a key that looks like
+a JSON primitive, use the JSON object form, the saved account key, or an environment variable instead. On Windows, each
+filename is checked in redirected Roaming configuration before its historical location, without changing filename priority.
+
 ## Setup
 
 1. [Subscribe to a GLM Coding plan](https://z.ai/subscribe) and get your API key from
