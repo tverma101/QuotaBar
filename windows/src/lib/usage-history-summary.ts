@@ -1,5 +1,5 @@
 import { foldFamilies } from "@/lib/provider-family"
-import { isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
+import { isSaturatedTokenCount, isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
 export type UsagePeriodTotal = {
@@ -9,6 +9,8 @@ export type UsagePeriodTotal = {
   costKnown: boolean
   /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
   costIncomplete: boolean
+  /** A retained count is saturated, or the aggregate reached the JSON precision ceiling. */
+  tokensLowerBound?: true
 }
 
 export type UsageHistoryProvider = UsagePeriodTotal & {
@@ -46,7 +48,13 @@ function add(total: UsagePeriodTotal, row: UsageDailyRow) {
   total.cost += knownCost ?? 0
   total.tokens += tokens
   if (knownCost != null) total.costKnown = true
-  if ((tokens > 0 && knownCost == null) || row.tokenCountSaturated === true) total.costIncomplete = true
+  // A native row at i32::MAX may be saturated; an ordinary sum of separate rows
+  // equaling that value is not evidence of scanner saturation. At the JSON
+  // precision ceiling the aggregate is no longer reliably exact either.
+  if (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || total.tokens >= Number.MAX_SAFE_INTEGER) {
+    total.tokensLowerBound = true
+  }
+  if ((tokens > 0 && knownCost == null) || total.tokensLowerBound) total.costIncomplete = true
 }
 
 const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
@@ -55,11 +63,14 @@ const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
 const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false })
 
 function merge(totals: UsagePeriodTotal[]): UsagePeriodTotal {
+  const tokens = totals.reduce((sum, total) => sum + total.tokens, 0)
+  const tokensLowerBound = totals.some((total) => total.tokensLowerBound) || tokens >= Number.MAX_SAFE_INTEGER
   return {
     cost: totals.reduce((sum, total) => sum + total.cost, 0),
-    tokens: totals.reduce((sum, total) => sum + total.tokens, 0),
+    tokens,
     costKnown: totals.some((total) => total.costKnown),
-    costIncomplete: totals.some((total) => total.costIncomplete),
+    costIncomplete: tokensLowerBound || totals.some((total) => total.costIncomplete),
+    ...(tokensLowerBound ? { tokensLowerBound: true } : {}),
   }
 }
 

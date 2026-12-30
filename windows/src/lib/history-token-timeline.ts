@@ -1,7 +1,8 @@
 import { familyName, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendRow } from "@/lib/spend-rows"
 import type { TotalSpendMetric } from "@/lib/total-spend"
-import { isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
+import { isSaturatedTokenCount, isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
+export { SATURATED_TOKEN_COUNTS, isSaturatedTokenCount } from "@/lib/usage-daily"
 
 export const TOKEN_TIMELINE_RANGES = ["30 Days", "90 Days", "All Time"] as const
 export type TokenTimelineRange = (typeof TOKEN_TIMELINE_RANGES)[number]
@@ -68,19 +69,6 @@ export type TokenTimelineSpan = {
   costIsLowerBound: boolean
   /** Providers with tokens in the span, ranked by tokens descending. */
   entries: TokenTimelineSpanEntry[]
-}
-
-/**
- * Saturation ceilings retained daily counts can land on exactly: the i32 ceiling
- * Windows log scanners saturate at, and the largest safe i64 JSON numbers carry.
- * A count sitting exactly on a ceiling is a lower bound, not an exact total.
- */
-export const SATURATED_TOKEN_COUNTS = [2_147_483_647, Number.MAX_SAFE_INTEGER] as const
-
-export function isSaturatedTokenCount(tokens: number): boolean {
-  // Exact i32 ceiling (scanners saturate there); at or past the largest safe
-  // integer the i64 ceiling has been reached and JSON numbers round above it.
-  return tokens === SATURATED_TOKEN_COUNTS[0] || tokens >= SATURATED_TOKEN_COUNTS[1]
 }
 
 export function timelineDayKey(date: Date): string {

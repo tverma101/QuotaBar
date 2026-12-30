@@ -72,6 +72,60 @@ describe("summarizeUsageHistory", () => {
     expect(summary.providers[0]?.costIncomplete).toBe(true)
     expect(summary.providers[0]?.today.costKnown).toBe(false)
   })
+
+  it("retains the native i32 saturation sentinel through periods and account folds", () => {
+    const summary = summarizeUsageHistory([
+      row("2026-11-25", 2_147_483_647, 120),
+      row("2026-11-25", 50, 5, "claude:work"),
+      row("2026-11-24", 100, 1),
+    ], now)
+    expect(summary.today).toEqual({ cost: 125, tokens: 2_147_483_697, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+    expect(summary.days7.tokensLowerBound).toBe(true)
+    expect(summary.days30.tokensLowerBound).toBe(true)
+    expect(summary.lifetime.tokensLowerBound).toBe(true)
+    const family = summary.providers[0]!
+    expect(family.tokensLowerBound).toBe(true)
+    expect(family.today.costIncomplete).toBe(true)
+    expect(family.accounts.find(account => account.instanceId === "claude")?.tokensLowerBound).toBe(true)
+    expect(family.accounts.find(account => account.instanceId === "claude:work")?.tokensLowerBound).toBeUndefined()
+  })
+
+  it("honors explicit saturation without turning measured zero into missing cost", () => {
+    const summary = summarizeUsageHistory([
+      { ...row("2026-11-25", 42, 0), tokenCountSaturated: true },
+      row("2026-11-25", 0, 0, "codex"),
+    ], now)
+    const flagged = summary.providers.find(provider => provider.instanceId === "claude")!
+    expect(flagged.today).toEqual({ cost: 0, tokens: 42, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+    const zero = summary.providers.find(provider => provider.instanceId === "codex")!
+    expect(zero.today).toEqual({ cost: 0, tokens: 0, costKnown: true, costIncomplete: false })
+  })
+
+  it("does not treat an ordinary sum equal to i32::MAX as scanner saturation", () => {
+    const summary = summarizeUsageHistory([
+      row("2026-11-25", 2_000_000_000, 2),
+      row("2026-11-25", 147_483_647, 1, "claude:work"),
+    ], now)
+    expect(summary.today).toEqual({ cost: 3, tokens: 2_147_483_647, costKnown: true, costIncomplete: false })
+    expect(summary.providers[0]?.tokensLowerBound).toBeUndefined()
+    expect(summary.providers[0]?.costIncomplete).toBe(false)
+    const large = summarizeUsageHistory([row("2026-11-25", 2_500_000_000, 3)], now)
+    expect(large.today).toEqual({ cost: 3, tokens: 2_500_000_000, costKnown: true, costIncomplete: false })
+  })
+
+  it("propagates the JSON precision ceiling when rows and accounts are combined", () => {
+    const total = Number.MAX_SAFE_INTEGER
+    const summary = summarizeUsageHistory([
+      row("2026-11-25", total - 5, 2),
+      row("2026-11-25", 5, 1, "claude:work"),
+    ], now)
+    expect(summary.today).toEqual({ cost: 3, tokens: total, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+    expect(summary.providers[0]?.tokensLowerBound).toBe(true)
+    expect(summary.providers[0]?.today.tokensLowerBound).toBe(true)
+    expect(summary.providers[0]?.accounts.every(account => account.tokensLowerBound === undefined)).toBe(true)
+    const oversized = summarizeUsageHistory([row("2026-11-25", total + 1, 0)], now)
+    expect(oversized.today).toEqual({ cost: 0, tokens: total + 1, costKnown: true, costIncomplete: true, tokensLowerBound: true })
+  })
 })
 
 it("excludes impossible retained calendar rows from all totals, matching the chart", () => {
