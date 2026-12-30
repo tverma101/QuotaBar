@@ -391,7 +391,8 @@ pub fn scan_report(
             .then(|| {
                 let value = crate::host::env_var(name);
                 #[cfg(windows)]
-                let value = value.filter(|v| !v.trim().is_empty())
+                let value = value
+                    .filter(|v| !v.trim().is_empty())
                     .or_else(|| crate::windows_environment::persisted_path(name));
                 value
             })
