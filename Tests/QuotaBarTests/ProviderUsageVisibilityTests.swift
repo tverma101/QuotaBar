@@ -69,6 +69,49 @@ final class ProviderUsageVisibilityTests: XCTestCase {
         ))
     }
 
+    func testIndividualSavedUsageExclusionAppliesAcrossSurfacesOnlyWhileOff() {
+        let ids = ["claude", "zai", "devin"]
+        let excluded: Set<String> = ["claude", "devin"]
+        let enabled: (String) -> Bool = { $0 == "claude" }
+        XCTAssertEqual(
+            ProviderUsageVisibility.dashboardGroups(
+                ids.map(group), showsDisabledProviderUsage: true,
+                excludedSavedUsageIDs: excluded, isProviderEnabled: enabled, hasSnapshot: { _ in true }
+            ).map(\.id),
+            ["claude", "zai"]
+        )
+        XCTAssertEqual(
+            ProviderUsageVisibility.historyProviderIDs(
+                ids, showsDisabledProviderUsage: true, excludedSavedUsageIDs: excluded,
+                isProviderEnabled: enabled
+            ),
+            ["claude", "zai"]
+        )
+        XCTAssertEqual(
+            ProviderUsageVisibility.dormantSpendProviders(
+                turnedOff: [provider("zai"), provider("devin")],
+                retained: [provider("removed")], showsDisabledProviderUsage: true,
+                excludedSavedUsageIDs: excluded
+            ).map(\.id),
+            ["zai", "removed"]
+        )
+        XCTAssertEqual(
+            ProviderUsageVisibility.historyProviderIDs(
+                ids, showsDisabledProviderUsage: false, excludedSavedUsageIDs: excluded,
+                isProviderEnabled: enabled
+            ),
+            ["claude"]
+        )
+        XCTAssertEqual(
+            ProviderUsageVisibility.dashboardGroups(
+                ids.map(group), showsDisabledProviderUsage: true,
+                excludedSavedUsageIDs: excluded, isProviderEnabled: { _ in true }, hasSnapshot: { _ in false }
+            ).map(\.id),
+            ids,
+            "restoring a provider to enabled ignores its dormant preference immediately"
+        )
+    }
+
     func testClaudeCombinedHostStaysOnAnEnabledGroup() {
         let dormant = group("claude-dormant")
         let historyOnly = group("claude-history")

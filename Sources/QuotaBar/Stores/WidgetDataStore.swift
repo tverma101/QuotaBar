@@ -178,7 +178,10 @@ final class WidgetDataStore {
     @ObservationIgnored private var grokBuildLocalHistoryData: Data?
     @ObservationIgnored private var grokBuildLocalAttemptAt: Date?
     var retainedHistory: [RetainedProviderHistory] { retiredSourceHistory + otherGrokBuildHistory }
+    /// The legacy storage key also carries the reversible visibility preference for registered
+    /// providers while they're turned off. It never removes a saved snapshot.
     private(set) var excludedRetainedHistoryIDs: Set<String>
+    var removedProviderHistory: [RetainedProviderHistory] { retiredSourceHistory }
 
     /// Counted usage that has no card of its own. Earlier Grok Build accounts are part of the Grok Build card.
     var includedRetainedHistory: [RetainedProviderHistory] {
@@ -186,8 +189,20 @@ final class WidgetDataStore {
     }
 
     func setRetainedHistoryIncluded(_ included: Bool, for providerID: String) {
-        guard retainedHistory.contains(where: { $0.id == providerID }),
-              excludedRetainedHistoryIDs.contains(providerID) == included else { return }
+        guard retainedHistory.contains(where: { $0.id == providerID }) else { return }
+        setSavedUsageIncluded(included, for: providerID)
+    }
+
+    /// Change only visibility, not enablement, cache contents or refresh behavior. A stale
+    /// Customize control cannot hide an enabled provider that changed state in the meantime.
+    func setTurnedOffUsageIncluded(_ included: Bool, for providerID: String) {
+        guard registry.provider(id: providerID) != nil, !isProviderEnabled(providerID),
+              snapshots[providerID] != nil || excludedRetainedHistoryIDs.contains(providerID) else { return }
+        setSavedUsageIncluded(included, for: providerID)
+    }
+
+    private func setSavedUsageIncluded(_ included: Bool, for providerID: String) {
+        guard excludedRetainedHistoryIDs.contains(providerID) == included else { return }
         if included {
             excludedRetainedHistoryIDs.remove(providerID)
         } else {
@@ -2660,7 +2675,10 @@ final class WidgetDataStore {
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
         let spendProviders = presentedProviders.filter {
             spendCapableIDs.contains($0.id)
-                && (showsDisabledProviderUsage() || isProviderEnabled($0.id))
+                && ProviderUsageVisibility.includesProvider(
+                    $0.id, showsDisabledProviderUsage: showsDisabledProviderUsage(),
+                    excludedSavedUsageIDs: excludedRetainedHistoryIDs, isProviderEnabled: isProviderEnabled
+                )
         } + includedRetainedHistory.map(\.provider)
         let dormantHistories = dormantUsageHistories(for: spendProviders.map(\.id))
         var totals: [TotalSpendPeriod: TotalSpend] = [:]
