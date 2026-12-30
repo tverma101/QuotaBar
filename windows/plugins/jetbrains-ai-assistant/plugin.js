@@ -117,8 +117,44 @@
     }
   }
 
-  function buildQuotaPaths(ctx) {
-    var bases = platformBaseDirs(ctx.app.platform)
+  function preferredWindowsQuotaBase(ctx) {
+    if (
+      ctx.app.platform !== "windows" ||
+      !ctx.host.fs ||
+      typeof ctx.host.fs.firstExistingAppSupport !== "function"
+    ) {
+      return null
+    }
+    try {
+      // The native helper tries the real Windows Roaming known folder first,
+      // then compatibility locations. Only accept an absolute Windows path;
+      // keep legacy home-relative discovery, and ignore foreign compatibility roots.
+      var found = ctx.host.fs.firstExistingAppSupport("JetBrains")
+      if (typeof found !== "string" || !/^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(found)) {
+        return null
+      }
+      return found.replace(/[\\/]+$/, "")
+    } catch (e) {
+      ctx.host.log.warn("JetBrains Roaming folder resolution failed")
+      return null
+    }
+  }
+
+  function windowsPathKey(path) {
+    // Windows drive letters are case-independent, but directory components
+    // can be case-sensitive. Compare spelling conservatively.
+    return path.replace(/\\/g, "/").replace(/\/+$/, "").replace(/^[a-z]:/, function (drive) {
+      return drive.toUpperCase()
+    })
+  }
+
+  function isLegacyQuotaBase(ctx, base) {
+    var home = ctx.host.fs.homeDir
+    return typeof home === "string" && home &&
+      windowsPathKey(base) === windowsPathKey(home) + "/AppData/Roaming/JetBrains"
+  }
+
+  function buildQuotaPaths(ctx, bases) {
     var paths = []
     var seen = Object.create(null)
     for (var b = 0; b < bases.length; b += 1) {
@@ -296,6 +332,32 @@
       ctx.host.log.warn("failed reading quota state " + path + ": " + String(e))
       return null
     }
+  }
+
+  function readXmlSources(ctx, bases) {
+    var paths = buildQuotaPaths(ctx, bases)
+    var states = []
+    for (var i = 0; i < paths.length; i += 1) {
+      var state = readQuotaState(ctx, paths[i])
+      if (state) states.push(state)
+    }
+    return { paths: paths, states: states }
+  }
+
+  function probeXmlSources(ctx) {
+    var preferredBase = preferredWindowsQuotaBase(ctx)
+    if (preferredBase) {
+      var preferred = readXmlSources(ctx, [preferredBase])
+      // If the known-folder root has usable quota, an obsolete copy under
+      // the historical home path must not compete on billing-window end.
+      // A real zero is a usable state. Avoid a second scan of the same root.
+      if (preferred.states.length > 0 || isLegacyQuotaBase(ctx, preferredBase)) {
+        return preferred
+      }
+      var legacy = readXmlSources(ctx, platformBaseDirs(ctx.app.platform))
+      return { paths: preferred.paths.concat(legacy.paths), states: legacy.states }
+    }
+    return readXmlSources(ctx, platformBaseDirs(ctx.app.platform))
   }
 
   // Tier 1: Live JetBrains IDE Local JSON-RPC Bridge (~/.junie/instances/*.json)
@@ -931,12 +993,9 @@
     var rpcStates = probeLiveIdeRpc(ctx)
 
     // 2. Gather local XML, session, and idea.log states
-    var paths = buildQuotaPaths(ctx)
-    var xmlStates = []
-    for (var i = 0; i < paths.length; i += 1) {
-      var xmlState = readQuotaState(ctx, paths[i])
-      if (xmlState) xmlStates.push(xmlState)
-    }
+    var xmlSources = probeXmlSources(ctx)
+    var paths = xmlSources.paths
+    var xmlStates = xmlSources.states
 
     var sessionStates = probeJunieSessions(ctx)
     var logStates = probeIdeaLogs(ctx)
