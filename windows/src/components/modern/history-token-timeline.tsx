@@ -105,7 +105,7 @@ const RANGE_CAPTION: Record<Exclude<TokenTimelineRange, "All Time">, string> = {
 }
 
 const INFO_NOTE =
-  "Dollar totals are estimates where a provider records no cost; known subtotals are shown when cost data is incomplete. Saturated token totals are lower bounds."
+  "Confirmed billing is shown when available; ≈ marks estimates or unverified costs. Known subtotals are shown when cost data is incomplete. Saturated token totals are lower bounds."
 
 function bucketLabel(bucket: TokenTimelineBucket): string {
   const start = dateLabels().day.format(bucket.date)
@@ -121,7 +121,7 @@ function tokensText(span: TimelineSpan): string {
 
 function costText(span: TimelineSpan): string | null {
   if (span.costUsd == null) return null
-  return `${span.historyOverlap ? "~" : span.costIsLowerBound ? "≥" : ""}${formatCompactMoney(span.costUsd)} Est.`
+  return `${span.historyOverlap ? "~" : span.costIsLowerBound ? "≥" : ""}${formatCompactMoney(span.costUsd)}${span.hasEstimatedCost ? " Est." : ""}`
 }
 
 function parseDayKey(key: string): Date {
@@ -283,11 +283,11 @@ export function HistoryTokenTimeline({
   const totals = {
     tokens: span.totalTokens > 0 ? { value: span.totalTokens, lowerBound: span.saturated || span.historyOverlap === true } : null,
     cost: span.costUsd != null ? { value: span.costUsd, lowerBound: span.costIsLowerBound && !span.historyOverlap,
-      ...(span.historyOverlap ? {uncertain:true} : {}) } : null,
+      estimated: span.hasEstimatedCost, ...(span.historyOverlap ? {uncertain:true} : {}) } : null,
   }
   const legend = tokenTimelineRows(timeline, active, metric, (id) => colors.get(id) ?? adaptiveTotalSpendColor(id))
   const exact = [
-    totals.cost ? `${span.historyOverlap ? "~" : totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}` : null,
+    totals.cost ? `${span.historyOverlap ? "~" : totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}${totals.cost.estimated ? " Est." : ""}` : null,
     totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${formatCountNumber(conservativeTokenDisplayValue(totals.tokens.value, totals.tokens.lowerBound))} tokens` : null,
   ].filter((part) => part != null).join(" · ")
 
@@ -372,7 +372,7 @@ export function HistoryTokenTimeline({
                         ? `${label}: ${bucketSaturated ? "≥" : ""}${formatCompactTokens(total, bucketSaturated)} tokens`
                         : bucket.costUsd == null
                           ? `${label}: No cost data`
-                          : `${label}: ${bucket.historyOverlap?.size ? "~" : bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}`
+                          : `${label}: ${bucket.historyOverlap?.size ? "~" : bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}${bucket.hasEstimatedCost ? " estimated" : ""}`
                     return (
                       <button
                         key={bucketKey}

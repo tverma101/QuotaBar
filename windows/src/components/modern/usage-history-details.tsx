@@ -7,7 +7,7 @@ import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
 import { providerFamily } from "@/lib/provider-family"
 import { adaptiveTotalSpendColor, type TotalSpendMetric } from "@/lib/total-spend"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 import {
   formatCompactTokens, summarizeUsageHistory,
   type ModelFilter, type UsageHistoryProvider, type UsagePeriodTotal,
@@ -17,7 +17,8 @@ const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
 
 /** Differing older Antigravity records leave a token floor and an uncertain cost. */
 const isLowerBound = (total: UsagePeriodTotal) => Boolean(total.tokensLowerBound || total.historyOverlap)
-const costMark = (total: UsagePeriodTotal) => total.historyOverlap ? "~" : total.costIncomplete ? "≥" : ""
+const costMark = (total: UsagePeriodTotal) => total.historyOverlap ? "~"
+  : `${total.costIncomplete ? "≥" : ""}${total.hasEstimatedCost ? "≈" : ""}`
 
 function costText(total: UsagePeriodTotal): string {
   if (!total.costKnown) return "No cost data"
@@ -190,9 +191,9 @@ export const UsageHistoryDetails = memo(function UsageHistoryDetails({ rows, day
         <p className="px-2 text-[11px] text-muted-foreground">Overlapping older Antigravity records differ. Token counts are lower bounds; costs come from the selected observation and are uncertain. Export includes original records.</p>
       )}
       <p className="px-2 text-[11px] text-muted-foreground">
-        {rows.some(row => row.source === "cursor_billing")
-          ? "Includes recorded provider billing where available; other totals are estimates from local logs."
-          : "Estimated from local logs, not provider billing."}
+        {rows.some(row => !isEstimatedUsageCost(row) && row.costUsd != null && Number.isFinite(row.costUsd))
+          ? "Includes recorded provider billing where available; ≈ marks estimates or unverified costs."
+          : "Costs are estimates or unverified, not confirmed provider billing."}
       </p>
     </>
   )

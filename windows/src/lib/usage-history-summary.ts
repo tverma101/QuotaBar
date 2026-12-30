@@ -1,7 +1,7 @@
 import { timelineDayKey } from "@/lib/history-token-timeline"
 import { modelLabels } from "@/lib/model-labels"
 import { foldFamilies, providerFamily } from "@/lib/provider-family"
-import { isSaturatedTokenCount, isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, isSaturatedTokenCount, isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
 export type UsagePeriodTotal = {
@@ -9,6 +9,7 @@ export type UsagePeriodTotal = {
   tokens: number
   /** Any included row recorded a cost; without one the cost total is unknown, not $0. */
   costKnown: boolean
+  hasEstimatedCost: boolean
   /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
   costIncomplete: boolean
   /** Differing overlapping historical Antigravity observations: token lower bound, uncertain cost. */
@@ -70,26 +71,30 @@ function daysBack(now: Date, days: number): string {
   return timelineDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
 }
 
-function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated"> & { source?: string }) {
+function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated" | "source">) {
   const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
   const tokens = row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
   total.cost += knownCost ?? 0
   total.tokens += tokens
-  if (knownCost != null) total.costKnown = true
+  const estimated = isEstimatedUsageCost(row)
+  if (knownCost != null) {
+    total.costKnown = true
+    total.hasEstimatedCost ||= estimated
+  }
   // A native row at i32::MAX may be saturated; an ordinary sum of separate rows
   // equaling that value is not evidence of scanner saturation. At the JSON
   // precision ceiling the aggregate is no longer reliably exact either.
   if (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || total.tokens >= Number.MAX_SAFE_INTEGER) {
     total.tokensLowerBound = true
   }
-  if ((tokens > 0 && knownCost == null) || row.costIncomplete || total.tokensLowerBound) total.costIncomplete = true
+  if ((tokens > 0 && knownCost == null) || row.costIncomplete || (total.tokensLowerBound && estimated)) total.costIncomplete = true
   if (row.source === "antigravity_legacy_overlap") total.historyOverlap = true
 }
 
 const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
   b.cost - a.cost || b.tokens - a.tokens || a.displayName.localeCompare(b.displayName)
 
-const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false })
+const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, hasEstimatedCost: false, costIncomplete: false })
 
 function merge(totals: UsagePeriodTotal[]): UsagePeriodTotal {
   const tokens = totals.reduce((sum, total) => sum + total.tokens, 0)
@@ -98,7 +103,8 @@ function merge(totals: UsagePeriodTotal[]): UsagePeriodTotal {
     cost: totals.reduce((sum, total) => sum + total.cost, 0),
     tokens,
     costKnown: totals.some((total) => total.costKnown),
-    costIncomplete: tokensLowerBound || totals.some((total) => total.costIncomplete),
+    hasEstimatedCost: totals.some((total) => total.hasEstimatedCost),
+    costIncomplete: totals.some((total) => total.costIncomplete || (tokensLowerBound && total.hasEstimatedCost)),
     ...(tokensLowerBound ? { tokensLowerBound: true } : {}),
     ...(totals.some(total => total.historyOverlap) ? { historyOverlap: true } : {}),
   }
@@ -174,7 +180,7 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
           total = empty()
           breakdown.set(model.name, total)
         }
-        add(total, model)
+        add(total, { ...model, source: row.source })
         if (model.displayName) {
           let preferred = preferredByInstance.get(row.instanceId)
           if (!preferred) {
