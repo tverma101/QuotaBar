@@ -326,6 +326,12 @@ if (rows.length === 0) {
 const token = rows[0].value
 ```
 
+### Reuse Local History
+
+Use `host.sqlite.stamp(path)` to identify an unchanged local source. An empty stamp means the database must be read again. `host.sqlite.memoGet(key, stamp)` returns a saved string for the same provider instance and stamp, or an empty string. Call `host.sqlite.memoSet(key, stamp, value)` only after a complete scan and a second matching stamp. Include every source path in the stamp when reading multiple files.
+
+This process-only cache holds up to 8 MiB per entry, 128 entries and 32 MiB total. Store derived usage only. Keep credentials, account responses, and time-dependent calculations out of the cache.
+
 ### Exec (Read-Write)
 
 ```typescript
@@ -547,6 +553,23 @@ ctx.line.progress({
   format: { kind: "percent" },
   resetsAt: ctx.util.toIso(data.resets_at),
 })
+```
+
+## Slow Local Scans
+
+`claudeLogs`, `codexLogs`, `grokLogs` and `antigravityLogs` return `status: "scanning"` when a long first scan
+would use up the refresh. The scan carries on in the background, the card shows its limits with a short
+notice, and QuotaBar refreshes again soon to pick up the tokens. If a plugin throws because live limits
+failed, it should first return any local tokens with the reason in `warning`.
+
+## probeState (Keep text between refreshes)
+
+Every probe runs in a fresh JavaScript context, so module variables are lost. Use this for a rate-limit
+backoff or similar. It is kept per account, in memory only, and is empty after a restart.
+
+```javascript
+const saved = ctx.util.tryParseJson(ctx.host.probeState.read() || "")
+ctx.host.probeState.write(JSON.stringify({ retryAtMs }))
 ```
 
 ## usageDaily (Persist daily token rows)

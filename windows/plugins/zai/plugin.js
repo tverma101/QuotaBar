@@ -8,7 +8,11 @@
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000
   const MONTH_MS = 30 * 24 * 60 * 60 * 1000
   const ERR_INVALID_RESPONSE = "Usage response invalid. Try again later."
-  const CONFIG_PATHS = ["~/.config/openusage/zai.json", "~/.config/zai/key.json"]
+  const CONFIG_PATHS = [
+    "~/.config/quotabar/zai.json",
+    "~/.config/openusage/zai.json",
+    "~/.config/zai/key.json",
+  ]
 
   function readString(value) {
     return typeof value === "string" ? value.trim() : ""

@@ -1,3 +1,4 @@
+import { useAppUiStore } from "@/stores/app-ui-store"
 import { useEffect, useRef, type RefObject } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
@@ -106,7 +107,7 @@ export function useModernPanel({
     add(
       listen("panel:did-hide", () => {
         handlers.current.onShowAbout(false)
-        handlers.current.onHome()
+        if (useAppUiStore.getState().viewHolds === 0) handlers.current.onHome()
       }),
     )
     return () => {

@@ -20,11 +20,11 @@ const titled = <Value extends string>(values: readonly Value[]) =>
 
 export function GeneralPage({
   startOnLogin, onStartOnLoginChange, startOnLoginError, startHidden, onStartHiddenChange,
-  globalShortcut, onGlobalShortcutChange,
+  globalShortcut, onGlobalShortcutChange, updateStatus, onUpdateCheck, onUpdateInstall,
 }: SettingsPageProps) {
   const { t } = useTranslation()
   const platform = usePlatform()
-  const update = useAlwaysUpdateSetting()
+  const update = useAlwaysUpdateSetting(platform, updateStatus)
   const [shortcutError, setShortcutError] = useState<string | null>(null)
   return (
     <SettingsGroup title={t("modern.settingsPages.general.title")}>
@@ -36,9 +36,15 @@ export function GeneralPage({
       {update.available ? (
         <>
           <SettingsSwitchRow label="Always Update" checked={update.alwaysUpdate === true}
-            disabled={update.alwaysUpdate === null} onChange={(value) => void update.onChange(value)} />
+            disabled={update.saving || update.alwaysUpdate === null} onChange={(value) => void update.onChange(value)} />
           <SettingsCaption>Installs new versions while the window is closed, then restarts in the tray.</SettingsCaption>
           <SettingsNotice error>{update.error}</SettingsNotice>
+          {update.ready && onUpdateInstall ? (
+            <SettingsButton onClick={onUpdateInstall}>{t("appUpdate.install")}</SettingsButton>
+          ) : onUpdateCheck ? (
+            <SettingsButton disabled={update.busy} onClick={onUpdateCheck}>{t("appUpdate.check")}</SettingsButton>
+          ) : null}
+          <SettingsNotice error={update.note?.error}>{update.note?.text}</SettingsNotice>
         </>
       ) : null}
       <SettingsRow label="Global Shortcut">

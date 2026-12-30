@@ -50,7 +50,19 @@
     "Writerside",
   ]
 
-  function platformBaseDirs(platform) {
+  function readEnvDir(ctx, name) {
+    if (!ctx || !ctx.host || !ctx.host.env || typeof ctx.host.env.get !== "function") {
+      return null
+    }
+    var value = ctx.host.env.get(name)
+    if (typeof value !== "string") return null
+    var trimmed = value.trim()
+    if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) return null
+    return trimmed.replace(/[\\/]+$/, "")
+  }
+
+  function platformBaseDirs(ctx) {
+    var platform = ctx && ctx.app ? ctx.app.platform : null
     if (platform === "macos") {
       return ["~/Library/Application Support/JetBrains"]
     }
@@ -58,7 +70,11 @@
       return ["~/.config/JetBrains"]
     }
     if (platform === "windows") {
-      return ["~/AppData/Roaming/JetBrains"]
+      var dirs = []
+      var appData = readEnvDir(ctx, "APPDATA")
+      if (appData) dirs.push(appData + "/JetBrains")
+      dirs.push("~/AppData/Roaming/JetBrains")
+      return dirs
     }
     return [
       "~/Library/Application Support/JetBrains",
@@ -67,7 +83,8 @@
     ]
   }
 
-  function platformLogDirs(platform) {
+  function platformLogDirs(ctx) {
+    var platform = ctx && ctx.app ? ctx.app.platform : null
     if (platform === "macos") {
       return ["~/Library/Logs/JetBrains"]
     }
@@ -75,7 +92,11 @@
       return ["~/.cache/JetBrains"]
     }
     if (platform === "windows") {
-      return ["~/AppData/Local/JetBrains"]
+      var dirs = []
+      var localAppData = readEnvDir(ctx, "LOCALAPPDATA")
+      if (localAppData) dirs.push(localAppData + "/JetBrains")
+      dirs.push("~/AppData/Local/JetBrains")
+      return dirs
     }
     return [
       "~/Library/Logs/JetBrains",
@@ -175,7 +196,7 @@
   }
 
   function buildIdeaLogPaths(ctx) {
-    var bases = platformLogDirs(ctx.app.platform)
+    var bases = platformLogDirs(ctx)
     var paths = []
     var seen = Object.create(null)
     for (var b = 0; b < bases.length; b += 1) {
@@ -356,10 +377,13 @@
       if (preferred.states.length > 0 || isLegacyQuotaBase(ctx, preferredBase)) {
         return preferred
       }
-      var legacy = readXmlSources(ctx, platformBaseDirs(ctx.app.platform))
+      var fallbackBases = platformBaseDirs(ctx).filter(function (base) {
+        return windowsPathKey(base) !== windowsPathKey(preferredBase)
+      })
+      var legacy = readXmlSources(ctx, fallbackBases)
       return { paths: preferred.paths.concat(legacy.paths), states: legacy.states }
     }
-    return readXmlSources(ctx, platformBaseDirs(ctx.app.platform))
+    return readXmlSources(ctx, platformBaseDirs(ctx))
   }
 
   // Tier 1: Live JetBrains IDE Local JSON-RPC Bridge (~/.junie/instances/*.json)
@@ -417,8 +441,8 @@
           nextRefill: nextRefill,
           tier: 1,
         })
-      } catch (e) {
-        ctx.host.log.debug("IDE RPC probe skipped for " + instancePath + ": " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains IDE RPC probe failed")
       }
     }
 
@@ -495,8 +519,8 @@
         if (at === null) at = coerceEpochMs(ctx, row.createdAt)
         if (at !== null) times[row.sessionId] = at
       }
-    } catch (e) {
-      ctx.host.log.debug("failed reading junie session index: " + String(e))
+    } catch {
+      ctx.host.log.warn("JetBrains Junie session index read failed")
     }
     return times
   }
@@ -559,8 +583,8 @@
             break
           }
         }
-      } catch (e) {
-        ctx.host.log.debug("failed reading junie session " + eventsPath + ": " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains Junie session read failed")
       }
     }
 
@@ -607,8 +631,8 @@
         tier: 4,
         observedAtMs: latestObservedAt,
       }
-    } catch (e) {
-      ctx.host.log.debug("failed reading idea.log " + logPath + ": " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains IDE log read failed")
       return null
     }
   }
@@ -655,8 +679,8 @@
             }
           }
         }
-      } catch (e) {
-        ctx.host.log.debug("failed reading junie secure_credentials.json: " + String(e))
+      } catch {
+        ctx.host.log.warn("JetBrains Junie credentials read failed")
       }
     }
 
@@ -745,8 +769,8 @@
           }
         }
       }
-    } catch (e) {
-      ctx.host.log.debug("junie token refresh failed: " + String(e))
+    } catch {
+      ctx.host.log.warn("JetBrains Junie token refresh failed")
     }
     return null
   }
@@ -848,8 +872,8 @@
         nextRefill: fallbackQuotaState ? fallbackQuotaState.nextRefill : null,
         tier: 2,
       }
-    } catch (e) {
-      ctx.host.log.debug("junie cloud balance probe failed: " + String(e))
+    } catch {
+      ctx.host.log.warn("JetBrains Junie cloud balance probe failed")
       return null
     }
   }

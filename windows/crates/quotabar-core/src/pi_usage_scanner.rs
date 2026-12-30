@@ -306,7 +306,6 @@ fn aggregate<'a>(
                         input: total_input,
                         cached: entry.tokens.cache_read.min(total_input),
                         output: entry.tokens.output,
-                        reasoning: 0,
                         is_fast: entry.tokens.is_fast,
                         is_ultrafast: false,
                     },

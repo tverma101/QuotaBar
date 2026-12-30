@@ -25,15 +25,49 @@
     return root + (windows && /^\\\\/.test(root) ? "\\" : "/") + child;
   }
 
-  function resolveOpenCodeAuthPath(ctx) {
+  function openCodeRoot(ctx) {
     var explicit = ctx.host.env.get("OPENCODE_DATA_DIR");
     if (typeof explicit === "string" && explicit.trim()) {
-      return joinOpenCodePath(ctx, explicit.trim(), "auth.json");
+      return explicit.trim();
     }
     var xdg = ctx.host.env.get("XDG_DATA_HOME");
     var root = typeof xdg === "string" && xdg.trim()
       ? joinOpenCodePath(ctx, xdg.trim(), "opencode") : DEFAULT_OPENCODE_DIR;
-    return joinOpenCodePath(ctx, root, "auth.json");
+    return root;
+  }
+
+  // Only the selected OpenCode profile owns the login. Never search extra history roots.
+  function loadOpenCodeKey(ctx) {
+    var root = openCodeRoot(ctx);
+    if (ctx.app?.platform === "windows" && ctx.host.fs.exists(root)) {
+      try {
+        var names = ctx.host.fs.listDir(root).filter(name => /^opencode[^\\/]*\.db$/.test(name)).sort();
+        var imported = false;
+        for (var name of names) {
+          var db = joinOpenCodePath(ctx, root, name);
+          var query = function (sql) {
+            var raw = ctx.host.sqlite.query(db, sql);
+            return Array.isArray(raw) ? raw : JSON.parse(raw);
+          };
+          var tables = query("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('credential','migration')");
+          if (tables.some(row => row.name === "migration") &&
+              query("SELECT 1 FROM migration WHERE id='20260805200742_import_legacy_credentials' LIMIT 1").length) {
+            imported = true;
+          }
+          if (!tables.some(row => row.name === "credential")) continue;
+          var rows = query("SELECT json_extract(value,'$.key') AS key FROM credential " +
+            "WHERE integration_id IN ('synthetic','synthetic.new','syn') AND (active IS NULL OR active = 1) " +
+            "AND json_valid(value) ORDER BY active DESC, time_updated DESC, id DESC LIMIT 1");
+          var key = extractKey(rows[0]?.key);
+          if (key) return key;
+        }
+        if (imported) return null;
+      } catch {
+        ctx.host.log.warn("Could not read the selected OpenCode profile for Synthetic.");
+        return null;
+      }
+    }
+    return findKeyInProviderMap(tryReadJson(ctx, joinOpenCodePath(ctx, root, "auth.json")));
   }
 
   function isSyntheticBaseUrl(value) {
@@ -190,9 +224,8 @@
       }
     }
 
-    // 4. OpenCode auth.json
-    var ocAuth = tryReadJson(ctx, resolveOpenCodeAuthPath(ctx));
-    key = findKeyInProviderMap(ocAuth);
+    // 4. OpenCode's selected profile.
+    key = loadOpenCodeKey(ctx);
     if (key) return key;
 
     // 5. SYNTHETIC_API_KEY env var

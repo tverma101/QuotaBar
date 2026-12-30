@@ -13,9 +13,15 @@ export function useResetAllSettings(onResetComplete?: () => void) {
   const [busy, setBusy] = useState(false);
 
   const reset = async () => {
-    if (!window.confirm(t("settings.resetAll.confirm"))) return;
     setBusy(true);
     try {
+      const message = t("settings.resetAll.confirm");
+      const confirmed = isTauri()
+        ? await (await import("@tauri-apps/plugin-dialog")).confirm(message, {
+            title: t("settings.resetAll.title"), kind: "warning",
+          })
+        : window.confirm(message);
+      if (!confirmed) return;
       await resetAllUserPreferences();
       resetState();
       useAlwaysUpdateStore.setState({ alwaysUpdate: false });

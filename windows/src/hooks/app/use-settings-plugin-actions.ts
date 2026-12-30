@@ -11,6 +11,7 @@ import { parseMetricId } from "@/lib/metric-id"
 import { applyTrayReadoutLines } from "@/lib/tray-readout-pick"
 import { getProviderInstanceMeta, savePluginSettings, type PluginSettings } from "@/lib/settings"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import type { PluginCustomization } from "@/hooks/app/use-modern-customize"
 
@@ -161,6 +162,11 @@ export function useSettingsPluginActions({
     (pluginId: string, lineLabel: string) => runPluginSettingsOperation(async () => {
       const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
       if (!pluginSettings?.order.includes(pluginId)) return
+      // Modern keeps the readout as a pin. Its trayLines choose which dashboard metrics show.
+      if (useAppPreferencesStore.getState().uiLayout === "modern") {
+        useModernLayoutStore.getState().applyTrayReadout(pluginId, lineLabel)
+        return
+      }
       const primaryCandidates =
         getProviderInstanceMeta(pluginId, pluginSettings, pluginsMeta)?.primaryCandidates ?? []
       const unsetFallback = getEffectiveTrayLines(pluginId, pluginSettings, primaryCandidates)

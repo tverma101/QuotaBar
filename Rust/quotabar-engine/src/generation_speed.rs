@@ -388,7 +388,14 @@ pub fn scan_report(
         request
             .home
             .is_none()
-            .then(|| crate::host::env_var(name))
+            .then(|| {
+                let value = crate::host::env_var(name);
+                #[cfg(windows)]
+                let value = value
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| crate::windows_environment::persisted_path(name));
+                value
+            })
             .flatten()
     };
 

@@ -147,4 +147,26 @@ it("still imports a genuine persisted legacy dashboard selection", async () => {
 
   expect(result.current.placedMetricIds).toEqual([metricId(meta.id, "Weekly")])
   expect(useAppPluginStore.getState().pluginSettings?.trayLines).toEqual({ [meta.id]: ["Weekly"] })
+  expect(useModernLayoutStore.getState().placedMetricIds).toEqual([])
+})
+
+it("keeps a pin on a live-only meter until its provider answers", () => {
+  const id = metricId(meta.id, "Live only")
+  useAppPluginStore.setState({
+    pluginsMeta: [meta],
+    pluginSettings: { order: [meta.id], disabled: [] },
+  })
+  useModernLayoutStore.setState({
+    ...EMPTY_MODERN_LAYOUT,
+    hydrated: true,
+    initialized: true,
+    pinnedMetricIds: [id],
+  })
+  const waiting = [{ ...plugins(0)[0], data: null }]
+  const { rerender } = renderHook(({ list }) => useModernDashboard(list, null), {
+    initialProps: { list: waiting as DisplayPluginState[] },
+  })
+  expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([id])
+  rerender({ list: plugins(10) })
+  expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([])
 })

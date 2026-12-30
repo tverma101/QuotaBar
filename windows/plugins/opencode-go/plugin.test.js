@@ -31,6 +31,17 @@ function mockDatabase(ctx, path) {
   return db;
 }
 
+function withHistoryMemo(ctx) {
+  const entries = new Map();
+  const memo = { stamp: "original" };
+  Object.assign(ctx.host.sqlite, {
+    stamp: () => memo.stamp,
+    memoGet: (key, stamp) => entries.get(key)?.stamp === stamp ? entries.get(key).value : "",
+    memoSet: vi.fn((key, stamp, value) => entries.set(key, { stamp, value })),
+  });
+  return memo;
+}
+
 function setHistoryQuery(ctx, rows) {
   const db = mockDatabase(ctx, "~/.local/share/opencode/opencode.db");
   db.exec("CREATE TABLE message(id, time_created, data)");
@@ -92,6 +103,79 @@ describe("opencode-go plugin", () => {
       { type: "text", label: "Last 30 Days", scope: "detail" },
       { type: "barChart", label: "Usage Trend", scope: "detail" },
     ]);
+  });
+
+  it("refreshes time windows, Go meters and projections without querying unchanged messages", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 2, 6, 12);
+    vi.setSystemTime(now);
+    const ctx = makeCtx();
+    const memo = withHistoryMemo(ctx);
+    const db = mockDatabase(ctx, "~/.local/share/opencode/opencode.db");
+    db.exec("CREATE TABLE message(id, time_created, data)");
+    const insert = db.prepare("INSERT INTO message VALUES (?, ?, ?)");
+    const data = JSON.stringify({ role: "assistant", providerID: "opencode-go", cost: 3, tokens: { total: 10 } });
+    insert.run("first", now.getTime() - 60_000, data);
+    const scan = vi.fn(() => JSON.stringify([{ createdMs: Date.now(), tokens: 2, cost: 0, go: false }]));
+    ctx.host.opencodeGateway = { scan };
+    const { probe } = await loadPlugin();
+    const reads = () => ctx.host.sqlite.query.mock.calls.filter(([, sql]) => sql.includes("FROM message")).length;
+    try {
+      const first = probe(ctx);
+      expect(first.lines.find(line => line.label === "Session").used).toBe(25);
+      expect(first.lines.find(line => line.label === "Today").value).toBe("$3.00 · 12 tokens");
+      vi.setSystemTime(new Date(2026, 2, 7, 12));
+      const tomorrow = probe(ctx);
+      expect(tomorrow.lines.find(line => line.label === "Session").used).toBe(0);
+      expect(tomorrow.lines.find(line => line.label === "Today").value).toBe("$0.00 · 2 tokens");
+      expect(tomorrow.lines.find(line => line.label === "Yesterday").value).toBe("$3.00 · 10 tokens");
+      setAuth(ctx);
+      setUsageApi(ctx, { body: API_USAGE });
+      expect(probe(ctx).lines[0].used).toBe(12.5);
+      expect(scan).toHaveBeenCalledTimes(3);
+      expect(reads()).toBe(1);
+      insert.run("second", Date.now(), data);
+      memo.stamp = "changed";
+      expect(probe(ctx).lines.find(line => line.label === "Today").value).toBe("$3.00 · 12 tokens");
+      expect(reads()).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("retries an unreadable or changing source without caching partial rows or using stale login", async () => {
+    const ctx = makeCtx();
+    const db = mockDatabase(ctx, "~/.local/share/opencode/opencode.db");
+    db.exec("CREATE TABLE session_message(id, created_at, data)");
+    db.exec("INSERT INTO session_message VALUES ('broken', 0, 'bad json')");
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?)").run("ok", new Date().toISOString(),
+      JSON.stringify({ role: "assistant", providerID: "opencode", tokens: { total: 9 } }));
+    const { probe } = await loadPlugin();
+    const memo = withHistoryMemo(ctx);
+    const query = ctx.host.sqlite.query.getMockImplementation();
+    ctx.host.sqlite.query.mockImplementation(() => { throw new Error("database is busy"); });
+    setAuth(ctx, "stale-go-key");
+    try {
+      expect(probe(ctx).lines[0].text).toContain("Couldn't Read");
+      expect(ctx.host.http.request).not.toHaveBeenCalled();
+      expect(ctx.host.sqlite.memoSet).not.toHaveBeenCalled();
+      ctx.host.sqlite.query.mockImplementation((path, sql) => {
+        if (sql.includes("FROM session_message")) memo.stamp = "changed";
+        return query(path, sql);
+      });
+      expect(probe(ctx).lines.find(line => line.label === "Today").value).toBe("9 tokens");
+      expect(ctx.host.sqlite.memoSet).not.toHaveBeenCalled();
+      ctx.host.sqlite.query.mockImplementation(query);
+      memo.stamp = "";
+      expect(probe(ctx).lines.find(line => line.label === "Today").value).toBe("9 tokens");
+      expect(ctx.host.sqlite.memoSet).not.toHaveBeenCalled();
+      memo.stamp = "stable";
+      probe(ctx);
+      expect(ctx.host.sqlite.memoSet).toHaveBeenCalledTimes(1);
+      expect(ctx.host.sqlite.memoSet.mock.calls[0][2]).not.toContain("stale-go-key");
+    } finally {
+      db.close();
+    }
   });
 
   it("throws when neither auth nor local history is present", async () => {
@@ -292,35 +376,28 @@ describe("opencode-go plugin", () => {
 
   it("falls back to auth.json when credential table exists before legacy migration (#1358)", async () => {
     const ctx = makeCtx();
-    ctx.host.fs.writeText("~/.local/share/opencode/opencode.db", "db");
+    const db = mockDatabase(ctx, "~/.local/share/opencode/opencode.db");
     setAuth(ctx, "go-key");
-    ctx.host.sqlite.query.mockImplementation((_dbPath, sql) => {
-      if (String(sql).includes("FROM migration")) return JSON.stringify([]);
-      if (String(sql).includes("FROM credential")) return JSON.stringify([]);
-      return JSON.stringify([]);
-    });
     setUsageApi(ctx, { body: API_USAGE });
 
     const plugin = await loadPlugin();
     const result = plugin.probe(ctx);
+    db.close();
     expect(result.plan).toBe("Go");
     expect(result.lines[0].used).toBe(12.5);
   });
 
   it("treats empty credential table as authoritative after legacy import migration (#1358)", async () => {
     const ctx = makeCtx();
-    ctx.host.fs.writeText("~/.local/share/opencode/opencode.db", "db");
+    const db = mockDatabase(ctx, "~/.local/share/opencode/opencode.db");
+    db.exec("INSERT INTO migration VALUES ('20260805200742_import_legacy_credentials')");
     setAuth(ctx, "stale-go-key");
-    ctx.host.sqlite.query.mockImplementation((_dbPath, sql) => {
-      if (String(sql).includes("FROM migration")) return JSON.stringify([{ present: 1 }]);
-      if (String(sql).includes("FROM credential")) return JSON.stringify([]);
-      return JSON.stringify([]);
-    });
 
     const plugin = await loadPlugin();
     expect(() => plugin.probe(ctx)).toThrow(
       "OpenCode Go not detected. Log in with OpenCode Go or use it locally first.",
     );
+    db.close();
   });
 
   it("reads a channel DB at the Windows override and counts migrated messages only once", async () => {
@@ -538,6 +615,7 @@ describe("opencode-go plugin", () => {
     setUsageApi(ctx, { body: API_USAGE });
     const { lines } = (await loadPlugin()).probe(ctx);
     expect(lines.find(line => line.label === "Session")?.used).toBe(12.5);
+    expect(ctx.host.env.get).not.toHaveBeenCalled();
     expect(historyRoots).not.toHaveBeenCalled();
     expect(scan).not.toHaveBeenCalled();
     expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled();
@@ -577,5 +655,71 @@ describe("opencode-go plugin", () => {
     expect(result.lines.find(line => line.label === "Session")).toBeUndefined();
     expect(result.lines.find(line => line.label === "Today").value).toBe("$3.00 · 15 tokens");
     db.close();
+  });
+
+  it("normalizes epoch-seconds timestamps and handles missing time_created or created_at columns", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 2, 6, 12);
+    vi.setSystemTime(now);
+    const ctx = makeCtx();
+    const db = mockDatabase(ctx, "~/.local/share/opencode/opencode.db");
+    db.exec("CREATE TABLE session_message(id, created_at, data); CREATE TABLE message(id, data);");
+    const tsSeconds = Math.floor((now.getTime() - 60_000) / 1000);
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?)").run(
+      "v2-sec",
+      tsSeconds,
+      JSON.stringify({ role: "assistant", model: { providerID: "opencode-go" }, tokens: { input: 100, output: 20 }, cost: 1.2 }),
+    );
+    db.prepare("INSERT INTO message VALUES (?, ?)").run(
+      "v1-notimecol",
+      JSON.stringify({
+        role: "assistant",
+        providerID: "opencode-go",
+        time: { created: tsSeconds },
+        tokens: { input: 50, output: 10 },
+        cost: 0.6,
+      }),
+    );
+    try {
+      const result = (await loadPlugin()).probe(ctx);
+      expect(result.plan).toBe("Go");
+      expect(result.lines.find(line => line.label === "Session")?.used).toBe(15);
+      expect(result.lines.find(line => line.label === "Today")?.value).toBe("$1.80 · 180 tokens");
+      expect(result.lines.find(line => line.label === "History")).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("reads OPENCODE_DB explicit database override on Windows", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 2, 6, 12);
+    vi.setSystemTime(now);
+    const ctx = makeCtx();
+    ctx.app.platform = "windows";
+    const explicitDb = "D:\\CustomOpenCode\\custom.sqlite";
+    ctx.host.env.get.mockImplementation(name => name === "OPENCODE_DB" ? explicitDb : null);
+    const db = mockDatabase(ctx, explicitDb);
+    db.exec("INSERT INTO credential VALUES ('{\"key\":\"fixture-history-only\"}', 'opencode-go', 1, 1, 1)");
+    db.exec("CREATE TABLE session_message(id, type, time_created, data);");
+    db.prepare("INSERT INTO session_message VALUES (?, 'assistant', ?, ?)").run(
+      "m1",
+      now.getTime() - 60_000,
+      JSON.stringify({ model: { providerID: "opencode-go" }, tokens: { total: 42 }, cost: 2.4 }),
+    );
+    ctx.host.opencodeGateway = {
+      historyRoots: () => JSON.stringify([]),
+      historyListDir: () => [],
+      scan: () => "[]",
+    };
+    try {
+      const result = (await loadPlugin()).probe(ctx);
+      expect(ctx.host.http.request).not.toHaveBeenCalled();
+      expect(ctx.host.sqlite.query.mock.calls.every(([, sql]) => !/credential|migration/.test(sql))).toBe(true);
+      expect(result.lines.find(line => line.label === "Session")?.used).toBe(20);
+      expect(result.lines.find(line => line.label === "Today")?.value).toBe("$2.40 · 42 tokens");
+    } finally {
+      db.close();
+    }
   });
 });

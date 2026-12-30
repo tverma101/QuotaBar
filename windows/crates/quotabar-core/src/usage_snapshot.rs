@@ -85,6 +85,9 @@ pub struct ProviderInstance {
     pub label: String,
 }
 
+/// Last complete copy of `settings.json`, written by the desktop app after each save.
+pub const SETTINGS_BACKUP_FILE_NAME: &str = "settings.json.bak";
+
 impl PluginSelection {
     pub fn read(dir: &Path) -> io::Result<Self> {
         #[derive(Deserialize)]
@@ -96,7 +99,13 @@ impl PluginSelection {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(err) => return Err(err),
         };
-        let settings: Settings = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        // The app rewrites settings in place, so this read can catch a half-written file.
+        let settings: Settings = serde_json::from_slice(&bytes).or_else(|error| {
+            std::fs::read(dir.join(SETTINGS_BACKUP_FILE_NAME))
+                .ok()
+                .and_then(|backup| serde_json::from_slice(&backup).ok())
+                .ok_or_else(|| io::Error::other(error))
+        })?;
         Ok(settings.plugins.unwrap_or_default())
     }
 

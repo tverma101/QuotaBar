@@ -1,3 +1,4 @@
+import { supportsSavedCredentials } from "@/lib/provider-account-support";
 import { useId, useState, type ReactNode } from "react";
 import { DndContext, closestCenter } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -29,6 +30,7 @@ import { TrayReadoutDialog } from "@/components/tray-readout-dialog";
 import { LayoutPreviewClassic, LayoutPreviewModern } from "@/components/ui-layout-preview";
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list";
 import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon";
+import type { UpdateStatus } from "@/hooks/use-app-update";
 import { useTranslatedSettingsOptions } from "@/hooks/use-translated-settings-options";
 import { FORK_REPO_URL } from "@/lib/fork-meta";
 import { LOG_LEVEL_OPTIONS } from "@/lib/log-level";
@@ -181,10 +183,12 @@ function SortablePluginItem({
         </div>
         {plugin.baseProviderId !== "mock" && (
           <div className="flex flex-wrap gap-1.5 pl-0.5" onClick={(e) => e.stopPropagation()}>
-            <Button type="button" variant="outline" size="xs" onClick={() => onUpdateCredentials(plugin.id)}>
-              Set credentials
-            </Button>
-            {plugin.id === plugin.baseProviderId && (
+            {supportsSavedCredentials(plugin.baseProviderId) && (
+              <Button type="button" variant="outline" size="xs" onClick={() => onUpdateCredentials(plugin.id)}>
+                Set credentials
+              </Button>
+            )}
+            {plugin.id === plugin.baseProviderId && supportsSavedCredentials(plugin.id) && (
               <Button
                 type="button"
                 variant="outline"
@@ -313,6 +317,7 @@ export interface SettingsPageProps {
   onUpdateProviderAccountCredentials: (id: string, input: ProviderAccountCredentialInput) => void;
   onRenameProviderAccount: (id: string, label: string) => void;
   onRemoveProviderAccount: (id: string) => void | Promise<void>;
+  onClearProviderCredentials: (id: string) => void | Promise<void>;
   autoUpdateInterval: AutoUpdateIntervalMinutes;
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void;
   themeMode: ThemeMode;
@@ -368,6 +373,9 @@ export interface SettingsPageProps {
   /** Modern only: the open Settings page, or undefined for the index. */
   settingsPage?: SettingsPageId;
   onOpenSettingsPage?: (page: SettingsPageId) => void;
+  updateStatus?: UpdateStatus;
+  onUpdateCheck?: () => void;
+  onUpdateInstall?: () => void;
 }
 
 export function SettingsPage(props: SettingsPageProps) {
@@ -386,6 +394,7 @@ function ClassicSettings({
   onUpdateProviderAccountCredentials,
   onRenameProviderAccount,
   onRemoveProviderAccount,
+  onClearProviderCredentials,
   autoUpdateInterval,
   onAutoUpdateIntervalChange,
   themeMode,
@@ -435,6 +444,9 @@ function ClassicSettings({
   cursorRequestsLineAvailable,
   onSetTrayReadout,
   compactSettings = false,
+  updateStatus,
+  onUpdateCheck,
+  onUpdateInstall,
 }: SettingsPageProps) {
   const { t } = useTranslation();
   const {
@@ -465,7 +477,7 @@ function ClassicSettings({
   };
   const accounts = useProviderAccounts({
     plugins, onReorder, onAddProviderAccount, onUpdateProviderAccountCredentials,
-    onRenameProviderAccount, onRemoveProviderAccount,
+    onRenameProviderAccount, onRemoveProviderAccount, onClearProviderCredentials,
   });
   const support = useSupportTools();
   const alertTest = useUsageAlertTest(usageAlertSound);
@@ -822,7 +834,11 @@ function ClassicSettings({
           Start hidden
         </label>
       </section>
-      <AlwaysUpdateSection />
+      <AlwaysUpdateSection
+        updateStatus={updateStatus}
+        onUpdateCheck={onUpdateCheck}
+        onUpdateInstall={onUpdateInstall}
+      />
       <ScreenShareSection />
       <DisplayOptionsSection />
       <LocalApiSection />

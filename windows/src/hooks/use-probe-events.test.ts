@@ -184,7 +184,8 @@ describe("useProbeEvents", () => {
     // Unknown (backend-initiated) batches still deliver results; batch-complete
     // reports null so callers can finalize plugins stuck in loading.
     expect(onResult).toHaveBeenCalledWith(output)
-    expect(onBatchComplete).toHaveBeenCalledWith(null)
+    // "a" is still refreshing in our own batch, so it is not stale.
+    expect(onBatchComplete).toHaveBeenCalledWith(null, new Set(["a"]))
   })
 
   it("finalizes requested plugins when batch-complete arrives before the start invoke resolves", async () => {
@@ -291,5 +292,22 @@ describe("useProbeEvents", () => {
     await Promise.resolve()
     expect(unlistenFirst).toHaveBeenCalled()
     expect(unlistenSecond).toHaveBeenCalled()
+  })
+
+  it("does not finalize a provider a newer batch is still refreshing", async () => {
+    invokeMock.mockImplementation(async (_cmd: string, args: any) => ({
+      batchId: args.batchId,
+      pluginIds: args.pluginIds ?? [],
+    }))
+    const onBatchComplete = vi.fn()
+    const { result } = renderHook(() => useProbeEvents({ onResult: vi.fn(), onBatchComplete }))
+    await act(() => result.current.startBatch(["a", "b"]))
+    await act(() => result.current.startBatch(["b"]))
+    const [older, newer] = invokeMock.mock.calls.map(([, args]) => args.batchId)
+
+    listeners.get("probe:batch-complete")?.({ payload: { batchId: older } })
+    expect(onBatchComplete).toHaveBeenLastCalledWith(["a"])
+    listeners.get("probe:batch-complete")?.({ payload: { batchId: newer } })
+    expect(onBatchComplete).toHaveBeenLastCalledWith(["b"])
   })
 })

@@ -33,19 +33,20 @@ export function useProbe({
     setLoadingForPlugins,
     getLoadingRevision,
     setErrorForPlugins,
+    forgetPlugin,
     finalizeStaleProbeLoading,
     clearSkippedAutomaticLoading,
     handleProbeResult,
   } = useProbeState({ onProbeResult })
 
   const handleBatchComplete = useCallback(
-    (pluginIds: string[] | null) => {
+    (pluginIds: string[] | null, pending?: ReadonlySet<string>) => {
       // Unknown (backend-initiated) batch: clear loading on everything still
       // waiting, since the events that would have resolved it were dropped.
       const ids =
         pluginIds ??
         Object.keys(pluginStatesRef.current).filter(
-          (id) => pluginStatesRef.current[id]?.loading
+          (id) => pluginStatesRef.current[id]?.loading && !pending?.has(id)
         )
       finalizeStaleProbeLoading(ids)
     },
@@ -81,6 +82,11 @@ export function useProbe({
     [pluginStatesRef]
   )
 
+  const getPluginError = useCallback(
+    (id: string) => pluginStatesRef.current[id]?.error ?? pluginStatesRef.current[id]?.data?.warning ?? null,
+    [pluginStatesRef]
+  )
+
   const {
     autoUpdateNextAt,
     setAutoUpdateNextAt,
@@ -91,6 +97,7 @@ export function useProbe({
     setLoadingForPlugins,
     setErrorForPlugins,
     isPluginLoading,
+    getPluginError,
     startBatch: startAutomaticBatch,
   })
 
@@ -108,6 +115,7 @@ export function useProbe({
     pluginStates,
     setLoadingForPlugins,
     setErrorForPlugins,
+    forgetPlugin,
     startBatch,
     startAutomaticBatch,
     autoUpdateNextAt,

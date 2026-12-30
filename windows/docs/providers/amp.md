@@ -11,7 +11,7 @@
 
 ### Credential Source
 
-The plugin uses a saved QuotaBar account API key first. For the base Amp card, a nonblank `AMP_API_KEY` environment variable takes precedence over `~/.local/share/amp/secrets.json`, which Amp CLI creates when you sign in. Additional configured accounts must use their own saved API key; they never inherit the machine's environment or CLI sign-in.
+The plugin uses a saved QuotaBar account API key first. For the base Amp card, a nonblank `AMP_API_KEY` environment variable takes precedence over Amp CLI’s `secrets.json`. An explicit `AMP_DATA_DIR` selects that folder only. Otherwise QuotaBar checks `~/.local/share/amp` and, on Windows, `%LOCALAPPDATA%\amp`. Additional accounts must use their own saved API key.
 
 ```json
 {

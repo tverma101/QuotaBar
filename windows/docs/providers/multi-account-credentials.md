@@ -19,12 +19,16 @@ Dev builds: if `VITE_PROVIDER_ACCOUNT_DEV_MOCK` is set, **Set credentials** save
 
 ---
 
-## Settings UI (all providers except Mock)
+## Settings UI
+
+Providers that only read this PC's own data (Antigravity, Antigravity CLI, Freebuff, Hermes, JetBrains AI
+Assistant and Muse) have no saved logins, so Settings does not offer credentials or extra accounts for them.
 
 | Action | When |
 | ------ | ---- |
 | **Set credentials** | Paste or replace tokens for that row (base provider or extra account). |
-| **Add account** | Base provider row only — creates `provider:label-slug` (e.g. `openrouter:work`). |
+| **Remove Saved Credentials** | Inside **Set credentials** on the main row — deletes the pasted login and goes back to the one on this PC. |
+| **Add account** | Base provider row only — creates `provider:label-slug` (e.g. `openrouter:work`). A label used by a removed account gets a new ID, so old history never joins the new account. |
 | **Rename** | Extra account rows — display label only. |
 | **Remove account** | Extra account rows — removes row and stored credentials. |
 
@@ -209,7 +213,7 @@ Settings UI only — **credential injection not wired yet**. Usage still comes f
 
 1. Create key at [openrouter.ai/keys](https://openrouter.ai/keys).
 2. **Add account** → **Access token** = `sk-or-…` key (common multi-account use case: personal + work keys).
-3. Without a saved key, QuotaBar checks the local OpenRouter config files before `OPENROUTER_API_KEY` and `OPENROUTER_KEY`. Missing credit totals or cap remaining amounts do not show as measured balances or limits.
+3. Each extra account needs its own saved key. For the base account QuotaBar also checks local OpenRouter config files (including `%APPDATA%\quotabar\openrouter.json` on Windows) before `OPENROUTER_API_KEY` and `OPENROUTER_KEY`. Missing credit totals or cap remaining amounts do not show as measured balances or limits.
 
 ### Perplexity
 

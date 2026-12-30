@@ -209,9 +209,32 @@ pub fn cache_successful_output(output: &PluginOutput) {
     schedule_cache_flush_locked(&mut state);
 }
 
+pub fn has_measured_quota(provider_id: &str) -> bool {
+    let state = cache_state().lock().expect("cache state poisoned");
+    state.snapshots.get(provider_id).is_some_and(|snapshot| {
+        snapshot.lines.iter().any(|line| {
+            matches!(line, crate::plugin_engine::runtime::MetricLine::Progress { .. })
+        })
+    })
+}
+
 pub fn record_probe_failure(provider_id: &str) {
     let mut state = cache_state().lock().expect("cache state poisoned");
     state.failed_providers.insert(provider_id.to_string());
+}
+
+/// Removes an account's snapshot from memory and disk, for the API and CLI.
+pub fn forget_provider(provider_id: &str) {
+    {
+        let mut state = cache_state().lock().expect("cache state poisoned");
+        state.failed_providers.remove(provider_id);
+        if state.snapshots.remove(provider_id).is_none() {
+            return;
+        }
+        state.dirty_generation = state.dirty_generation.wrapping_add(1);
+        schedule_cache_flush_locked(&mut state);
+    }
+    flush_cache();
 }
 
 pub fn flush_cache() {
@@ -422,6 +445,24 @@ mod tests {
 
         wait_for_cache_writer_idle();
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[serial]
+    fn forget_provider_removes_the_snapshot_from_disk() {
+        let dir = temp_dir("forget-provider");
+        std::fs::create_dir_all(&dir).unwrap();
+        init(&dir, vec!["claude".to_string()]);
+        cache_successful_output(&make_output("claude", "Claude"));
+        cache_successful_output(&make_output("claude:work", "Claude"));
+
+        forget_provider("claude:work");
+
+        let loaded = load_cache(&dir);
+        assert!(loaded.contains_key("claude"));
+        assert!(!loaded.contains_key("claude:work"));
+        wait_for_cache_writer_idle();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -11,7 +11,7 @@ On Windows, the Z.ai card can also show ZCode's local usage without a quota API 
 
 - **Protocol:** REST (plain JSON)
 - **Base URL:** `https://api.z.ai/`
-- **Auth:** saved account API key, then `~/.config/openusage/zai.json` or `~/.config/zai/key.json`, then `ZAI_API_KEY` or `GLM_API_KEY`
+- **Auth:** saved account API key, then `~/.config/quotabar/zai.json` (or legacy `zai.json` / `key.json` config files, including `%APPDATA%` on Windows), then `ZAI_API_KEY` or `GLM_API_KEY`
 - **Session utilization:** percentage (0-100)
 - **Weekly utilization:** percentage (0-100)
 - **Web searches:** count-based (used / limit)

@@ -6,6 +6,8 @@ import { prefetchExchangeRates } from "@/lib/exchange-rates"
 import { setLocaleFormatContext } from "@/lib/locale-format"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
+const EXCHANGE_RATE_RETRY_MS = 5 * 60_000
+
 function LocaleFormatSync() {
   const appLocale = useAppPreferencesStore((s) => s.appLocale)
   const displayCurrency = useAppPreferencesStore((s) => s.displayCurrency)
@@ -21,11 +23,19 @@ function LocaleFormatSync() {
 
   useEffect(() => {
     let cancelled = false
-    void prefetchExchangeRates().then((ok) => {
-      if (!cancelled && ok) bumpExchangeRatesRevision()
-    })
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const load = () => {
+      clearTimeout(retry)
+      void prefetchExchangeRates().then((ok) => {
+        if (cancelled) return
+        if (ok) bumpExchangeRatesRevision()
+        else retry = setTimeout(load, EXCHANGE_RATE_RETRY_MS)
+      })
+    }
+    load()
     return () => {
       cancelled = true
+      clearTimeout(retry)
     }
   }, [appLocale, displayCurrency, bumpExchangeRatesRevision])
 

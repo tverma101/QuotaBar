@@ -2,26 +2,9 @@ import { render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { OverviewPage } from "@/pages/overview"
 
-vi.mock("@/hooks/use-weekly-rollup", () => ({
-  useWeeklyRollup: () => ({
-    dailyRows: [],
-    rollup: null,
-    rollup30: null,
-    scheduleReload: vi.fn(),
-  }),
-}))
-
-vi.mock("@/hooks/use-spend-spike-alert", () => ({
-  useSpendSpikeAlert: () => ({ checkSpendSpike: vi.fn() }),
-}))
-
 vi.mock("@/stores/app-ui-store", () => ({
   useAppUiStore: (selector: (s: { setActiveView: () => void }) => unknown) =>
     selector({ setActiveView: vi.fn() }),
-}))
-
-vi.mock("@/hooks/use-persist-usage-history", () => ({
-  usePersistUsageHistory: () => false,
 }))
 
 describe("OverviewPage", () => {

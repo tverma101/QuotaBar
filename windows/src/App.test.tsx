@@ -1032,7 +1032,7 @@ describe("App", () => {
     expect(state.saveStartOnLoginMock).toHaveBeenCalledWith(true)
   })
 
-  it("applies start on login state on startup in tauri", async () => {
+  it("keeps startup off on launch when Windows disabled it", async () => {
     state.isTauriMock.mockReturnValue(true)
     state.loadStartOnLoginMock.mockResolvedValueOnce(true)
     state.autostartIsEnabledMock.mockResolvedValueOnce(false)
@@ -1040,7 +1040,8 @@ describe("App", () => {
     render(<App />)
 
     await waitFor(() => expect(state.autostartIsEnabledMock).toHaveBeenCalled())
-    await waitFor(() => expect(state.autostartEnableMock).toHaveBeenCalled())
+    await waitFor(() => expect(state.saveStartOnLoginMock).toHaveBeenCalledWith(false))
+    expect(state.autostartEnableMock).not.toHaveBeenCalled()
     expect(state.autostartDisableMock).not.toHaveBeenCalled()
   })
 
@@ -1068,7 +1069,7 @@ describe("App", () => {
     render(<App />)
 
     await waitFor(() =>
-      expect(errorSpy).toHaveBeenCalledWith("Failed to apply start on login setting:", expect.any(Error))
+      expect(errorSpy).toHaveBeenCalledWith("Failed to read start on login state:", expect.any(Error))
     )
     errorSpy.mockRestore()
   })

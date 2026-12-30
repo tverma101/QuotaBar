@@ -85,6 +85,14 @@
       }
     }
   },
+  "appUpdate": {
+    "check": "Check for Updates",
+    "install": "Update Now",
+    "checking": "Checking for updates…",
+    "current": "QuotaBar is up to date.",
+    "ready": "Version {{version}} is ready to install.",
+    "checkFailed": "Couldn’t check for updates. Try again."
+  },
   "footer": {
     "downloadingUpdate": "Downloading update {{progress}}%",
     "downloadingUpdatePending": "Downloading update…",

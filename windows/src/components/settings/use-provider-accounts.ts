@@ -5,10 +5,11 @@ import type { RegisteredCodexAccount } from "@/components/settings/codex-enrollm
 import type { AccountFormState } from "@/components/settings/provider-account-form"
 import { buildDevMockProviderCredentials, shouldApplyProviderAccountDevMock } from "@/lib/provider-account-dev-mock"
 import type { SettingsPageProps } from "@/pages/settings"
+import { useHoldViewOnHide } from "@/stores/app-ui-store"
 
 type ProviderAccountArgs = Pick<SettingsPageProps,
   | "plugins" | "onReorder" | "onAddProviderAccount" | "onUpdateProviderAccountCredentials"
-  | "onRenameProviderAccount" | "onRemoveProviderAccount">
+  | "onRenameProviderAccount" | "onRemoveProviderAccount" | "onClearProviderCredentials">
 
 /** Adding, renaming, removing and reordering accounts, shared by the Classic and Modern Settings. */
 export function useProviderAccounts({
@@ -18,8 +19,10 @@ export function useProviderAccounts({
   onUpdateProviderAccountCredentials,
   onRenameProviderAccount,
   onRemoveProviderAccount,
+  onClearProviderCredentials,
 }: ProviderAccountArgs) {
   const [accountForm, setAccountForm] = useState<AccountFormState | null>(null);
+  useHoldViewOnHide(accountForm !== null);
   const [accountSaving, setAccountSaving] = useState(false);
   const accountSavingRef = useRef(false);
   const [accountError, setAccountError] = useState<string | null>(null);
@@ -152,6 +155,23 @@ export function useProviderAccounts({
     setAccountForm(null);
   };
 
+  /** Returns a main card to the sign-in QuotaBar detects on this computer. */
+  async function clearSavedCredentials() {
+    if (accountForm?.mode !== "credentials" || accountSavingRef.current) return;
+    accountSavingRef.current = true;
+    setAccountSaving(true);
+    setAccountError(null);
+    try {
+      await onClearProviderCredentials(accountForm.id);
+      setAccountForm(null);
+    } catch {
+      setAccountError("The saved credentials couldn’t be removed. Try again.");
+    } finally {
+      accountSavingRef.current = false;
+      setAccountSaving(false);
+    }
+  }
+
   async function confirmAccountRemoval() {
     if (!accountToRemove || removingAccountRef.current) return;
     removingAccountRef.current = true;
@@ -182,7 +202,7 @@ export function useProviderAccounts({
   return {
     sensors, handleDragEnd, addRegisteredCodexAccount, devMockSaveNotice,
     openAdd: openAddAccountForm, openCredentials: openCredentialForm, openRename: openRenameForm,
-    form: accountForm, saving: accountSaving, error: accountError, submit: submitAccountForm,
+    form: accountForm, saving: accountSaving, error: accountError, submit: submitAccountForm, clearCredentials: clearSavedCredentials,
     changeForm: (next: AccountFormState) => { if (!accountSavingRef.current) setAccountForm(next); },
     closeForm: () => {
       setDevMockSaveNotice(null);

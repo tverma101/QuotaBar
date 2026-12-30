@@ -1076,4 +1076,21 @@ describe("zai plugin", () => {
     expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
   })
 
+  it("loads Z.ai key from Windows AppSupport path when present", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const appSupportPath = "C:\\Users\\Alice\\AppData\\Roaming\\quotabar\\zai.json"
+    ctx.host.fs.writeText(appSupportPath, JSON.stringify({ apiKey: "win-zai-key" }))
+    ctx.host.fs.firstExistingAppSupport = vi.fn((rel) =>
+      rel === "quotabar/zai.json" ? appSupportPath : null
+    )
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify(QUOTA_RESPONSE),
+    })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer win-zai-key")
+  })
+
 })

@@ -58,11 +58,8 @@ const LAUNCH_HIDDEN_ONCE_STORE_KEY: &str = "launchHiddenOnce";
 fn allow_windows_post_probe_local_usage(plugin_id: &str, history_unavailable: bool) -> bool {
     // The base OpenCode card owns shared local history. Configured keys do not.
     // Do not retry a failed profile resolution with unrelated process-default roots.
-    if plugin_id.split(':').next() == Some("opencode-go") {
-        plugin_id == "opencode-go" && !history_unavailable
-    } else {
-        true
-    }
+    // These logs belong to the computer, so extra accounts must not count them again.
+    !plugin_id.contains(':') && !(plugin_id == "opencode-go" && history_unavailable)
 }
 
 /// Only an explicit `true` hides the window. A missing or non-boolean value keeps
@@ -190,8 +187,19 @@ impl ProbeCoord {
         Some(work)
     }
 
+    /// Discards results from probes started with an account's previous credentials.
+    /// Real generations start at 1, so generation 0 never publishes.
+    fn revoke(&mut self, id: &str) {
+        if let Some(generation) = self.running.get_mut(id) {
+            *generation = 0;
+        }
+        if let Some(work) = self.queued.get_mut(id) {
+            work.generation = 0;
+        }
+    }
+
     fn is_current(&self, id: &str, generation: u64) -> bool {
-        self.running.get(id) == Some(&generation) && !self.queued.contains_key(id)
+        generation != 0 && self.running.get(id) == Some(&generation) && !self.queued.contains_key(id)
     }
 
     fn finish_work(&mut self, id: String, mut waiting_batches: Vec<String>) -> Vec<String> {
@@ -210,6 +218,16 @@ impl ProbeCoord {
 fn probe_coord() -> &'static Mutex<ProbeCoord> {
     static COORD: OnceLock<Mutex<ProbeCoord>> = OnceLock::new();
     COORD.get_or_init(|| Mutex::new(ProbeCoord::default()))
+}
+
+/// Drops everything shown for an account whose credentials changed. The coordinator
+/// lock is held throughout so a finishing probe cannot republish the old snapshot.
+fn forget_account_usage(instance_id: &str) {
+    let mut coord = probe_coord()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    coord.revoke(instance_id);
+    local_http_api::forget_provider(instance_id);
 }
 
 fn note_probe_finished(app_handle: &tauri::AppHandle, instance_id: String, batch_ids: Vec<String>) {
@@ -625,6 +643,14 @@ fn save_provider_account(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
+    let replaces_credential = [
+        &account.access_token,
+        &account.refresh_token,
+        &account.session_key,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| !value.trim().is_empty());
     let provider_account = provider_accounts::save_account(
         &app_data_dir,
         provider_accounts::ProviderAccount {
@@ -642,6 +668,9 @@ fn save_provider_account(
         account.mode,
     )
     .map_err(|e| e.to_string())?;
+    if replaces_credential {
+        forget_account_usage(&provider_account.instance_id);
+    }
     Ok(ProviderAccountInfo {
         instance_id: provider_account.instance_id,
         base_provider_id: provider_account.base_provider_id,
@@ -677,7 +706,10 @@ fn delete_provider_account(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    provider_accounts::delete_account(&app_data_dir, instance_id.trim()).map_err(|e| e.to_string())
+    let instance_id = instance_id.trim();
+    provider_accounts::delete_account(&app_data_dir, instance_id).map_err(|e| e.to_string())?;
+    forget_account_usage(instance_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -967,7 +999,14 @@ fn run_and_emit_probe(
                 plugin_id,
                 output.lines.len()
             );
-            local_http_api::cache_successful_output(&output);
+            // A rate-limit notice must not replace the last measured quota.
+            if quotabar_core::limits_export::probe_limits_error(&output).is_none()
+                || !local_http_api::has_measured_quota(&plugin_id)
+            {
+                local_http_api::cache_successful_output(&output);
+            } else {
+                local_http_api::record_probe_failure(&plugin_id);
+            }
             if persist {
                 if let Err(e) = quotabar_core::usage_history::append_probe_snapshot(data_dir, &output) {
                     log::debug!("usage history append: {}", e);
@@ -1341,8 +1380,16 @@ fn resolve_cursor_usage_stats_target(
     Ok((resolved_plugin_id, export_account))
 }
 
+/// Provider IDs with a login or local usage on this PC, for the Customize hint.
 #[tauri::command]
-fn query_cursor_usage_stats(
+async fn detect_local_setups() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(quotabar_core::local_setup::detected_providers)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn query_cursor_usage_stats(
     state: tauri::State<'_, Mutex<AppState>>,
     plugin_id: Option<String>,
     instance_id: Option<String>,
@@ -1361,13 +1408,18 @@ fn query_cursor_usage_stats(
         instance_id.as_deref(),
     )?;
 
-    let payload = quotabar_core::cursor_usage_export::query_usage_stats_for_account(
-        &resolved_plugin_id,
-        export_account.as_ref(),
-        since.as_deref(),
-        until.as_deref(),
-        group.as_deref().unwrap_or("model"),
-    )
+    // Network work: running it on the main thread freezes the panel and tray.
+    let payload = tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::cursor_usage_export::query_usage_stats_for_account(
+            &resolved_plugin_id,
+            export_account.as_ref(),
+            since.as_deref(),
+            until.as_deref(),
+            group.as_deref().unwrap_or("model"),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
     serde_json::to_value(payload).map_err(|e| e.to_string())
 }
@@ -1495,6 +1547,21 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
         .collect()
 }
 
+// Windows updater invokes cleanup_before_exit() and exits the process directly.
+// Tauri clears the app resource table there, before any RunEvent::Exit callback.
+#[cfg(target_os = "windows")]
+struct FlushCacheOnExit;
+
+#[cfg(target_os = "windows")]
+impl tauri::Resource for FlushCacheOnExit {}
+
+#[cfg(target_os = "windows")]
+impl Drop for FlushCacheOnExit {
+    fn drop(&mut self) {
+        local_http_api::flush_cache();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().manage(provider_customization::Pending::default());
@@ -1521,6 +1588,12 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_nspanel::init())
         .plugin(tauri_plugin_liquid_glass::init());
+
+    // Signed updates come from QuotaBar's own GitHub feed (see docs/development/releasing.md).
+    // Register before `.setup(...)` because Tauri creates the main webview beforehand; otherwise
+    // an early frontend `check()` call races plugin registration and fails.
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     builder
         .plugin(
@@ -1553,6 +1626,7 @@ pub fn run() {
             codex_auto_reset::codex_auto_reset_enabled,
             codex_auto_reset::set_codex_auto_reset_enabled,
             codex_registration::sign_in_to_codex,
+            codex_registration::is_codex_sign_in_active,
             codex_registration::cancel_codex_sign_in,
             codex_registration::register_codex_home,
             list_provider_accounts,
@@ -1580,6 +1654,8 @@ pub fn run() {
             get_os_diagnostics,
             update_tray_usage_summary,
             set_tray_restart_label,
+            tray::acknowledge_tray_restart,
+            detect_local_setups,
             update_global_shortcut,
             set_hide_from_screen_share,
             #[cfg(target_os = "windows")]
@@ -1589,6 +1665,9 @@ pub fn run() {
             use tauri_plugin_store::StoreExt;
             // This store is shared with native tray/settings commands. Only flush
             // explicitly inside the settings transaction, never by debounce.
+            if let Ok(dir) = app.path().app_data_dir() {
+                settings_persistence::restore_if_damaged(&dir);
+            }
             if let Err(error) = app
                 .store_builder(settings_persistence::PATH)
                 .disable_auto_save()
@@ -1637,6 +1716,8 @@ pub fn run() {
             let known_plugin_ids: Vec<String> =
                 plugins.iter().map(|p| p.manifest.id.clone()).collect();
             local_http_api::init(&app_data_dir, known_plugin_ids);
+            #[cfg(target_os = "windows")]
+            app.resources_table().add(FlushCacheOnExit);
             local_http_api::start_server();
 
             app.manage(Mutex::new(AppState {
@@ -1668,12 +1749,6 @@ pub fn run() {
                     log::info!("startHidden is set; leaving the main window in the tray");
                 }
             }
-
-            // Signed updates come from QuotaBar's own GitHub feed (see docs/development/releasing.md). Only the
-            // Windows installer is published there, so other platforms skip the network check.
-            #[cfg(target_os = "windows")]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             // Register global shortcut from stored settings
             #[cfg(desktop)]
@@ -1742,7 +1817,8 @@ mod tests {
         assert!(!allow("opencode-go:work", false));
         assert!(!allow("opencode-go:work", true));
         assert!(allow("amp", true));
-        assert!(allow("kimi:work", true));
+        // Extra accounts must not each claim the computer's shared logs.
+        assert!(!allow("kimi:work", false));
     }
 
     #[test]
@@ -1788,6 +1864,9 @@ mod tests {
         assert_eq!(work.account.label, "latest");
         assert!(coord.is_current("codex:work", work.generation));
         assert!(!coord.is_current("codex:work", superseded_generation));
+        coord.revoke("codex:work");
+        assert!(!coord.is_current("codex:work", work.generation));
+        assert!(!coord.is_current("codex:work", 0));
 
         for index in 0..8 {
             enqueue(&mut coord, &format!("codex:{index}"), "other batch");

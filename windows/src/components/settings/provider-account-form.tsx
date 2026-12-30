@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react"
+import { invoke, isTauri } from "@tauri-apps/api/core"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { Button } from "@/components/ui/button"
 import { multiAccountCredentialsGuideUrl } from "@/lib/docs-links"
@@ -46,11 +48,30 @@ export function accountFormAnchorPluginId(form: AccountFormState): string {
   return form.mode === "add" ? form.openedFromPluginId : form.id;
 }
 
+/** Only a main card can drop its saved login; an extra account has nothing to fall back to. */
+function useHasSavedCredentials(form: AccountFormState) {
+  const id = form.mode === "credentials" && form.id === form.baseProviderId ? form.id : null;
+  const [savedId, setSavedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!id || !isTauri()) return;
+    let cancelled = false;
+    void invoke<{ instanceId: string; hasAccessToken: boolean; hasRefreshToken: boolean; hasSessionKey: boolean }[]>(
+      "list_provider_accounts", { baseProviderId: id },
+    ).then((accounts) => {
+      const saved = accounts?.find((account) => account.instanceId === id);
+      if (!cancelled && saved && (saved.hasAccessToken || saved.hasRefreshToken || saved.hasSessionKey)) setSavedId(id);
+    }).catch((error) => console.error("Failed to read saved credentials:", error));
+    return () => { cancelled = true; };
+  }, [id]);
+  return id !== null && savedId === id;
+}
+
 export function ProviderAccountForm({
   form,
   onChange,
   onCancel,
   onSubmit,
+  onClearCredentials,
   devMockCredentialHint = false,
   busy = false,
   error,
@@ -59,10 +80,12 @@ export function ProviderAccountForm({
   onChange: (form: AccountFormState) => void;
   onCancel: () => void;
   onSubmit: () => void;
+  onClearCredentials?: () => void;
   devMockCredentialHint?: boolean;
   busy?: boolean;
   error?: string | null;
 }) {
+  const hasSavedCredentials = useHasSavedCredentials(form);
   const isRename = form.mode === "rename";
   const title =
     form.mode === "add"
@@ -180,6 +203,11 @@ export function ProviderAccountForm({
       )}
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
       <div className="flex justify-end gap-2">
+        {hasSavedCredentials && onClearCredentials ? (
+          <Button type="button" variant="ghost" size="sm" className="mr-auto" onClick={onClearCredentials} disabled={busy}>
+            Remove Saved Credentials
+          </Button>
+        ) : null}
         <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={busy}>
           Cancel
         </Button>

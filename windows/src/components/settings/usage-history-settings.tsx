@@ -122,8 +122,13 @@ export function useUsageHistorySettings() {
   };
 
   const clear = async () => {
-    if (!window.confirm("Delete all saved usage history on this device?")) return;
+    if (!isTauri()) return;
     try {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      if (!(await confirm("Delete all saved usage history on this device?", {
+        title: "Clear History",
+        kind: "warning",
+      }))) return;
       await invoke("clear_usage_history");
       setRows([]);
       setDailyRows([]);
@@ -151,6 +156,8 @@ export function UsageHistoryDetails({
   showAccountIdentity: boolean
 }) {
   const [chartInstanceFilter, setChartInstanceFilter] = useState<string>("all")
+  // The same numbers as the account filter, so a hidden name still matches its rows.
+  const accountNumber = (id: string) => instanceIdsForChart.indexOf(id) + 1;
   const instanceIdsForChart = useMemo(() => {
     const ids = new Set([
       ...usageHistoryInstanceOptions(rows),
@@ -235,8 +242,10 @@ export function UsageHistoryDetails({
                         {new Date(r.capturedAtMs).toLocaleString()}
                       </td>
                       <td className="p-2">
-                        <div className="font-medium">{r.displayName}</div>
-                        <div className="text-muted-foreground">{r.instanceId}</div>
+                        <div className="font-medium">
+                          {showAccountIdentity ? r.displayName : `Account ${accountNumber(r.instanceId)}`}
+                        </div>
+                        {showAccountIdentity ? <div className="text-muted-foreground">{r.instanceId}</div> : null}
                       </td>
                       <td className="p-2 align-top">
                         <div className="tabular-nums font-medium text-foreground">

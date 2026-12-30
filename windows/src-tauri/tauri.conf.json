@@ -85,7 +85,8 @@
     "windows": {
       "nsis": {
         "startMenuFolder": "QuotaBar",
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "./windows/installer-hooks.nsh"
       }
     }
   },

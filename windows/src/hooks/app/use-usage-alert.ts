@@ -21,6 +21,7 @@ export function useUsageAlert() {
     usageAlertSound,
     usagePaceAlertEnabled,
     preferMenubarWeeklyLimit,
+    uiLayout,
   } = useAppPreferencesStore()
 
   const { pluginsMeta, pluginSettings } = useAppPluginStore()
@@ -77,6 +78,7 @@ export function useUsageAlert() {
         pluginSettings,
         instanceId,
         preferWeeklyLimit: preferMenubarWeeklyLimit,
+        configuredOrderIsLayout: uiLayout === "modern",
       })
 
       if (!primary) return

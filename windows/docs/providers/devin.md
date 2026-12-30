@@ -35,7 +35,7 @@ An explicitly saved account is used on its own. Additional configured accounts r
 | OS | Path |
 |---|---|
 | Linux / macOS | `~/.local/share/devin/credentials.toml` |
-| Windows | `%LOCALAPPDATA%\devin\credentials.toml` |
+| Windows | `%APPDATA%\devin\credentials.toml`, then the legacy `devin` and `cognition` folders under `%LOCALAPPDATA%` |
 | Legacy (migration) | `~/.local/share/cognition/credentials.toml` |
 
 ### Devin Desktop app (`state.vscdb`)

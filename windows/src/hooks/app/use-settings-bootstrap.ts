@@ -59,6 +59,7 @@ import {
   loadTotalSpendMetric,
   loadStartHidden,
   loadStartOnLogin,
+  saveStartOnLogin,
   loadThemeMode,
   loadUILayout,
   loadModernDensity,
@@ -378,9 +379,17 @@ export function useSettingsBootstrap({
         }
 
         try {
-          await applyStartOnLogin(storedStartOnLogin)
+          // Task Manager and Windows Settings can turn startup off. Show what the
+          // system will do; only the user's own toggle changes it.
+          if (isTauri()) {
+            const systemStartOnLogin = await isAutostartEnabled()
+            if (systemStartOnLogin !== storedStartOnLogin) {
+              storedStartOnLogin = systemStartOnLogin
+              await saveStartOnLogin(systemStartOnLogin)
+            }
+          }
         } catch (error) {
-          console.error("Failed to apply start on login setting:", error)
+          console.error("Failed to read start on login state:", error)
         }
         try {
           await migrateLegacyTraySettings()

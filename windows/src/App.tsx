@@ -21,17 +21,20 @@ import { useSettingsUIScale } from "@/hooks/app/use-settings-ui-scale"
 import { useTrayIcon } from "@/hooks/app/use-tray-icon"
 import { useAppUpdate } from "@/hooks/use-app-update"
 import { useAlwaysUpdate } from "@/hooks/use-always-update"
+import { usePlatform } from "@/hooks/app/use-platform"
 import { useUsageAlert } from "@/hooks/app/use-usage-alert"
 import { useNotificationFocus } from "@/hooks/app/use-notification-focus"
+import { useSpendSpikeAlert } from "@/hooks/use-spend-spike-alert"
 import { usePanelHideReset } from "@/hooks/app/use-panel-hide-reset"
 import {
   buildProviderInstanceId,
+  loadRetiredProviderInstanceIds,
+  retireProviderInstanceId,
   getBaseProviderId,
   getProviderInstanceLabel,
   insertProviderInstanceInOrder,
   normalizePluginSettings,
   REFRESH_COOLDOWN_MS,
-  DEFAULT_UI_LAYOUT,
   saveDualUiOnboardingComplete,
   savePluginSettings,
   saveUILayout,
@@ -180,15 +183,17 @@ function App() {
     setAutoUpdateNextAt,
     handleRetryPlugin,
     handleRefreshAll,
+    forgetPlugin,
   } = useProbe({
     pluginSettings,
     autoUpdateInterval,
     onProbeResult: handleProbeResult,
   })
+  useSpendSpikeAlert(Object.values(pluginStates).map((state) => state.lastUpdatedAt ?? "").join(","))
 
-
-  const { updateStatus, triggerInstall, checkForUpdates } = useAppUpdate()
-  useAlwaysUpdate(updateStatus, triggerInstall)
+  const windowsUpdates = usePlatform() === "windows"
+  const { updateStatus, triggerInstall, installVersion, checkForUpdates } = useAppUpdate(windowsUpdates)
+  useAlwaysUpdate(updateStatus, installVersion, windowsUpdates)
 
   const { scheduleTrayIconUpdate, traySettingsPreview } = useTrayIcon({
     pluginsMeta,
@@ -406,19 +411,16 @@ function App() {
   const handleOnboardingSkip = useCallback(() => {
     void getVersion()
       .then((appVersion) =>
-        Promise.all([
-          saveUILayout(DEFAULT_UI_LAYOUT),
-          saveDualUiOnboardingComplete(appVersion),
-        ]),
+        // Skipping keeps a layout the user already chose in Settings.
+        saveDualUiOnboardingComplete(appVersion),
       )
       .then(() => {
-        setUILayout(DEFAULT_UI_LAYOUT)
         setOnboardingComplete(true)
       })
       .catch((error) => {
         console.error("Failed to save onboarding completion:", error)
       })
-  }, [setOnboardingComplete, setUILayout])
+  }, [setOnboardingComplete])
 
   const handlePluginContextAction = useCallback(
     (pluginId: string, action: PluginContextAction) => {
@@ -497,7 +499,9 @@ function App() {
       const label = input.label?.trim() || "Account"
       let instanceId = input.registeredInstanceId ?? buildProviderInstanceId(baseProviderId, label)
       let counter = 2
+      const retired = await loadRetiredProviderInstanceIds()
       while (!input.registeredInstanceId && (
+        retired.includes(instanceId) ||
         initial.order.includes(instanceId) ||
         initial.providerInstances?.[instanceId]
       )) {
@@ -591,6 +595,7 @@ function App() {
         sessionKey: input.sessionKey,
       })
         .then(() => {
+          forgetPlugin(id)
           setLoadingForPlugins([id])
           return startBatch([id])
         })
@@ -603,10 +608,26 @@ function App() {
       pluginSettings,
       pluginsMeta,
       saveProviderAccountCredentials,
+      forgetPlugin,
       setErrorForPlugins,
       setLoadingForPlugins,
       startBatch,
     ]
+  )
+
+  const handleClearProviderCredentials = useCallback(
+    (id: string) => runPluginSettingsOperation(async () => {
+      const settings = useAppPluginStore.getState().pluginSettings
+      if (!settings || id !== getBaseProviderId(id, settings)) return
+      await invoke("delete_provider_account", { instanceId: id })
+      forgetPlugin(id)
+      setLoadingForPlugins([id])
+      await startBatch([id]).catch((error) => {
+        console.error("Failed to refresh after removing saved credentials:", error)
+        setErrorForPlugins(probeStartFailedIds(error, [id]), "Failed to start probe")
+      })
+    }),
+    [forgetPlugin, setErrorForPlugins, setLoadingForPlugins, startBatch]
   )
 
   const handleRenameProviderAccount = useCallback(
@@ -686,11 +707,15 @@ function App() {
         }
         throw new Error("Saved credentials could not be removed. The account was kept; try again.")
       }
+      await retireProviderInstanceId(id).catch((error) => {
+        console.error("Failed to retire removed account id:", error)
+      })
+      forgetPlugin(id)
       setPluginSettings(nextSettings)
       if (useAppUiStore.getState().activeView === id) setActiveView("home")
       scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
     }),
-    [scheduleTrayIconUpdate, setActiveView, setPluginSettings]
+    [forgetPlugin, scheduleTrayIconUpdate, setActiveView, setPluginSettings]
   )
 
   const shellProps = {
@@ -715,6 +740,7 @@ function App() {
       onUpdateProviderAccountCredentials: handleUpdateProviderAccountCredentials,
       onRenameProviderAccount: handleRenameProviderAccount,
       onRemoveProviderAccount: handleRemoveProviderAccount,
+      onClearProviderCredentials: handleClearProviderCredentials,
       onAutoUpdateIntervalChange: handleAutoUpdateIntervalChange,
       onThemeModeChange: handleThemeModeChange,
       onUILayoutChange: handleUILayoutChange,

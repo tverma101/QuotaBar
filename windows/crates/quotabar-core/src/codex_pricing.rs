@@ -9,7 +9,6 @@ pub struct CodexCostInput<'a> {
     pub input: i32,
     pub cached: i32,
     pub output: i32,
-    pub reasoning: i32,
     pub is_fast: bool,
     /// Codex Ultrafast service tier, priced above the 2x fast tier on the models that offer it.
     pub is_ultrafast: bool,
@@ -73,7 +72,7 @@ fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
     }
 }
 
-/// Non-cached input + explicit cache-read (or full input), output+reasoning, 272k tier, priority mult.
+/// Non-cached input + explicit cache-read (or full input), output (including reasoning), 272k tier, priority mult.
 #[cfg(test)]
 fn estimated_cost_dollars(pricing: &ModelPricing, event: &CodexCostInput<'_>) -> Option<f64> {
     estimated_cost_dollars_at(pricing, event, None)
@@ -128,7 +127,7 @@ pub fn estimated_cost_dollars_at(
         cache_write5m: 0,
         cache_write1h: 0,
         cache_read: event.cached,
-        output: event.output + event.reasoning,
+        output: event.output,
         is_fast: applies_codex_fast,
     };
     Some(rates.cost_dollars_at(&tokens, timestamp, true))
@@ -149,7 +148,6 @@ mod tests {
                 input: 1_000,
                 cached: 0,
                 output: 100,
-                reasoning: 0,
                 is_fast: false,
                 is_ultrafast: false,
             },
@@ -167,7 +165,6 @@ mod tests {
                 input: 1_000_000,
                 cached: 0,
                 output: 0,
-                reasoning: 0,
                 is_fast: false,
                 is_ultrafast: false,
             },
@@ -180,7 +177,6 @@ mod tests {
                 input: 1_000_000,
                 cached: 0,
                 output: 0,
-                reasoning: 0,
                 is_fast: false,
                 is_ultrafast: true,
             },
@@ -209,7 +205,6 @@ mod tests {
                 input: 100_000,
                 cached: 0,
                 output: 100_000,
-                reasoning: 0,
                 is_fast: false,
                 is_ultrafast: false,
             },
@@ -225,7 +220,6 @@ mod tests {
                 input: 273_000,
                 cached: 0,
                 output: 273_000,
-                reasoning: 0,
                 is_fast: false,
                 is_ultrafast: false,
             },

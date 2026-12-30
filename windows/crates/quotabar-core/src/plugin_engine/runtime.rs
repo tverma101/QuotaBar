@@ -253,7 +253,12 @@ fn run_probe_with_account_timeout(
     } else {
         None
     };
-    let fallback = error_output(plugin, "runtime error".to_string());
+    let display_name = account
+        .as_ref()
+        .filter(|account| !account.label.trim().is_empty())
+        .map(|account| format!("{} ({})", plugin.manifest.name, account.label.trim()))
+        .unwrap_or_else(|| plugin.manifest.name.clone());
+    let runtime_error = || probe_fault_output(plugin, &plugin_id, &display_name, "runtime error".to_string());
     let timeout_message = format!("probe timed out after {}s", timeout.as_secs());
     let deadline_at = Instant::now()
         .checked_add(timeout)
@@ -262,7 +267,7 @@ fn run_probe_with_account_timeout(
 
     let rt = match cached_probe_runtime() {
         Some(rt) => rt,
-        None => return fallback,
+        None => return runtime_error(),
     };
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
 
@@ -272,12 +277,12 @@ fn run_probe_with_account_timeout(
             reset_cached_probe_runtime();
             let rt = match Runtime::new() {
                 Ok(rt) => rt,
-                Err(_) => return fallback,
+                Err(_) => return runtime_error(),
             };
             rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
             let ctx = match Context::full(&rt) {
                 Ok(ctx) => ctx,
-                Err(_) => return fallback,
+                Err(_) => return runtime_error(),
             };
             (rt, ctx)
         }
@@ -287,16 +292,21 @@ fn run_probe_with_account_timeout(
         .as_ref()
         .map(|account| account.base_provider_id.clone())
         .unwrap_or_else(|| plugin.manifest.id.clone());
-    let display_name = account
-        .as_ref()
-        .filter(|account| !account.label.trim().is_empty())
-        .map(|account| format!("{} ({})", plugin.manifest.name, account.label.trim()))
-        .unwrap_or_else(|| plugin.manifest.name.clone());
     let entry_script = plugin.entry_script.clone();
     let icon_url = plugin.icon_data_url.clone();
     let app_data = app_data_dir.clone();
 
+    super::local_scan::begin_probe();
     ctx.with(|ctx| {
+        let error_output = |message: String| {
+            let mut output = probe_fault_output(plugin, &plugin_id, &display_name, message);
+            // Tokens may still turn up, so "not logged in" would be premature.
+            if super::local_scan::is_pending() {
+                output.lines.clear();
+                output.warning = Some(super::local_scan::PENDING_WARNING.to_string());
+            }
+            output
+        };
         if host_api::inject_host_api_with_deadline(
             &ctx,
             &base_plugin_id,
@@ -309,105 +319,105 @@ fn run_probe_with_account_timeout(
         .is_err()
         {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "host api injection failed".to_string());
+            return error_output("host api injection failed".to_string());
         }
         if refresh_history
             && base_plugin_id == "freebuff"
             && ctx.eval::<(), _>("__openusage_ctx.app.refreshHistory = true; void 0").is_err()
         {
-            return error_output(plugin, "history option initialization failed".to_string());
+            return error_output("history option initialization failed".to_string());
         }
         if host_api::patch_http_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "http wrapper patch failed".to_string());
+            return error_output("http wrapper patch failed".to_string());
         }
         if host_api::patch_ls_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "ls wrapper patch failed".to_string());
+            return error_output("ls wrapper patch failed".to_string());
         }
         if host_api::patch_usage_daily_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "usageDaily wrapper patch failed".to_string());
+            return error_output("usageDaily wrapper patch failed".to_string());
         }
         if host_api::patch_cursor_logs_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "cursorLogs wrapper patch failed".to_string());
+            return error_output("cursorLogs wrapper patch failed".to_string());
         }
         if host_api::patch_claude_logs_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "claudeLogs wrapper patch failed".to_string());
+            return error_output("claudeLogs wrapper patch failed".to_string());
         }
         if host_api::patch_codex_logs_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "codexLogs wrapper patch failed".to_string());
+            return error_output("codexLogs wrapper patch failed".to_string());
         }
         if host_api::patch_antigravity_logs_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "antigravityLogs wrapper patch failed".to_string());
+            return error_output("antigravityLogs wrapper patch failed".to_string());
         }
         if host_api::patch_grok_logs_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "grokLogs wrapper patch failed".to_string());
+            return error_output("grokLogs wrapper patch failed".to_string());
         }
         if host_api::patch_cursor_usage_export_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "cursorUsageExport wrapper patch failed".to_string());
+            return error_output("cursorUsageExport wrapper patch failed".to_string());
         }
         if host_api::patch_fireworks_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "fireworks wrapper patch failed".to_string());
+            return error_output("fireworks wrapper patch failed".to_string());
         }
         if host_api::patch_chromium_cookies_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "chromiumCookies wrapper patch failed".to_string());
+            return error_output("chromiumCookies wrapper patch failed".to_string());
         }
         if host_api::inject_utils(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "utils injection failed".to_string());
+            return error_output("utils injection failed".to_string());
         }
 
         if ctx.eval::<(), _>(entry_script.as_bytes()).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return error_output(timeout_message.clone());
             }
-            return error_output(plugin, "script eval failed".to_string());
+            return error_output("script eval failed".to_string());
         }
 
         let globals = ctx.globals();
         let plugin_obj: Object = match globals.get("__openusage_plugin") {
             Ok(obj) => obj,
-            Err(_) => return error_output(plugin, "missing __openusage_plugin".to_string()),
+            Err(_) => return error_output("missing __openusage_plugin".to_string()),
         };
 
         let probe_fn: rquickjs::Function = match plugin_obj.get("probe") {
             Ok(f) => f,
-            Err(_) => return error_output(plugin, "missing probe()".to_string()),
+            Err(_) => return error_output("missing probe()".to_string()),
         };
 
         let probe_ctx: Value = globals
@@ -418,32 +428,32 @@ fn run_probe_with_account_timeout(
             Ok(r) => r,
             Err(_) => {
                 if deadline.has_elapsed() {
-                    return error_output(plugin, timeout_message.clone());
+                    return error_output(timeout_message.clone());
                 }
-                return error_output(plugin, extract_error_string(&ctx));
+                return error_output(extract_error_string(&ctx));
             }
         };
         if deadline.has_elapsed() {
-            return error_output(plugin, timeout_message.clone());
+            return error_output(timeout_message.clone());
         }
         let result: Object = if result_value.is_promise() {
             let promise: Promise = match result_value.into_promise() {
                 Some(promise) => promise,
                 None => {
-                    return error_output(plugin, "probe() returned invalid promise".to_string());
+                    return error_output("probe() returned invalid promise".to_string());
                 }
             };
             match promise.finish::<Object>() {
                 Ok(obj) => obj,
                 Err(Error::WouldBlock) => {
-                    return error_output(plugin, "probe() returned unresolved promise".to_string());
+                    return error_output("probe() returned unresolved promise".to_string());
                 }
-                Err(_) => return error_output(plugin, extract_error_string(&ctx)),
+                Err(_) => return error_output(extract_error_string(&ctx)),
             }
         } else {
             match result_value.into_object() {
                 Some(obj) => obj,
-                None => return error_output(plugin, "probe() returned non-object".to_string()),
+                None => return error_output("probe() returned non-object".to_string()),
             }
         };
 
@@ -468,10 +478,15 @@ fn run_probe_with_account_timeout(
                 }
                 lines
             }
+            // The warning explains why there is nothing to show; it is not a failed refresh.
+            Ok(_) if warning.is_some() => Vec::new(),
             Ok(_) => vec![error_line("no lines returned".to_string())],
             Err(msg) => vec![error_line(msg)],
         };
 
+        let warning = warning.or_else(|| {
+            super::local_scan::is_pending().then(|| super::local_scan::PENDING_WARNING.to_string())
+        });
         PluginOutput {
             provider_id: plugin_id,
             display_name,
@@ -1112,17 +1127,6 @@ fn parse_bar_chart_line<'js>(
     )
 }
 
-fn error_output(plugin: &LoadedPlugin, message: String) -> PluginOutput {
-    PluginOutput {
-        provider_id: plugin.manifest.id.clone(),
-        display_name: plugin.manifest.name.clone(),
-        plan: None,
-        warning: None,
-        lines: vec![error_line(message)],
-        icon_url: plugin.icon_data_url.clone(),
-    }
-}
-
 /// Error-shaped probe output for a specific provider instance (matches `run_probe_with_account` ids).
 pub fn probe_fault_output(
     plugin: &LoadedPlugin,
@@ -1214,6 +1218,26 @@ mod tests {
     }
 
     #[test]
+    fn failed_probe_preserves_the_selected_account_identity() {
+        let plugin = test_plugin_with_id(
+            "cursor",
+            "Grok Build",
+            r#"globalThis.__openusage_plugin = { probe: () => { throw "Sign in again"; } };"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let output = run_probe_with_account(
+            &plugin,
+            &dir.path().to_path_buf(),
+            "test",
+            Some(account("cursor:work", "cursor", "Work", "test")),
+        );
+
+        assert_eq!(output.provider_id, "cursor:work");
+        assert_eq!(output.display_name, "Grok Build (Work)");
+        assert_eq!(error_text(output), "Sign in again");
+    }
+
+    #[test]
     fn history_identities_are_keyed_by_instance_not_display_label() {
         let dir = temp_app_dir("history-identities");
         for (family, instance, key) in [
@@ -1271,6 +1295,58 @@ mod tests {
     }
 
     #[test]
+    fn opencode_card_reuses_history_between_quickjs_probes_until_a_live_write() {
+        let script = format!(
+            "{}\nconst original = globalThis.__openusage_plugin.probe;\n{}",
+            include_str!("../../../../plugins/opencode-go/plugin.js"),
+            r#"
+            globalThis.__openusage_plugin.probe = function (ctx) {
+                ctx.host.env.get = name => name === "OPENCODE_DATA_DIR" ? ctx.app.appDataDir : null;
+                ctx.host.opencodeGateway = undefined;
+                ctx.host.usageDaily.ingest = () => {};
+                const query = ctx.host.sqlite.query;
+                let reads = 0;
+                ctx.host.sqlite.query = (db, sql) => {
+                    if (sql.includes("FROM message")) reads++;
+                    return query(db, sql);
+                };
+                const result = original(ctx);
+                result.lines.push(ctx.line.text({label: "Message reads", value: String(reads)}));
+                return result;
+            };
+            "#,
+        );
+        let plugin = test_plugin_with_id("opencode-go", "OpenCode Go", &script);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        let writer = rusqlite::Connection::open(dir.join("opencode.db")).unwrap();
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE message(id INTEGER PRIMARY KEY, time_created INTEGER, data TEXT);",
+        ).unwrap();
+        let insert = || {
+            writer.execute("INSERT INTO message(time_created, data) VALUES (?1, ?2)",
+                rusqlite::params![chrono::Utc::now().timestamp(),
+                r#"{"role":"assistant","providerID":"opencode-go","tokens":{"total":23}}"#],
+            ).unwrap();
+        };
+        let check = |reads: &str, total: &str| {
+            let result = run_probe(&plugin, &dir, "test");
+            for (label, expected) in [("Message reads", reads), ("Today", total)] {
+                assert!(result.lines.iter().any(|line| {
+                    matches!(line, MetricLine::Text { label: key, value, .. } if key == label && value == expected)
+                }), "Expected {label} = {expected}, got {:?}", result.lines);
+            }
+        };
+        insert();
+        check("1", "23 tokens");
+        check("0", "23 tokens");
+        insert();
+        check("1", "46 tokens");
+        check("0", "46 tokens");
+    }
+
+    #[test]
     fn groups_local_and_configured_opencode_credentials_within_a_batch() {
         let script = format!(
             "{}\nconst probe = globalThis.__openusage_plugin.probe;\n{}",
@@ -1325,6 +1401,29 @@ mod tests {
             [12.0, 12.0, 12.0, 34.0, 56.0]
         );
         assert_eq!(host_api::take_http_mock_requests().len(), 3);
+    }
+
+    #[test]
+    fn probe_state_survives_refreshes_and_a_warning_alone_is_not_an_error() {
+        let plugin = test_plugin_with_id(
+            "probe-state-fixture",
+            "Fixture",
+            r#"
+            globalThis.__openusage_plugin = {
+                probe(ctx) {
+                    const count = Number(ctx.host.probeState.read() || 0) + 1;
+                    ctx.host.probeState.write(String(count));
+                    return { lines: [], warning: "refresh " + count };
+                }
+            };
+            "#,
+        );
+        let dir = temp_app_dir("probe-state");
+        for expected in ["refresh 1", "refresh 2"] {
+            let output = run_probe(&plugin, &dir, "0.0.0");
+            assert!(output.lines.is_empty());
+            assert_eq!(output.warning.as_deref(), Some(expected));
+        }
     }
 
     #[test]

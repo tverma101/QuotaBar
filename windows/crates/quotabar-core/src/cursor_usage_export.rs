@@ -7,12 +7,13 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::log_usage_types::TokenBreakdown;
+use crate::log_usage_types::{TokenBreakdown, local_midnight_on};
 use crate::model_pricing::default_pricing;
 use crate::provider_accounts::{
     self, ProviderAccount, ProviderAccountContext, ProviderCredential,
@@ -24,13 +25,44 @@ const EXPORT_URL: &str = "https://cursor.com/api/dashboard/export-usage-events-c
 const USAGE_EVENTS_URL: &str = "https://cursor.com/api/dashboard/get-filtered-usage-events";
 const USAGE_EVENTS_PAGE_SIZE: usize = 1000;
 const SPEND_HISTORY_BUDGET: Duration = Duration::from_secs(20);
+/// Kept free after the event backfill for the CSV fallback.
+const CSV_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
+
+thread_local! {
+    /// Set while a provider refresh waits on these optional spend lookups.
+    static LOOKUP_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Bounds every request inside `work`, so slow spend history cannot cost a refresh its quota.
+pub fn with_lookup_deadline<T>(deadline: Option<Instant>, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOOKUP_DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(LOOKUP_DEADLINE.replace(deadline));
+    work()
+}
+
+fn request_timeout(max: Duration) -> Result<Duration> {
+    let Some(deadline) = LOOKUP_DEADLINE.get() else {
+        return Ok(max);
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining < Duration::from_millis(250) {
+        bail!("spend lookup ran out of time");
+    }
+    Ok(remaining.min(max))
+}
+
 const ACCESS_KEY: &str = "cursorAuth/accessToken";
 const REFRESH_KEY: &str = "cursorAuth/refreshToken";
 const REFRESH_BUFFER_MS: i64 = 5 * 60 * 1000;
 
 /// Multi-account credential override for Cursor billing export.
 /// When supplied, billing queries authenticate strictly as this account instead of
-/// reading the desktop `state.vscdb` / CLI `auth.json`, and cache keys are scoped to `instance_id`.
+/// reading the desktop `state.vscdb` / CLI `auth.json`.
 #[derive(Debug, Clone)]
 pub struct CursorExportAccount {
     pub instance_id: String,
@@ -361,7 +393,7 @@ pub fn query_daily_billing_for_account(
         resolve_date_range(since, until)?
     };
     let (rows, source) =
-        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until, None)?;
+        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until)?;
     let by_day = aggregate_by_day(&rows);
     let mut out: Vec<DailyBillingRow> = by_day
         .into_iter()
@@ -493,8 +525,27 @@ pub struct CursorMtdTotals {
     pub source: UsageSource,
 }
 
-static MTD_CACHE: Mutex<Option<(String, Instant, CursorMtdTotals)>> = Mutex::new(None);
-static CSV_RANGE_CACHE: Mutex<Option<(String, Instant, String)>> = Mutex::new(None);
+#[derive(PartialEq, Eq)]
+struct BillingCacheKey {
+    provider: String,
+    credential: [u8; 32],
+    since: String,
+    until: String,
+}
+
+impl BillingCacheKey {
+    fn new(provider: &str, access: &str, since: &str, until: &str) -> Self {
+        Self {
+            provider: provider.to_string(),
+            credential: Sha256::digest(access.as_bytes()).into(),
+            since: since.to_string(),
+            until: until.to_string(),
+        }
+    }
+}
+
+static MTD_CACHE: Mutex<Option<(BillingCacheKey, Instant, CursorMtdTotals)>> = Mutex::new(None);
+static CSV_RANGE_CACHE: Mutex<Option<(BillingCacheKey, Instant, String)>> = Mutex::new(None);
 const MTD_CACHE_TTL: Duration = Duration::from_secs(45 * 60);
 
 #[derive(Debug, Clone, Serialize)]
@@ -519,34 +570,6 @@ pub struct UsageStatsPayload {
     pub totals: UsageStatsRowJson,
 }
 
-fn fetch_cursor_month_to_date_totals_uncached(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
-) -> Option<CursorMtdTotals> {
-    if account.is_none() {
-        let has_cli_auth = crate::cursor_paths::CursorInstall::from_plugin_id(plugin_id)
-            == Some(crate::cursor_paths::CursorInstall::Stable)
-            && crate::cursor_paths::resolve_cursor_cli_auth_file().is_some();
-        if resolve_state_db_for_plugin(plugin_id).is_none() && !has_cli_auth {
-            return None;
-        }
-    }
-    let (since, until) = month_to_date_range_local().ok()?;
-    let (rows, source) =
-        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until, None)
-            .ok()?;
-    let agg = sum_csv_rows(&rows);
-    Some(CursorMtdTotals {
-        total_tokens: agg.total_tokens,
-        input_tokens: agg.input_no_cache,
-        output_tokens: agg.output,
-        cost_usd: agg.cost_usd,
-        since,
-        until,
-        source,
-    })
-}
-
 /// Month-to-date totals from Cursor's dashboard CSV (cached ~45m per month).
 pub fn fetch_cursor_month_to_date_totals_for_plugin(plugin_id: &str) -> Option<CursorMtdTotals> {
     fetch_cursor_month_to_date_totals_for_account(plugin_id, None)
@@ -560,7 +583,8 @@ pub fn fetch_cursor_month_to_date_totals_for_account(
     let scope = account
         .map(|a| a.instance_id.as_str())
         .unwrap_or(plugin_id);
-    let cache_key = format!("{scope}:{since}-{until}");
+    let access = resolve_billing_access_token(plugin_id, account).ok()?;
+    let cache_key = BillingCacheKey::new(scope, &access, &since, &until);
     if let Ok(guard) = MTD_CACHE.lock() {
         if let Some((key, at, totals)) = guard.as_ref() {
             if key == &cache_key && at.elapsed() < MTD_CACHE_TTL {
@@ -568,7 +592,17 @@ pub fn fetch_cursor_month_to_date_totals_for_account(
             }
         }
     }
-    let totals = fetch_cursor_month_to_date_totals_uncached(plugin_id, account)?;
+    let (rows, source) = load_billing_rows(&access, scope, &since, &until).ok()?;
+    let agg = sum_csv_rows(&rows);
+    let totals = CursorMtdTotals {
+        total_tokens: agg.total_tokens,
+        input_tokens: agg.input_no_cache,
+        output_tokens: agg.output,
+        cost_usd: agg.cost_usd,
+        since,
+        until,
+        source,
+    };
     if let Ok(mut guard) = MTD_CACHE.lock() {
         *guard = Some((cache_key, Instant::now(), totals.clone()));
     }
@@ -631,22 +665,12 @@ fn validate_yyyymmdd(s: &str) -> Result<()> {
 }
 
 pub fn to_epoch_range_ms(since: &str, until: &str) -> Result<(i64, i64)> {
-    let y1: i32 = since[0..4].parse()?;
-    let m1: u32 = since[4..6].parse()?;
-    let d1: u32 = since[6..8].parse()?;
-    let y2: i32 = until[0..4].parse()?;
-    let m2: u32 = until[4..6].parse()?;
-    let d2: u32 = until[6..8].parse()?;
-    let nd1 = NaiveDate::from_ymd_opt(y1, m1, d1).unwrap();
-    let nd2 = NaiveDate::from_ymd_opt(y2, m2, d2).unwrap();
-    let start = Local
-        .from_local_datetime(&nd1.and_hms_opt(0, 0, 0).unwrap())
-        .unwrap()
-        .timestamp_millis();
-    let end = Local
-        .from_local_datetime(&nd2.and_hms_opt(23, 59, 59).unwrap())
-        .unwrap()
-        .timestamp_millis();
+    let (since, until) = resolve_date_range(Some(since), Some(until))?;
+    let first = NaiveDate::parse_from_str(&since, "%Y%m%d")?;
+    let last = NaiveDate::parse_from_str(&until, "%Y%m%d")?;
+    let next = last.succ_opt().context("date range end is out of bounds")?;
+    let start = local_midnight_on(first).timestamp_millis();
+    let end = local_midnight_on(next).timestamp_millis() - 1;
     Ok((start, end))
 }
 
@@ -750,7 +774,7 @@ struct RefreshBody {
 /// to keep it in memory only (the tokens did not come from that DB).
 fn refresh_access_token(refresh_token: &str, persist_to: Option<&PathBuf>) -> Result<Option<String>> {
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(request_timeout(Duration::from_secs(30))?)
         .build()?;
     let resp = client
         .post(REFRESH_URL)
@@ -1028,15 +1052,23 @@ pub fn download_cursor_usage_csv_for_plugin_with_account(
     start_ms: i64,
     end_ms: i64,
 ) -> Result<String> {
+    let access = resolve_billing_access_token(plugin_id, account)?;
+    download_billing_csv(&access, start_ms, end_ms)
+}
+
+fn resolve_billing_access_token(plugin_id: &str, account: Option<&CursorExportAccount>) -> Result<String> {
     let db_path = account
         .is_none()
         .then(|| resolve_state_db_for_plugin(plugin_id))
         .flatten();
-    let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
-    let cookie = build_session_cookie(&access)?;
+    resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)
+}
+
+fn download_billing_csv(access: &str, start_ms: i64, end_ms: i64) -> Result<String> {
+    let cookie = build_session_cookie(access)?;
 
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(request_timeout(Duration::from_secs(20))?)
         .build()?;
 
     let url = format!(
@@ -1063,15 +1095,12 @@ pub fn download_cursor_usage_csv_for_plugin_with_account(
 }
 
 fn fetch_csv_cached(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
+    access: &str,
+    scope: &str,
     since: &str,
     until: &str,
 ) -> Result<String> {
-    let scope = account
-        .map(|a| a.instance_id.as_str())
-        .unwrap_or(plugin_id);
-    let cache_key = format!("{scope}:{since}-{until}");
+    let cache_key = BillingCacheKey::new(scope, access, since, until);
     if let Ok(guard) = CSV_RANGE_CACHE.lock() {
         if let Some((key, at, text)) = guard.as_ref() {
             if key == &cache_key && at.elapsed() < MTD_CACHE_TTL {
@@ -1080,9 +1109,7 @@ fn fetch_csv_cached(
         }
     }
     let (start_ms, end_ms) = to_epoch_range_ms(since, until)?;
-    let text = download_cursor_usage_csv_for_plugin_with_account(
-        plugin_id, account, start_ms, end_ms,
-    )?;
+    let text = download_billing_csv(access, start_ms, end_ms)?;
     if let Ok(mut guard) = CSV_RANGE_CACHE.lock() {
         *guard = Some((cache_key, Instant::now(), text.clone()));
     }
@@ -1363,17 +1390,14 @@ fn cursor_history_day_ready_to_publish(
 }
 
 fn fetch_cursor_usage_rows_via_events(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
+    access: &str,
     since: &str,
     until: &str,
 ) -> Result<Vec<CsvUsageRow>> {
-    let db_path = account.is_none().then(|| resolve_state_db_for_plugin(plugin_id)).flatten();
-    let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
-    let payload = decode_jwt_payload(&access).context("invalid JWT access token")?;
+    let payload = decode_jwt_payload(access).context("invalid JWT access token")?;
     let sub = payload.sub.as_deref().context("JWT missing sub")?;
     let user_id = user_id_from_sub(sub);
-    let cookie = build_session_cookie(&access)?;
+    let cookie = build_session_cookie(access)?;
 
     let y1: i32 = since[0..4].parse()?;
     let m1: u32 = since[4..6].parse()?;
@@ -1390,7 +1414,7 @@ fn fetch_cursor_usage_rows_via_events(
 
     let mut cached = load_cursor_history_store(&user_id);
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(request_timeout(Duration::from_secs(15))?)
         .build()?;
 
     let mut dates = Vec::new();
@@ -1401,7 +1425,10 @@ fn fetch_cursor_usage_rows_via_events(
         cur = prev;
     }
 
-    let deadline = Instant::now() + SPEND_HISTORY_BUDGET;
+    let mut deadline = Instant::now() + SPEND_HISTORY_BUDGET;
+    if let Some(limit) = LOOKUP_DEADLINE.get() {
+        deadline = deadline.min(limit.checked_sub(CSV_FALLBACK_RESERVE).unwrap_or(limit));
+    }
     let mut updated = false;
 
     for date in &dates {
@@ -1533,15 +1560,22 @@ fn load_cursor_usage_rows_with_events_fallback(
     account: Option<&CursorExportAccount>,
     since: &str,
     until: &str,
-    preloaded_csv: Option<String>,
+) -> Result<(Vec<CsvUsageRow>, UsageSource)> {
+    let access = resolve_billing_access_token(plugin_id, account)?;
+    let scope = account.map_or(plugin_id, |account| account.instance_id.as_str());
+    load_billing_rows(&access, scope, since, until)
+}
+
+fn load_billing_rows(
+    access: &str,
+    scope: &str,
+    since: &str,
+    until: &str,
 ) -> Result<(Vec<CsvUsageRow>, UsageSource)> {
     pick_usage_rows(
-        fetch_cursor_usage_rows_via_events(plugin_id, account, since, until),
+        fetch_cursor_usage_rows_via_events(access, since, until),
         || {
-            let csv_text = match preloaded_csv {
-                Some(t) => t,
-                None => fetch_csv_cached(plugin_id, account, since, until)?,
-            };
+            let csv_text = fetch_csv_cached(access, scope, since, until)?;
             parse_usage_csv(&csv_text, since, until)
         },
     )
@@ -1600,7 +1634,7 @@ pub fn query_usage_stats_for_account(
     }
 
     let (rows, _source) =
-        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until, None)?;
+        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until)?;
     let map = if group == "model" {
         aggregate_by_model(&rows)
     } else {
@@ -1659,6 +1693,75 @@ pub fn query_usage_stats_host_json_for_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spend_lookups_stay_inside_the_probe_deadline() {
+        let max = Duration::from_secs(20);
+        assert_eq!(request_timeout(max).unwrap(), max);
+        with_lookup_deadline(Some(Instant::now() + Duration::from_secs(2)), || {
+            assert!(request_timeout(max).unwrap() <= Duration::from_secs(2));
+        });
+        with_lookup_deadline(Some(Instant::now()), || assert!(request_timeout(max).is_err()));
+        assert_eq!(request_timeout(max).unwrap(), max);
+    }
+
+    #[test]
+    fn billing_cache_does_not_reuse_results_after_replacing_the_login() {
+        let instance = "cursor:cache-isolation-test";
+        let original = "original-test-credential";
+        let replacement = "replacement-test-credential";
+        let (since, until) = month_to_date_range_local().unwrap();
+        let old_totals = CursorMtdTotals {
+            total_tokens: 42,
+            input_tokens: 40,
+            output_tokens: 2,
+            cost_usd: 1.25,
+            since: since.clone(),
+            until: until.clone(),
+            source: UsageSource::Csv,
+        };
+        let previous_totals = MTD_CACHE.lock().unwrap().replace((
+            BillingCacheKey::new(instance, original, &since, &until),
+            Instant::now(),
+            old_totals,
+        ));
+        let previous_csv = CSV_RANGE_CACHE.lock().unwrap().replace((
+            BillingCacheKey::new(instance, original, &since, &until),
+            Instant::now(),
+            "original account CSV".into(),
+        ));
+        let account = |access: &str| CursorExportAccount {
+            instance_id: instance.to_string(),
+            credential: ProviderCredential {
+                access_token: Some(access.to_string()),
+                ..Default::default()
+            },
+            store_path: None,
+        };
+
+        let original_totals = fetch_cursor_month_to_date_totals_for_account("cursor", Some(&account(original)));
+        let original_csv = fetch_csv_cached(original, instance, &since, &until);
+        // A malformed replacement cannot reach the network, and must not inherit the old figures.
+        let replaced_totals = fetch_cursor_month_to_date_totals_for_account("cursor", Some(&account(replacement)));
+        let replaced_csv = fetch_csv_cached(replacement, instance, &since, &until);
+
+        *MTD_CACHE.lock().unwrap() = previous_totals;
+        *CSV_RANGE_CACHE.lock().unwrap() = previous_csv;
+        assert_eq!(original_totals.unwrap().total_tokens, 42);
+        assert_eq!(original_csv.unwrap(), "original account CSV");
+        assert!(replaced_totals.is_none());
+        assert!(replaced_csv.unwrap_err().to_string().contains("invalid JWT access token"));
+    }
+
+    #[test]
+    fn csv_window_includes_the_final_millisecond_and_rejects_bad_dates() {
+        let day = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
+        let (start, end) = to_epoch_range_ms("20260308", "20260308").unwrap();
+        assert_eq!(start, local_midnight_on(day).timestamp_millis());
+        assert_eq!(end + 1, local_midnight_on(day.succ_opt().unwrap()).timestamp_millis());
+        assert!(to_epoch_range_ms("19000229", "20260308").is_err());
+        assert!(to_epoch_range_ms("20260309", "20260308").is_err());
+    }
 
     #[test]
     fn parse_tiny_csv() {

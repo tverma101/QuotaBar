@@ -31,6 +31,8 @@ export type CustomizeProvider = {
   iconUrl?: string
   enabled: boolean
   metricCount: number
+  /** A login or local usage for this provider exists on this PC. */
+  setupFound?: boolean
   family?: string
   accounts?: CustomizeAccount[]
 }
@@ -103,7 +105,7 @@ function SortableProviderRow({
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")} title={provider.name}>{provider.name}</span>
           <span className={cn("block text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
-            {(provider.accounts?.length ?? 0) > 1
+            {!provider.enabled && provider.setupFound ? "Setup found" : (provider.accounts?.length ?? 0) > 1
               ? `${provider.accounts?.length} ${provider.family === "Claude" ? "sources" : "accounts"}`
               : `${provider.metricCount} ${provider.metricCount === 1 ? "metric" : "metrics"}`}
           </span>

@@ -23,14 +23,19 @@ pub fn scan(
 }
 
 fn state_db_path() -> std::path::PathBuf {
-    let home = std::env::var("HERMES_HOME").ok();
-    expand_tilde(
-        home.as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("~/.hermes"),
-    )
-    .join("state.db")
+    if let Some(home) = crate::plugin_engine::host_api::resolve_env_value("HERMES_HOME") {
+        return expand_tilde(home.trim()).join("state.db");
+    }
+    #[cfg(windows)]
+    {
+        let local = crate::plugin_engine::host_api::resolve_env_value("LOCALAPPDATA")
+            .unwrap_or_else(|| "~/AppData/Local".to_string());
+        let native = expand_tilde(&local).join("hermes").join("state.db");
+        if native.exists() {
+            return native;
+        }
+    }
+    expand_tilde("~/.hermes").join("state.db")
 }
 
 fn scan_path(
@@ -87,7 +92,7 @@ mod tests {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch("CREATE TABLE sessions (started_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL, model TEXT, billing_provider TEXT, billing_base_url TEXT, ended_at REAL)").unwrap();
         let timestamp = chrono::Utc::now().timestamp() - 60;
-        conn.execute("INSERT INTO sessions VALUES (?1, 0, 0, 0, 0, 37, 0.25, 'synthetic-model', 'opencode', 'https://opencode.ai/zen/go/v1', NULL)", [timestamp]).unwrap();
+        conn.execute("INSERT INTO sessions VALUES (?1, 0, 37, 0, 0, 30, 0.25, 'synthetic-model', 'opencode', 'https://opencode.ai/zen/go/v1', NULL)", [timestamp]).unwrap();
         let rows = scan_path(&path, Duration::from_secs(5), || false).unwrap();
         assert_eq!(rows, vec![json!({"createdMs": timestamp as f64 * 1000.0, "tokens": 37, "cost": 0.25, "go": false})]);
         conn.execute("INSERT INTO sessions VALUES (?1, -1, 0, 0, 0, 0, NULL, 'synthetic-model', 'opencode', NULL, NULL)", [timestamp + 1]).unwrap();

@@ -7,8 +7,14 @@ import { SETTINGS_PAGES } from "@/lib/settings-pages"
 import { SettingsPage } from "@/pages/settings"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
-const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }))
+const { invoke, isTauri, confirm, resetAllUserPreferences } = vi.hoisted(() => ({
+  invoke: vi.fn(), isTauri: vi.fn(), confirm: vi.fn(), resetAllUserPreferences: vi.fn(),
+}))
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri }))
+vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm }))
+vi.mock("@/lib/settings", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/settings")>(), resetAllUserPreferences,
+}))
 
 type Props = ComponentProps<typeof SettingsPage>
 
@@ -77,6 +83,38 @@ describe("ModernSettings", () => {
     expect(privacy.onShowAccountIdentityChange).toHaveBeenCalledWith(false)
   })
 
+  it("checks, reports progress, and installs the downloaded Windows version in General", async () => {
+    const onUpdateCheck = vi.fn()
+    const onUpdateInstall = vi.fn()
+    const show = (updateStatus: Props["updateStatus"]) =>
+      renderPage("general", { updateStatus, onUpdateCheck, onUpdateInstall })
+    const checkButton = () => screen.findByRole("button", { name: "Check for Updates" })
+    show({ status: "idle" })
+    await userEvent.click(await checkButton())
+    expect(onUpdateCheck).toHaveBeenCalledTimes(1)
+    cleanup()
+    show({ status: "downloading", progress: 35 })
+    expect(await checkButton()).toBeDisabled()
+    expect(screen.getByRole("status")).toHaveTextContent("35%")
+    cleanup()
+    show({ status: "error", message: "Update check failed" })
+    expect(await checkButton()).toBeEnabled()
+    expect(screen.getByRole("alert")).toHaveTextContent("Try again")
+    cleanup()
+    show({ status: "ready", version: "1.2.3" })
+    await userEvent.click(await screen.findByRole("button", { name: "Update Now" }))
+    expect(screen.getByRole("status")).toHaveTextContent("1.2.3")
+    expect(onUpdateInstall).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps Windows update actions off other platforms", async () => {
+    invoke.mockResolvedValue("linux")
+    renderPage("general", { updateStatus: { status: "idle" }, onUpdateCheck: vi.fn() })
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_platform"))
+    expect(screen.queryByRole("switch", { name: "Always Update" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Check for Updates" })).not.toBeInTheDocument()
+  })
+
   it("changes what the tray follows and hides all Codex accounts", async () => {
     const props = renderPage("tray")
     await userEvent.click(screen.getByRole("switch", { name: "Hide All Codex Accounts" }))
@@ -119,5 +157,27 @@ describe("ModernSettings", () => {
     expect(screen.getByRole("button", { name: "Clear History…" })).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "View Saved History" }))
     expect(props.onOpenSettingsPage).toHaveBeenCalledWith("history")
+  })
+
+  it("waits for native confirmation before clearing saved history", async () => {
+    confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    renderPage("privacy")
+    const clearHistory = await screen.findByRole("button", { name: "Clear History…" })
+    await userEvent.click(clearHistory)
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(invoke).not.toHaveBeenCalledWith("clear_usage_history")
+    await userEvent.click(clearHistory)
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("clear_usage_history"))
+  })
+
+  it("waits for native confirmation before resetting settings", async () => {
+    confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    renderPage("tools")
+    const resetSettings = screen.getByRole("button", { name: "Reset All Settings…" })
+    await userEvent.click(resetSettings)
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(resetAllUserPreferences).not.toHaveBeenCalled()
+    await userEvent.click(resetSettings)
+    await waitFor(() => expect(resetAllUserPreferences).toHaveBeenCalledOnce())
   })
 })

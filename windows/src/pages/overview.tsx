@@ -1,8 +1,5 @@
 import { useEffect } from "react"
 import { ProviderCard } from "@/components/provider-card"
-import { useSpendSpikeAlert } from "@/hooks/use-spend-spike-alert"
-import { useWeeklyRollup } from "@/hooks/use-weekly-rollup"
-import { usePersistUsageHistory } from "@/hooks/use-persist-usage-history"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import { usePlatform } from "@/hooks/app/use-platform"
 import type { PluginDisplayState } from "@/lib/plugin-types"
@@ -29,9 +26,6 @@ export function OverviewPage({
   onResetTimerDisplayModeToggle,
   showAccountIdentity,
 }: OverviewPageProps) {
-  const persistEnabled = usePersistUsageHistory()
-  const { rollup, scheduleReload } = useWeeklyRollup(persistEnabled)
-  const { checkSpendSpike } = useSpendSpikeAlert()
   const setActiveView = useAppUiStore((state) => state.setActiveView)
   const platform = usePlatform()
   const compactPopover = platform === "windows"
@@ -39,12 +33,7 @@ export function OverviewPage({
   const probeStamp = plugins.map((p) => p.lastUpdatedAt ?? 0).join(",")
   useEffect(() => {
     onProbeComplete?.()
-    scheduleReload()
-  }, [probeStamp, onProbeComplete, scheduleReload])
-
-  useEffect(() => {
-    checkSpendSpike(rollup)
-  }, [rollup, checkSpendSpike])
+  }, [probeStamp, onProbeComplete])
 
   if (plugins.length === 0) {
     return (

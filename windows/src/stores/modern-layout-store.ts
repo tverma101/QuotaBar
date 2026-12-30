@@ -224,17 +224,18 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
 
     const known = new Set(descriptors.map((d) => d.id))
     const disabled = new Set(disabledIds)
-    const pinned = current.pinnedMetricIds.filter((id) => {
+    const keep = (id: string) => {
       const provider = parseMetricId(id)?.pluginId
       return known.has(id) || (provider !== undefined && disabled.has(provider))
-    })
+    }
+    const pinned = current.pinnedMetricIds.filter(keep)
 
     const defaultOrder = defaultMetricOrderByProvider(descriptors)
     const metricOrderByProvider: Record<string, string[]> = { ...current.metricOrderByProvider }
     let orderChanged = false
     for (const [pluginId, ids] of Object.entries(defaultOrder)) {
       const previous = metricOrderByProvider[pluginId]
-      const merged = [...(previous ?? []).filter((id) => known.has(id))]
+      const merged = [...(previous ?? []).filter(keep)]
       for (const id of ids) {
         if (!merged.includes(id)) merged.push(id)
       }

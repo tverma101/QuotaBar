@@ -56,7 +56,7 @@ pub fn open_read_only_within(
 
 /// [`open_read_only_within`] with optional WAL shared-memory retry for multi-statement read-only
 /// transactions (`BEGIN DEFERRED TRANSACTION`) over another app's live WAL database.
-pub(crate) fn open_read_only_for_scan(
+pub fn open_read_only_for_scan(
     path: &Path,
     allow_wal_retry: bool,
     timeout: Duration,
@@ -95,11 +95,11 @@ fn open_for_query(
         // A closed WAL database has all committed pages in the main file.
         let absolute =
             std::path::absolute(path).map_err(|e| SqliteError::Unreadable(e.to_string()))?;
-        let mut uri = reqwest::Url::from_file_path(absolute)
+        let uri = reqwest::Url::from_file_path(absolute)
             .map_err(|_| SqliteError::Unreadable("Could not encode SQLite source path.".into()))?;
-        uri.set_query(Some("immutable=1"));
+        let uri = immutable_sqlite_uri(uri);
         let connection = open(
-            Path::new(uri.as_str()),
+            Path::new(&uri),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
         )?;
         if !is_closed_wal(path)? {
@@ -123,6 +123,15 @@ fn open_for_query(
         }
         result => result.map(Some).map_err(Into::into),
     }
+}
+
+fn immutable_sqlite_uri(mut uri: reqwest::Url) -> String {
+    if let Some(host) = uri.host_str() {
+        // Keep the UNC server in the path because SQLite rejects remote URI authorities.
+        return format!("file:////{host}{}?immutable=1", uri.path());
+    }
+    uri.set_query(Some("immutable=1"));
+    uri.into()
 }
 
 fn is_closed_wal(path: &Path) -> Result<bool, SqliteError> {
@@ -505,6 +514,15 @@ fn clone_or_copy_pinned(source: &mut std::fs::File, dst: &Path) -> Result<(), Sq
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immutable_uri_encodes_a_unc_source_without_an_authority() {
+        let source = reqwest::Url::parse("file://server/share/db%20%23%3F.sqlite").unwrap();
+        assert_eq!(
+            immutable_sqlite_uri(source),
+            "file:////server/share/db%20%23%3F.sqlite?immutable=1"
+        );
+    }
 
     #[test]
     fn missing_database_is_absent_not_an_error() {

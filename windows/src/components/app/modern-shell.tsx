@@ -27,6 +27,7 @@ import { isMetricOnDemand } from "@/lib/metric-display"
 import { providerFamily } from "@/lib/provider-family"
 import { isBoundedManifestLine } from "@/lib/metric-registry"
 import { getProviderInstanceMeta, type UILayout } from "@/lib/settings"
+import { useLocalSetups } from "@/hooks/app/use-local-setups"
 import { customizeFamily, groupCustomizeProviders } from "@/lib/customization"
 import type { SettingsPageId } from "@/lib/settings-pages"
 import { cn } from "@/lib/utils"
@@ -166,6 +167,7 @@ export function ModernShell({
     },
   })
 
+  const localSetups = useLocalSetups(screen.id === "customize")
   const customizeProviders = useMemo(
     () =>
       settingsPlugins.map((p) => {
@@ -175,9 +177,10 @@ export function ModernShell({
         const name = !showAccountIdentity && p.instanceLabel
           ? pluginsMeta.find((plugin) => plugin.id === p.baseProviderId)?.name ?? p.baseProviderId
           : p.name
-        return { id: p.id, name, iconUrl: meta?.iconUrl, enabled: p.enabled, metricCount: live || meta?.lines.length || 0, family }
+        return { id: p.id, name, iconUrl: meta?.iconUrl, enabled: p.enabled, metricCount: live || meta?.lines.length || 0, family,
+          setupFound: localSetups.has(p.id) }
       }),
-    [settingsPlugins, pluginSettings, pluginsMeta, descriptors, showAccountIdentity],
+    [settingsPlugins, pluginSettings, pluginsMeta, descriptors, showAccountIdentity, localSetups],
   )
   const customizeGroups = useMemo(() => groupCustomizeProviders(customizeProviders), [customizeProviders])
 
@@ -324,6 +327,9 @@ export function ModernShell({
           viewOverride="settings"
           settingsPage={screen.page}
           onOpenSettingsPage={(page) => push({ id: "settings", page })}
+          updateStatus={updateStatus}
+          onUpdateCheck={onUpdateCheck}
+          onUpdateInstall={onUpdateInstall}
         />
       )
       break

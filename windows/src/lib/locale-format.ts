@@ -1,6 +1,6 @@
 import type { AppLocale, DisplayCurrency, DisplayCurrencyCode, SupportedUiLocale } from "@/i18n/locale-meta"
 import { resolveDisplayCurrency, resolveIntlLocale } from "@/i18n/locale-meta"
-import { convertFromUsd } from "@/lib/exchange-rates"
+import { convertFromUsd, isExchangeRateAvailable } from "@/lib/exchange-rates"
 
 export type LocaleFormatContext = {
   appLocale: AppLocale
@@ -57,7 +57,7 @@ export function formatFixedPrecisionNumber(value: number, locale?: string): stri
 
 /**
  * Format a monetary amount. Provider quotas are reported in USD; converts using cached FX when available.
- * Always uses the target currency symbol/locale — never falls back to USD formatting for non-USD targets.
+ * Without a rate the amount stays in USD: relabelling dollars as another currency shows a wrong price.
  */
 export function formatMoney(
   amount: number,
@@ -69,8 +69,9 @@ export function formatMoney(
 ): string {
   if (!Number.isFinite(amount)) return "—"
   const locale = options?.locale ?? getEffectiveIntlLocale()
-  const target = options?.displayCurrency ?? getEffectiveDisplayCurrency()
   const source = options?.sourceCurrency ?? "USD"
+  const requested = options?.displayCurrency ?? getEffectiveDisplayCurrency()
+  const target = source === "USD" && !isExchangeRateAvailable(requested) ? "USD" : requested
   let value = amount
   if (source === "USD" && target !== "USD") {
     value = convertFromUsd(amount, target)
@@ -87,7 +88,8 @@ export function formatMoney(
 /** "$34.5K", "$1.2M" — compact amount in the display currency for chart labels and list values. */
 export function formatCompactMoney(usd: number): string {
   if (!Number.isFinite(usd)) return "—"
-  const currency = getEffectiveDisplayCurrency()
+  const requested = getEffectiveDisplayCurrency()
+  const currency = isExchangeRateAvailable(requested) ? requested : "USD"
   const value = currency === "USD" ? usd : convertFromUsd(usd, currency)
   if (Math.abs(value) < 1_000) return formatMoney(usd, { sourceCurrency: "USD" })
   return new Intl.NumberFormat(getEffectiveIntlLocale(), {

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::Wry;
@@ -47,6 +48,13 @@ struct TrayUsageSummaryState {
 
 #[cfg(target_os = "linux")]
 static TRAY_USAGE_SUMMARY_STATE: OnceLock<Mutex<TrayUsageSummaryState>> = OnceLock::new();
+
+static RESTART_ACKNOWLEDGED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn acknowledge_tray_restart() {
+    RESTART_ACKNOWLEDGED.store(true, Ordering::SeqCst);
+}
 
 #[cfg(target_os = "linux")]
 fn store_tray_usage_summary_state(items: Vec<MenuItem<Wry>>, current_line_count: usize) {
@@ -447,10 +455,21 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
                     let _ = app_handle.emit("tray:show-about", ());
                 }
                 "restart" => {
+                    RESTART_ACKNOWLEDGED.store(false, Ordering::SeqCst);
                     log::info!("restart requested via tray");
                     if let Err(error) = app_handle.emit("tray:restart-or-update", ()) {
                         log::error!("failed to forward tray restart to the webview: {}", error);
                         app_handle.request_restart();
+                    } else {
+                        // Emitting succeeds even when the interface has crashed.
+                        let handle = app_handle.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            if !RESTART_ACKNOWLEDGED.load(Ordering::SeqCst) {
+                                log::warn!("the interface did not answer the tray restart; restarting");
+                                handle.request_restart();
+                            }
+                        });
                     }
                 }
                 "quit" => {

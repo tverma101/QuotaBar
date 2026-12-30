@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { GlobalShortcutSection } from "@/components/global-shortcut-section"
 
+const platform = vi.hoisted(() => ({ value: "macos" }))
+vi.mock("@/hooks/app/use-platform", () => ({ usePlatform: () => platform.value }))
+
 function renderSection(globalShortcut: string | null = null) {
   const onGlobalShortcutChange = vi.fn()
   render(
@@ -21,12 +24,28 @@ async function startRecording() {
 
 describe("GlobalShortcutSection", () => {
   afterEach(() => {
+    platform.value = "macos"
     vi.useRealTimers()
   })
 
   it("formats persisted shortcuts for display", () => {
     renderSection("CommandOrControl+Alt+Delete")
     expect(screen.getByText("Cmd + Opt + Delete")).toBeInTheDocument()
+  })
+
+  it("records the Windows key as its own modifier", async () => {
+    platform.value = "windows"
+    const { onGlobalShortcutChange } = renderSection()
+    const textbox = await startRecording()
+    fireEvent.keyDown(textbox, { key: "Meta", code: "MetaLeft" })
+    fireEvent.keyDown(textbox, { key: "Alt", code: "AltLeft" })
+    fireEvent.keyDown(textbox, { key: "U", code: "KeyU" })
+    expect(screen.getByText("Win + Alt + U")).toBeInTheDocument()
+    fireEvent.keyUp(textbox, { key: "U", code: "KeyU" })
+    fireEvent.keyUp(textbox, { key: "Alt", code: "AltLeft" })
+    fireEvent.keyUp(textbox, { key: "Meta", code: "MetaLeft" })
+    expect(onGlobalShortcutChange).toHaveBeenCalledWith(expect.stringMatching(/Super/))
+    expect(onGlobalShortcutChange).not.toHaveBeenCalledWith(expect.stringMatching(/CommandOrControl/))
   })
 
   it("records and saves CommandOrControl + Shift + key", async () => {
@@ -46,7 +65,7 @@ describe("GlobalShortcutSection", () => {
     expect(screen.queryByRole("textbox", { name: /Press keys/i })).toBeNull()
   })
 
-  it("maps Enter to Return and Numpad keys for display", async () => {
+  it("maps Enter and Numpad keys for display", async () => {
     const { onGlobalShortcutChange } = renderSection()
     const textbox = await startRecording()
 
@@ -55,7 +74,7 @@ describe("GlobalShortcutSection", () => {
     expect(screen.getByText("Cmd + Enter")).toBeInTheDocument()
     fireEvent.keyUp(textbox, { key: "Enter", code: "Enter" })
     fireEvent.keyUp(textbox, { key: "Meta", code: "MetaLeft" })
-    expect(onGlobalShortcutChange).toHaveBeenLastCalledWith("CommandOrControl+Return")
+    expect(onGlobalShortcutChange).toHaveBeenLastCalledWith("CommandOrControl+Enter")
 
     const textbox2 = await startRecording()
     fireEvent.keyDown(textbox2, { key: "Meta", code: "MetaLeft" })

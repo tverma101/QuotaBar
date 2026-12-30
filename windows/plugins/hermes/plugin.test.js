@@ -6,10 +6,9 @@ import "./plugin.js"
 
 const probe = globalThis.__openusage_plugin.probe
 
-function fixture() {
+function fixture(path = "C:\\Hermes Data/state.db") {
   const ctx = makeCtx()
   const db = new DatabaseSync(":memory:")
-  const path = "C:\\Hermes Data/state.db"
   ctx.nowIso = new Date(2026, 1, 4, 12).toISOString()
   ctx.host.env.get.mockImplementation(name => name === "HERMES_HOME" ? "C:\\Hermes Data" : null)
   ctx.host.fs.writeText(path, "")
@@ -25,6 +24,19 @@ function fixture() {
   return { ctx, db }
 }
 
+it.each([
+  ["D:/Redirected", "D:/Redirected/hermes/state.db"],
+  [null, "~/AppData/Local/hermes/state.db"],
+  ["D:/Redirected", "~/.hermes/state.db"],
+])("finds the Windows database with Local AppData %s at %s", (local, path) => {
+  const { ctx, db } = fixture(path)
+  ctx.app.platform = "windows"
+  ctx.host.env.get.mockImplementation(name => name === "LOCALAPPDATA" ? local : null)
+  if (!path.startsWith("~/.hermes")) ctx.host.fs.writeText("~/.hermes/state.db", "")
+  expect(probe(ctx).lines).toEqual([expect.objectContaining({ label: "Status", text: "No Data" })])
+  db.close()
+})
+
 it("reads calendar periods, excludes gateway billing, and preserves missing estimates and active writes", () => {
   const { ctx, db } = fixture()
   const insert = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)")
@@ -36,9 +48,9 @@ it("reads calendar periods, excludes gateway billing, and preserves missing esti
   insert.run("zen", on(4), null, null, "https://opencode.ai/zen", "D", 100, 0, 0, 0, 0, 1)
   const { lines } = probe(ctx)
   expect(lines.map(line => line.label)).toEqual(["Today", "This Week", "This Month", "Usage Trend"])
-  expect(lines.slice(0, 3).map(line => line.value)).toEqual(["~$1.00 · 25 tokens", "~31 tokens", "~41 tokens"])
+  expect(lines.slice(0, 3).map(line => line.value)).toEqual(["~$1.00 · 20 tokens", "~26 tokens", "~36 tokens"])
   expect(lines[1].modelBreakdown).toEqual([
-    expect.objectContaining({ model: "A", tokens: 25, costUsd: 1 }),
+    expect.objectContaining({ model: "A", tokens: 20, costUsd: 1 }),
     expect.objectContaining({ model: "B", tokens: 6, costUsd: undefined }),
   ])
   expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith({
@@ -46,7 +58,7 @@ it("reads calendar periods, excludes gateway billing, and preserves missing esti
     daily: [
       { date: "2026-02-01", totalTokens: 10, totalCost: 2 },
       { date: "2026-02-03", totalTokens: 6, totalCost: null },
-      { date: "2026-02-04", totalTokens: 25, totalCost: 1 },
+      { date: "2026-02-04", totalTokens: 20, totalCost: 1 },
     ],
   })
   db.close()

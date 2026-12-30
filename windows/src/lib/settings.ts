@@ -804,6 +804,20 @@ export function buildProviderInstanceId(baseProviderId: string, label: string): 
   return `${baseProviderId}:${suffix}`;
 }
 
+const RETIRED_PROVIDER_INSTANCES_KEY = "retiredProviderInstanceIds";
+
+/** Ids of removed accounts. Their saved history and layout must never pass to a new account. */
+export async function loadRetiredProviderInstanceIds(): Promise<string[]> {
+  const stored = await store.get<unknown>(RETIRED_PROVIDER_INSTANCES_KEY);
+  return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+}
+
+export async function retireProviderInstanceId(id: string): Promise<void> {
+  const retired = await loadRetiredProviderInstanceIds();
+  if (retired.includes(id)) return;
+  await saveSettingWithRollback(RETIRED_PROVIDER_INSTANCES_KEY, [...retired, id]);
+}
+
 function defaultProviderInstanceLabel(baseProviderId: string, instanceId: string): string {
   if (instanceId === baseProviderId) return "";
   const suffix = instanceId.startsWith(`${baseProviderId}:`)
@@ -932,17 +946,29 @@ export async function saveAlwaysUpdate(value: boolean): Promise<void> {
  * being offered it again means the install did not take, and repeating it would restart forever.
  */
 export async function claimAutoUpdate(version: string): Promise<boolean> {
-  if ((await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) return false;
-  await saveSettings([
-    [LAST_AUTO_UPDATE_KEY, version],
-    [LAUNCH_HIDDEN_ONCE_KEY, version],
-  ]);
-  return true;
+  let claimed = false;
+  // Check and record inside the same queue as toggle changes and other claims.
+  await saveSettings(async () => {
+    if (!(await loadAlwaysUpdate()) || (await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) return [];
+    claimed = true;
+    return [
+      [LAST_AUTO_UPDATE_KEY, version],
+      [LAUNCH_HIDDEN_ONCE_KEY, version],
+    ];
+  });
+  return claimed;
 }
 
-/** An automatic install failed, so a later install the user starts must open the window as usual. */
-export async function clearLaunchHiddenOnce(): Promise<void> {
-  await saveSettingWithRollback(LAUNCH_HIDDEN_ONCE_KEY, DELETE_SETTING);
+/** A cancelled attempt may be retried. A failed installer must not cause a restart loop. */
+export async function releaseAutoUpdate(version: string, attempted: boolean): Promise<void> {
+  await saveSettings(async () => {
+    if ((await store.get<unknown>(LAUNCH_HIDDEN_ONCE_KEY)) !== version) return [];
+    const changes: SettingChange[] = [[LAUNCH_HIDDEN_ONCE_KEY, DELETE_SETTING]];
+    if (!attempted && (await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) {
+      changes.push([LAST_AUTO_UPDATE_KEY, DELETE_SETTING]);
+    }
+    return changes;
+  });
 }
 
 export async function loadHideFromScreenShare(): Promise<boolean> {

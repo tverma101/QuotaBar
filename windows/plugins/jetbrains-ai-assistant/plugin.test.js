@@ -666,6 +666,21 @@ describe("jetbrains-ai-assistant plugin", () => {
     expect(quota2 && quota2.periodDurationMs).toBe(4 * 7 * 24 * 60 * 60 * 1000)
   })
 
+  it("uses roaming quota when live IDE RPC throws with the native log API", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    delete ctx.host.log.debug
+    ctx.host.fs.firstExistingAppSupport = () => REDIRECTED_ROAMING
+    writeWindowsQuota(ctx, REDIRECTED_ROAMING, 35, "2099-01-31T00:00:00Z")
+    ctx.host.fs.writeText("~/.junie/instances/ide.json", JSON.stringify({ port: 54321, rpc_token: "fixture" }))
+    ctx.host.http.request.mockImplementation(() => { throw new Error("fixture RPC failure") })
+
+    const result = (await loadPlugin()).probe(ctx)
+
+    expect(result.lines.find(line => line.label === "Quota")?.used).toBe(35)
+    expect(ctx.host.log.warn).toHaveBeenCalledWith("JetBrains IDE RPC probe failed")
+  })
+
   it("prefers live IDE JSON-RPC over stale AIAssistantQuotaManager2.xml (#41)", async () => {
     const ctx = makeCtx()
     ctx.app.platform = "windows"
@@ -1252,5 +1267,31 @@ describe("jetbrains-ai-assistant plugin", () => {
     const plugin = await loadPlugin()
     const used = plugin.probe(ctx).lines.find((line) => line.label === "Used")
     expect(used && used.value).toBe("40")
+  })
+
+  it("checks redirected Windows APPDATA directory before legacy AppData path", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.env.get.mockImplementation((name) => (name === "APPDATA" ? "D:\\Roaming" : null))
+    ctx.host.fs.writeText(
+      "D:\\Roaming/JetBrains/IntelliJIdea2025.3/options/AIAssistantQuotaManager2.xml",
+      makeQuotaXml({
+        quotaInfo: {
+          type: "Available",
+          current: "25",
+          maximum: "100",
+          available: "75",
+          until: "2099-01-31T00:00:00Z",
+        },
+        nextRefill: {
+          type: "Known",
+          next: "2099-01-01T00:00:00Z",
+          tariff: { amount: "100", duration: "PT720H" },
+        },
+      })
+    )
+    const plugin = await loadPlugin()
+    const quota = plugin.probe(ctx).lines.find((line) => line.label === "Quota")
+    expect(quota && quota.used).toBe(25)
   })
 })
