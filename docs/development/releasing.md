@@ -64,14 +64,15 @@ For an upgrade rehearsal, run Windows CI manually on the candidate branch with t
 
 ### Automatic updates
 
-Installed Windows apps check QuotaBar's own update feed at launch and every 15 minutes. The feed is
+Installed Windows apps check QuotaBar's own update feed at launch, every 15 minutes, on wake from sleep,
+on network reconnect, and when the user clicks **Check for Updates** in Settings → General. The feed is
 `windows/latest.json` on this repository's `update-feed` branch. When it offers a newer version, the app
 downloads the installer from QuotaBar's GitHub repository and checks its signature against the public key built
-into the app. If the signature does not match, nothing is installed. The footer shows the download, then
-**Ready to update**, which installs the update and restarts QuotaBar. A prompt also offers **Update Now**,
-**Always Update**, or **Later**. With **Always Update** on, a ready update installs once the QuotaBar window
-is closed and restarts in the tray. Each version is tried automatically once; if it is offered again,
-QuotaBar asks instead. The downloaded installer stays
+into the app. If the signature does not match, nothing is installed. The footer and Settings → General show
+download progress, then **Ready to update** / **Update Now**, which installs the update and restarts QuotaBar.
+A prompt also offers **Update Now**, **Always Update**, or **Later**. With **Always Update** on, a ready update
+installs as soon as the QuotaBar window is hidden or closed and restarts in the tray. Each version is tried
+automatically once; if it is offered again, QuotaBar asks instead. The downloaded installer stays
 available if a later check offers the same version again or temporarily cannot reach the feed.
 If the feed withdraws or supersedes it, the app releases that staged installer. A check result
 that arrives during an install does not interrupt the install.

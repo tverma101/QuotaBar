@@ -85,6 +85,14 @@
       }
     }
   },
+  "appUpdate": {
+    "check": "Zkontrolovat aktualizace",
+    "install": "Aktualizovat nyní",
+    "checking": "Kontroluji aktualizace…",
+    "current": "QuotaBar je aktuální.",
+    "ready": "Verze {{version}} je připravena k instalaci.",
+    "checkFailed": "Aktualizace se nepodařilo zkontrolovat. Zkuste to znovu."
+  },
   "footer": {
     "downloadingUpdate": "Stahování aktualizace {{progress}}%",
     "downloadingUpdatePending": "Stahování aktualizace…",

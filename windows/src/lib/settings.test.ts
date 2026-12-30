@@ -31,6 +31,9 @@ import {
   listNewlyBundledPluginIds,
   mergeStoredProviderAccounts,
   isUsageAlertThreshold,
+  claimAutoUpdate,
+  releaseAutoUpdate,
+  saveAlwaysUpdate,
   loadAutoUpdateInterval,
   loadDisplayMode,
   loadGlobalShortcut,
@@ -112,6 +115,32 @@ describe("settings", () => {
     storeState.clear()
     storeDeleteMock.mockReset()
     storeSaveMock.mockReset()
+  })
+
+  it("serializes concurrent automatic claims and rejects a pending opt-out", async () => {
+    await saveAlwaysUpdate(true)
+    expect(await Promise.all([claimAutoUpdate("1.2.0"), claimAutoUpdate("1.2.0")])).toEqual([true, false])
+    expect(storeState.get("launchHiddenOnce")).toBe("1.2.0")
+    await releaseAutoUpdate("1.2.0", false)
+    expect(storeState.has("launchHiddenOnce")).toBe(false)
+    expect(storeState.has("lastAutoUpdateVersion")).toBe(false)
+    const off = saveAlwaysUpdate(false)
+    const claim = claimAutoUpdate("1.2.0")
+    await off
+    expect(await claim).toBe(false)
+    expect(storeState.has("launchHiddenOnce")).toBe(false)
+  })
+
+  it("keeps the loop guard after failure and leaves a replacement launch alone", async () => {
+    await saveAlwaysUpdate(true)
+    expect(await claimAutoUpdate("1.2.0")).toBe(true)
+    await releaseAutoUpdate("1.2.0", true)
+    expect(await claimAutoUpdate("1.2.0")).toBe(false)
+    expect(storeState.has("launchHiddenOnce")).toBe(false)
+    expect(await claimAutoUpdate("1.3.0")).toBe(true)
+    await releaseAutoUpdate("1.2.0", false)
+    expect(storeState.get("launchHiddenOnce")).toBe("1.3.0")
+    expect(storeState.get("lastAutoUpdateVersion")).toBe("1.3.0")
   })
 
   it("loads defaults when no settings stored", async () => {

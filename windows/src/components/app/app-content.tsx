@@ -6,6 +6,7 @@ import { SettingsPage, type ProviderAccountCredentialInput } from "@/pages/setti
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
 import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon"
+import type { UpdateStatus } from "@/hooks/use-app-update"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import type {
@@ -78,6 +79,9 @@ export type AppContentProps = AppContentDerivedProps &
     viewOverride?: "home" | "settings"
     settingsPage?: SettingsPageId
     onOpenSettingsPage?: (page: SettingsPageId) => void
+    updateStatus?: UpdateStatus
+    onUpdateCheck?: () => void
+    onUpdateInstall?: () => void
   }
 
 export function AppContent({
@@ -124,6 +128,9 @@ export function AppContent({
   settingsPage,
   onOpenSettingsPage,
   viewOverride,
+  updateStatus,
+  onUpdateCheck,
+  onUpdateInstall,
 }: AppContentProps) {
   const { activeView } = useAppUiStore(
     useShallow((state) => ({
@@ -266,6 +273,9 @@ export function AppContent({
         compactSettings={compactSettings}
         settingsPage={settingsPage}
         onOpenSettingsPage={onOpenSettingsPage}
+        updateStatus={updateStatus}
+        onUpdateCheck={onUpdateCheck}
+        onUpdateInstall={onUpdateInstall}
       />
       </div>
     )
