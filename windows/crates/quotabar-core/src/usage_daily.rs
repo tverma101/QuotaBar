@@ -34,6 +34,44 @@ pub struct UsageDailyRow {
     pub ingested_at_ms: i64,
 }
 
+/// Raw export crosses a JavaScript boundary; decimal strings preserve every stored i64,
+/// including values outside Number.MAX_SAFE_INTEGER. Ordinary dashboard rows remain unchanged.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawUsageDailyRow {
+    pub instance_id: String,
+    pub day_key: String,
+    pub display_name: String,
+    pub total_tokens: Option<String>,
+    pub input_tokens: Option<String>,
+    pub output_tokens: Option<String>,
+    pub cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cost_incomplete: bool,
+    pub source: String,
+    pub ingested_at_ms: String,
+}
+
+impl From<UsageDailyRow> for RawUsageDailyRow {
+    fn from(row: UsageDailyRow) -> Self {
+        Self {
+            instance_id: row.instance_id, day_key: row.day_key, display_name: row.display_name,
+            total_tokens: row.total_tokens.map(|n| n.to_string()),
+            input_tokens: row.input_tokens.map(|n| n.to_string()),
+            output_tokens: row.output_tokens.map(|n| n.to_string()),
+            cost_usd: row.cost_usd, cost_incomplete: row.cost_incomplete, source: row.source,
+            ingested_at_ms: row.ingested_at_ms.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDailyExport {
+    pub projected: Vec<UsageDailyRow>,
+    pub original: Vec<RawUsageDailyRow>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IngestPayload {
@@ -185,6 +223,54 @@ pub fn list_recent(
     list_rows(app_data_dir, i64::from(limit.clamp(1, 500)), instance_id)
 }
 
+// The two bundled Antigravity cards historically scanned the same machine-local roots.
+// Keep original rows intact. For a given day choose one coherent measured observation, not
+// an addition of overlapping aggregates. A disagreement cannot establish the union of receipts;
+// the largest measured observation is a lower bound, and retains its original split and cost.
+const CANONICAL_DAILY_CTE: &str = r"
+WITH antigravity_local AS (
+    SELECT * FROM usage_daily
+    WHERE instance_id IN ('antigravity', 'antigravity-cli')
+       OR (source = 'local_logs' AND (
+           substr(instance_id, 1, 16) = 'antigravity-cli:'
+           OR substr(instance_id, 1, 12) = 'antigravity:'
+       ))
+), ranked_antigravity AS (
+    SELECT *, ROW_NUMBER() OVER (
+        PARTITION BY day_key
+        ORDER BY total_tokens DESC NULLS LAST, ingested_at_ms DESC, instance_id ASC
+    ) AS rank,
+    CASE WHEN MIN(total_tokens) OVER day_partition IS NOT MAX(total_tokens) OVER day_partition
+          OR COUNT(total_tokens) OVER day_partition NOT IN (0, COUNT(*) OVER day_partition)
+          OR MIN(input_tokens) OVER day_partition IS NOT MAX(input_tokens) OVER day_partition
+          OR COUNT(input_tokens) OVER day_partition NOT IN (0, COUNT(*) OVER day_partition)
+          OR MIN(output_tokens) OVER day_partition IS NOT MAX(output_tokens) OVER day_partition
+          OR COUNT(output_tokens) OVER day_partition NOT IN (0, COUNT(*) OVER day_partition)
+          OR MIN(cost_usd) OVER day_partition IS NOT MAX(cost_usd) OVER day_partition
+          OR COUNT(cost_usd) OVER day_partition NOT IN (0, COUNT(*) OVER day_partition)
+          OR MIN(source) OVER day_partition IS NOT MAX(source) OVER day_partition THEN 1 ELSE 0 END AS differs
+    FROM antigravity_local WINDOW day_partition AS (PARTITION BY day_key)
+), projected_daily AS (
+    SELECT 'antigravity' AS instance_id, a.day_key, 'Antigravity' AS display_name,
+           a.total_tokens, a.input_tokens, a.output_tokens, a.cost_usd,
+           CASE WHEN a.differs THEN 'antigravity_legacy_overlap' ELSE a.source END AS source,
+           a.ingested_at_ms, a.cost_incomplete, a.models_json
+    FROM ranked_antigravity a WHERE a.rank = 1
+    UNION ALL
+    SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
+           output_tokens, cost_usd, source, ingested_at_ms, cost_incomplete, models_json
+    FROM usage_daily
+    WHERE NOT (instance_id IN ('antigravity', 'antigravity-cli')
+        OR (source = 'local_logs' AND (
+           substr(instance_id, 1, 16) = 'antigravity-cli:'
+           OR substr(instance_id, 1, 12) = 'antigravity:'
+       )))
+)
+";
+
+const DAILY_COLUMNS: &str = "instance_id, day_key, display_name, total_tokens, input_tokens,
+                             output_tokens, cost_usd, source, ingested_at_ms";
+
 /// Read every provider's rows from the newest `days` recorded days, so many providers
 /// cannot push whole days out of a summary the way a row limit can.
 pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<UsageDailyRow>> {
@@ -194,14 +280,14 @@ pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<
     }
     let conn = Connection::open(&path)?;
     init_schema(&conn)?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
-                output_tokens, cost_usd, source, ingested_at_ms, cost_incomplete, NULL
-         FROM usage_daily WHERE day_key IN (
-             SELECT DISTINCT day_key FROM usage_daily ORDER BY day_key DESC LIMIT ?1
+    let sql = format!(
+        "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, NULL
+         FROM projected_daily WHERE day_key IN (
+             SELECT DISTINCT day_key FROM projected_daily ORDER BY day_key DESC LIMIT ?1
          )
          ORDER BY day_key DESC, instance_id ASC",
-    )?;
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([days], map_daily_row)?;
     rows.collect()
 }
@@ -210,6 +296,11 @@ pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<
 pub fn list_all(app_data_dir: &Path) -> rusqlite::Result<Vec<UsageDailyRow>> {
     // SQLite treats a negative LIMIT as unbounded.
     let mut rows = list_rows(app_data_dir, -1, None)?;
+    resolve_freebuff_names(app_data_dir, &mut rows);
+    Ok(rows)
+}
+
+fn resolve_freebuff_names(app_data_dir: &Path, rows: &mut [UsageDailyRow]) {
     let has_freebuff_models = rows.iter().any(|row| {
         (row.instance_id == "freebuff" || row.instance_id.starts_with("freebuff:"))
             && !row.models.is_empty()
@@ -217,7 +308,7 @@ pub fn list_all(app_data_dir: &Path) -> rusqlite::Result<Vec<UsageDailyRow>> {
     if has_freebuff_models {
         let catalog = crate::freebuff_model_catalog::FreebuffModelCatalog::load(app_data_dir);
         if !catalog.is_empty() {
-            for row in &mut rows {
+            for row in rows {
                 if row.instance_id == "freebuff" || row.instance_id.starts_with("freebuff:") {
                     for model in &mut row.models {
                         model.display_name = catalog.resolve(&model.name);
@@ -226,7 +317,46 @@ pub fn list_all(app_data_dir: &Path) -> rusqlite::Result<Vec<UsageDailyRow>> {
             }
         }
     }
-    Ok(rows)
+}
+
+/// Read original stored observations for a lossless export, without the display projection.
+pub fn list_all_raw(app_data_dir: &Path) -> rusqlite::Result<Vec<RawUsageDailyRow>> {
+    let path = usage_history_db_path(app_data_dir);
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let conn = Connection::open(&path)?;
+    init_schema(&conn)?;
+    read_raw_rows(&conn)
+}
+
+fn read_raw_rows(conn: &Connection) -> rusqlite::Result<Vec<RawUsageDailyRow>> {
+    let sql = format!("SELECT {DAILY_COLUMNS}, cost_incomplete, NULL FROM usage_daily ORDER BY day_key DESC, instance_id ASC");
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map([], |row| map_daily_row(row).map(RawUsageDailyRow::from))?;
+    rows.collect()
+}
+
+/// Both daily exports use the same read transaction, even if a refresh writes between queries.
+pub fn list_all_export(app_data_dir: &Path) -> rusqlite::Result<UsageDailyExport> {
+    let path = usage_history_db_path(app_data_dir);
+    if !path.exists() {
+        return Ok(UsageDailyExport { projected: vec![], original: vec![] });
+    }
+    let mut conn = Connection::open(&path)?;
+    init_schema(&conn)?;
+    let tx = conn.transaction()?;
+    let mut projected = {
+        let sql = format!("{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, models_json
+                          FROM projected_daily ORDER BY day_key DESC, instance_id ASC");
+        let mut stmt = tx.prepare_cached(&sql)?;
+        let rows = stmt.query_map([], map_daily_row)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let original = read_raw_rows(&tx)?;
+    tx.commit()?;
+    resolve_freebuff_names(app_data_dir, &mut projected);
+    Ok(UsageDailyExport { projected, original })
 }
 
 fn list_rows(
@@ -242,12 +372,14 @@ fn list_rows(
     init_schema(&conn)?;
     let mut out = Vec::new();
     if let Some(id) = instance_id {
-        let mut stmt = conn.prepare_cached(
-            "SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
-                    output_tokens, cost_usd, source, ingested_at_ms, 0, NULL
-             FROM usage_daily WHERE instance_id = ?1
+        // The retired base CLI ID remains a compatibility alias.
+        let id = if id == "antigravity-cli" { "antigravity" } else { id };
+        let sql = format!(
+            "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, 0, NULL
+             FROM projected_daily WHERE instance_id = ?1
              ORDER BY day_key DESC LIMIT ?2",
-        )?;
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![id, limit], map_daily_row)?;
         for row in rows {
             out.push(row?);
@@ -260,11 +392,11 @@ fn list_rows(
         } else {
             "0, NULL"
         };
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
-                    output_tokens, cost_usd, source, ingested_at_ms, {detail}
-             FROM usage_daily ORDER BY day_key DESC, instance_id ASC LIMIT ?1"
-        ))?;
+        let sql = format!(
+            "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, {detail}
+             FROM projected_daily ORDER BY day_key DESC, instance_id ASC LIMIT ?1",
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map([limit], map_daily_row)?;
         for row in rows {
             out.push(row?);
@@ -312,6 +444,101 @@ mod tests {
     fn write_settings(dir: &Path, persist: bool) {
         let json = format!(r#"{{"persistUsageHistory":{persist},"usageHistoryRetentionDays":0}}"#);
         std::fs::write(dir.join("settings.json"), json).unwrap();
+    }
+
+    #[test]
+    fn antigravity_read_projection_deduplicates_without_rewriting_observations() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO usage_daily (instance_id, day_key, display_name, total_tokens, input_tokens,
+             output_tokens, cost_usd, source, ingested_at_ms) VALUES
+             ('antigravity', '2026-12-29', 'Antigravity', 255, 200, 50, 0.12, 'local_logs', 1),
+             ('antigravity-cli', '2026-12-29', 'Antigravity CLI', 255, 200, 50, 0.12, 'local_logs', 2),
+             ('antigravity-cli:work', '2026-12-29', 'CLI work', 255, 200, 50, 0.12, 'local_logs', 3),
+             ('antigravity:work', '2026-12-29', 'App work', 255, 200, 50, 0.12, 'local_logs', 3),
+             ('antigravity', '2026-12-28', 'Antigravity', 200, 100, 100, 0.9, 'local_logs', 4),
+             ('antigravity-cli', '2026-12-28', 'Antigravity CLI', 255, 200, 50, 0.12, 'local_logs', 3),
+             ('antigravity-cli', '2026-12-27', 'Antigravity CLI', 99, 50, 49, 0.03, 'local_logs', 2),
+             ('claude', '2026-12-29', 'Claude', 10, 5, 5, 1, 'local_logs', 1),
+             ('antigravity-cli:other', '2026-12-29', 'Other source', 20, 10, 10, 0.5, 'other', 1);",
+        ).unwrap();
+        for _ in 0..2 {
+            let all = list_all(dir.path()).unwrap();
+            assert_eq!(all.len(), 5);
+            let same = &all[0];
+            assert_eq!(same.instance_id, "antigravity");
+            assert_eq!(same.total_tokens, Some(255));
+            assert_eq!(same.source, "local_logs");
+            let differing = &all[3];
+            assert_eq!(differing.instance_id, "antigravity");
+            assert_eq!(differing.total_tokens, Some(255));
+            assert_eq!(differing.input_tokens, Some(200));
+            assert_eq!(differing.output_tokens, Some(50));
+            assert_eq!(differing.cost_usd, Some(0.12));
+            assert_eq!(differing.source, "antigravity_legacy_overlap");
+            assert_eq!(all[4].total_tokens, Some(99));
+            assert_eq!(list_recent(dir.path(), 1, None).unwrap().len(), 1);
+            assert_eq!(list_recent(dir.path(), 50, Some("antigravity-cli")).unwrap().len(), 3);
+            assert_eq!(list_recent_days(dir.path(), 1).unwrap().len(), 3);
+            let exported = list_all_export(dir.path()).unwrap();
+            assert_eq!(exported.projected.len(), all.len());
+            assert_eq!(exported.projected[0].total_tokens, all[0].total_tokens);
+            let raw = exported.original;
+            assert_eq!(raw.len(), 9);
+            assert!(raw.iter().any(|row| row.instance_id == "antigravity:work"));
+            assert!(raw.iter().any(|row| row.instance_id == "antigravity-cli" && row.day_key == "2026-12-29"));
+            assert!(raw.iter().any(|row| row.instance_id == "antigravity-cli:other" && row.source == "other"));
+        }
+    }
+
+    #[test]
+    fn antigravity_mixed_sources_do_not_create_duplicate_canonical_days_or_invent_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO usage_daily (instance_id, day_key, display_name, total_tokens, input_tokens,
+             output_tokens, cost_usd, source, ingested_at_ms) VALUES
+             ('antigravity', '2026-12-29', 'Antigravity', 500, 400, 100, NULL, 'old_source', 1),
+             ('antigravity-cli', '2026-12-29', 'Antigravity CLI', 255, 200, 50, 0.12, 'local_logs', 2),
+             ('antigravity', '2026-12-28', 'Antigravity', 200, 150, 50, NULL, 'local_logs', 3),
+             ('antigravity-cli', '2026-12-28', 'Antigravity CLI', 200, 100, 100, 0, 'local_logs', 4),
+             ('antigravity-cli', '2026-12-27', 'Antigravity CLI', 99, 50, 49, 0.03, 'old_source', 2);",
+        ).unwrap();
+        let all = list_all(dir.path()).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].total_tokens, Some(500));
+        assert_eq!(all[0].cost_usd, None);
+        assert_eq!(all[0].source, "antigravity_legacy_overlap");
+        assert_eq!(all[1].total_tokens, Some(200));
+        assert_eq!(all[1].input_tokens, Some(100));
+        assert_eq!(all[1].cost_usd, Some(0.0));
+        assert_eq!(all[1].source, "antigravity_legacy_overlap");
+        assert_eq!(all[2].instance_id, "antigravity");
+        assert_eq!(all[2].source, "old_source");
+        assert_eq!(list_all_raw(dir.path()).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn raw_export_serializes_exact_wide_decimal_integers_and_nulls() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute_batch("INSERT INTO usage_daily (instance_id, day_key, display_name, total_tokens, input_tokens,
+             output_tokens, cost_usd, source, ingested_at_ms) VALUES
+            ('antigravity-cli', '2026-12-29', 'Antigravity CLI', 9007199254740993,
+             9007199254740992, NULL, 0, 'local_logs', 9007199254740995);").unwrap();
+        let raw = list_all_raw(dir.path()).unwrap();
+        let wire = serde_json::to_value(&raw[0]).unwrap();
+        assert_eq!(wire["totalTokens"], "9007199254740993");
+        assert_eq!(wire["inputTokens"], "9007199254740992");
+        assert!(wire["outputTokens"].is_null());
+        assert_eq!(wire["costUsd"], 0.0);
+        assert_eq!(wire["ingestedAtMs"], "9007199254740995");
+        assert_eq!(wire["instanceId"], "antigravity-cli");
+        println!("RAW_FIXTURE: {}", serde_json::to_string(&raw[0]).unwrap());
     }
 
     #[test]

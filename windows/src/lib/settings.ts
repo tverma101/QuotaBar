@@ -4,7 +4,10 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { parseSpeedPeriod, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
-import { migrateModernPlacedToTrayLines, normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
+import {
+  EMPTY_MODERN_LAYOUT, migrateCombinedAntigravityLayout, migrateModernPlacedToTrayLines, normalizeModernLayout,
+  type ModernLayoutState,
+} from "@/lib/modern-layout";
 import { DEFAULT_MODERN_APPEARANCE, normalizeModernAppearance, type ModernAppearance } from "@/lib/modern-appearance";
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
@@ -38,6 +41,8 @@ export type PluginSettings = {
   providerInstances?: Record<string, ProviderInstanceSettings>;
   /** Display-only labels for base provider rows. Does not touch credentials. */
   providerLabels?: Record<string, string>;
+  /** Original settings for the retired combined-history alias, retained without credentials. */
+  antigravityLegacySettings?: Omit<PluginSettings, "antigravityLegacySettings">;
 };
 
 export type AutoUpdateIntervalMinutes = 5 | 15 | 30 | 60;
@@ -310,6 +315,7 @@ export async function loadPluginSettings(): Promise<PluginSettings> {
       stored.providerLabels && typeof stored.providerLabels === "object"
         ? stored.providerLabels
         : {},
+    ...(stored.antigravityLegacySettings ? { antigravityLegacySettings: stored.antigravityLegacySettings } : {}),
   } : { ...DEFAULT_PLUGIN_SETTINGS };
   try {
     return await migrateLegacyModernPlacement(settings);
@@ -318,7 +324,7 @@ export async function loadPluginSettings(): Promise<PluginSettings> {
     // Keep the legacy selection visible during a transient save failure. Any
     // subsequent plugin settings write consumes the marker in the same save.
     // Never reconstruct placement from legacy IDs after the UI can edit it.
-    const layout = await loadModernLayout();
+    const layout = await readModernLayout();
     return layout.initialized ? migrateModernPlacedToTrayLines(settings, layout.placedMetricIds) : settings;
   }
 }
@@ -377,7 +383,7 @@ function saveSettingWithRollback<T>(key: string, value: T): Promise<void> {
 
 export function savePluginSettings(settings: PluginSettings): Promise<void> {
   return saveSettings(async () => {
-    const layout = await loadModernLayout();
+    const layout = await readModernLayout();
     const changes: SettingChange[] = [[PLUGIN_SETTINGS_KEY, settings]];
     // Layout placement has already been projected at startup; after that,
     // the current plugin settings (including an intentional empty selection)
@@ -486,10 +492,45 @@ export async function saveAutoUpdateInterval(
   await saveSettingWithRollback(AUTO_UPDATE_SETTINGS_KEY, interval);
 }
 
+// One-time combination of the two machine-history cards. Keep the original settings
+// so conflicting visibility or label preferences are recoverable rather than discarded.
+export function migrateAntigravitySettings(settings: PluginSettings, plugins: PluginMeta[]): PluginSettings {
+  if (!plugins.some(p => p.id === "antigravity") || plugins.some(p => p.id === "antigravity-cli")) return settings
+  if (settings.antigravityLegacySettings) return settings
+  const legacy = "antigravity-cli"
+  const canonical = "antigravity"
+  const isLegacy = (id: string) => id === legacy || id.startsWith(`${legacy}:`) || id.startsWith(`${canonical}:`)
+  const hadLegacy = [...settings.order, ...settings.disabled, ...Object.keys(settings.trayLines ?? {}),
+      ...Object.keys(settings.providerLabels ?? {}), ...Object.keys(settings.providerInstances ?? {})].some(isLegacy)
+    || Object.entries(settings.providerInstances ?? {}).some(([id,p]) => p?.baseProviderId === legacy || (p?.baseProviderId === canonical && id !== canonical))
+  if (!hadLegacy) return settings
+  const enabled = [canonical, legacy].some(id => settings.order.includes(id) && !settings.disabled.includes(id))
+  const preferLegacy = enabled && settings.order.includes(legacy) && !settings.disabled.includes(legacy)
+    && (!settings.order.includes(canonical) || settings.disabled.includes(canonical))
+  const order = [...new Set(settings.order.filter(id => !preferLegacy || id !== canonical)
+    .map(id => id === legacy ? canonical : id))]
+  if (!order.includes(canonical)) order.push(canonical)
+  const disabled = settings.disabled.filter(id => id !== legacy && id !== canonical)
+  if (!enabled) disabled.push(canonical)
+  const trayLines = { ...(settings.trayLines ?? {}) }
+  // If only the CLI was enabled, preserve its tray choice. If both were enabled,
+  // the app's explicit choice is authoritative, with CLI as fallback.
+  if (preferLegacy) {
+    if (trayLines[legacy]) trayLines[canonical] = trayLines[legacy]
+    else delete trayLines[canonical]
+  } else if (!trayLines[canonical] && trayLines[legacy]) trayLines[canonical] = trayLines[legacy]
+  delete trayLines[legacy]
+  const providerLabels = { ...(settings.providerLabels ?? {}) }
+  if ((preferLegacy || !providerLabels[canonical]) && providerLabels[legacy]) providerLabels[canonical] = providerLabels[legacy]
+  delete providerLabels[legacy]
+  return { ...settings, order, disabled, trayLines, providerLabels, antigravityLegacySettings: settings }
+}
+
 export function normalizePluginSettings(
   settings: PluginSettings,
   plugins: PluginMeta[]
 ): PluginSettings {
+  settings = migrateAntigravitySettings(settings, plugins);
   const knownBaseIds = plugins.map((plugin) => plugin.id);
   const knownBaseSet = new Set(knownBaseIds);
 
@@ -498,6 +539,7 @@ export function normalizePluginSettings(
     const id = instanceId.trim();
     const baseProviderId = instance?.baseProviderId?.trim();
     if (!id || !baseProviderId || !knownBaseSet.has(baseProviderId)) continue;
+    if (baseProviderId === "antigravity" && id !== baseProviderId && !knownBaseSet.has("antigravity-cli")) continue;
     if (knownBaseSet.has(id) && id !== baseProviderId) continue;
     const label = instance.label?.trim() || defaultProviderInstanceLabel(baseProviderId, id);
     providerInstances[id] = { baseProviderId, label };
@@ -584,7 +626,9 @@ export function normalizePluginSettings(
 
   const providerLabels = normalizeProviderLabels(settings.providerLabels, knownBaseSet);
 
-  return { order, disabled, trayLines, providerInstances, providerLabels };
+  return { order, disabled, trayLines, providerInstances, providerLabels,
+    ...(settings.antigravityLegacySettings ? { antigravityLegacySettings: settings.antigravityLegacySettings } : {}),
+  };
 }
 
 function normalizeProviderLabels(
@@ -610,6 +654,7 @@ export function listNewlyBundledPluginIds(
   plugins: PluginMeta[],
 ): string[] {
   const seen = new Set(storedOrder.map((id) => id.trim()).filter(Boolean));
+  if (seen.has("antigravity-cli") && !plugins.some(p => p.id === "antigravity-cli")) seen.add("antigravity");
   return plugins.map((p) => p.id).filter((id) => id && !seen.has(id));
 }
 
@@ -617,6 +662,7 @@ export function arePluginSettingsEqual(
   a: PluginSettings,
   b: PluginSettings
 ): boolean {
+  if (Boolean(a.antigravityLegacySettings) !== Boolean(b.antigravityLegacySettings)) return false;
   if (a.order.length !== b.order.length) return false;
   if (a.disabled.length !== b.disabled.length) return false;
   for (let i = 0; i < a.order.length; i += 1) {
@@ -1386,16 +1432,38 @@ export async function saveUILayout(value: UILayout): Promise<void> {
   await saveSettingWithRollback(UI_LAYOUT_KEY, value);
 }
 
+/** The saved layout as recorded, before the combined Antigravity migration. Safe inside a queued save. */
+async function readModernLayout(): Promise<ModernLayoutState> {
+  return normalizeModernLayout(await store.get<unknown>(MODERN_LAYOUT_KEY));
+}
+
 export async function loadModernLayout(): Promise<ModernLayoutState> {
   const stored = await store.get<unknown>(MODERN_LAYOUT_KEY);
-  return normalizeModernLayout(stored);
+  const normalized = normalizeModernLayout(stored);
+  if (migrateCombinedAntigravityLayout(normalized) === normalized) return normalized;
+  const settings = await loadPluginSettings();
+  const original = settings.antigravityLegacySettings ?? settings;
+  const preferLegacy = original.order.includes("antigravity-cli") && !original.disabled.includes("antigravity-cli")
+    && (!original.order.includes("antigravity") || original.disabled.includes("antigravity"));
+  let migrated = normalized;
+  await saveSettings(async () => {
+    // Loading the plugin settings may just have consumed the legacy placement, so read again.
+    const current = await readModernLayout();
+    migrated = migrateCombinedAntigravityLayout(current, preferLegacy);
+    if (migrated === current) return [];
+    const backupKey = "antigravityLegacyModernLayout";
+    const changes: SettingChange[] = [[MODERN_LAYOUT_KEY, migrated]];
+    if (await store.get<unknown>(backupKey) == null) changes.unshift([backupKey, stored]);
+    return changes;
+  });
+  return migrated;
 }
 
 /** Import the legacy dashboard selection once, before either desktop layout or the CLI can edit it. */
 export async function migrateLegacyModernPlacement(settings: PluginSettings): Promise<PluginSettings> {
   let next = settings;
   await saveSettings(async () => {
-    const layout = await loadModernLayout();
+    const layout = await readModernLayout();
     if (!layout.initialized || layout.placedMetricIds.length === 0) return [];
 
     next = migrateModernPlacedToTrayLines(settings, layout.placedMetricIds);
@@ -1408,7 +1476,7 @@ export async function migrateLegacyModernPlacement(settings: PluginSettings): Pr
 
 export async function saveModernLayout(value: ModernLayoutState): Promise<void> {
   await saveSettings(async () => {
-    const layout = await loadModernLayout();
+    const layout = await readModernLayout();
     // Ordinary layout edits neither consume nor recreate the migration marker.
     // A stale queued layout snapshot cannot bring it back after the atomic
     // plugin settings save has cleared it.

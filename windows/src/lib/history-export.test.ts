@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   buildDailyTokensCsv,
+  buildOriginalDailyTokensCsv,
   buildExportSummary,
   buildQuotaHistoryCsv,
   formatUsagePercent,
   exportUsageHistoryToFolder,
 } from "@/lib/history-export"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import type { UsageDailyRow, RawUsageDailyRow } from "@/lib/usage-daily"
 
 const { isTauriMock, openMock, writeTextFileMock } = vi.hoisted(() => ({
   isTauriMock: vi.fn(() => false),
@@ -214,4 +215,25 @@ it("the desktop export writes safe CSV text cells and preserves a recorded zero"
     openMock.mockReset()
     writeTextFileMock.mockReset()
   }
+})
+
+it("exports original overlapping observations without claiming an additive total", () => {
+  const a: RawUsageDailyRow = {instanceId: "antigravity", dayKey: "2026-06-06", displayName: "=1+1",
+    totalTokens: "9007199254740993", inputTokens: "200", outputTokens: null, costUsd: null, source: "local_logs", ingestedAtMs: "9007199254740995"}
+  const b: RawUsageDailyRow = {...a, instanceId: "antigravity-cli", displayName: "CLI", costUsd: 0, ingestedAtMs: "11", tokenCountSaturated: true}
+  const csv = buildOriginalDailyTokensCsv([a,b])
+  expect(csv).toContain("may overlap; do not sum")
+  expect(csv).not.toContain("# total_tokens")
+  expect(csv).not.toContain("# account")
+  const rows = parseCsv(csv)
+  expect(rows[2]).toEqual(["2026-06-06", "'=1+1", "antigravity", "9007199254740993", "200", "", "", "local_logs", "9007199254740995", ""])
+  expect(rows[3]).toEqual(["2026-06-06", "CLI", "antigravity-cli", "9007199254740993", "200", "", "0", "local_logs", "11", "true"])
+  const projectedRow: UsageDailyRow = {...a, totalTokens:255,inputTokens:200,outputTokens:50,ingestedAtMs:10,source:"antigravity_legacy_overlap"}
+  const projected = buildDailyTokensCsv([projectedRow])
+  expect(projected).toContain("tokens are a lower bound")
+  expect(projected).toContain("cost is uncertain")
+  expect(projected).toContain("total_tokens_lower_bound,255")
+  expect(projected).toContain("total_cost_usd_uncertain,")
+  expect(projected).toContain("tokens_lower_bound=255,cost_usd_uncertain=")
+  expect(buildExportSummary([], [projectedRow])).toContain("Total tokens (daily file, lower bound): 255")
 })

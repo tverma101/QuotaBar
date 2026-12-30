@@ -33,6 +33,19 @@ export function isSaturatedTokenCount(tokens: number): boolean {
 
 const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
+/** Original archival rows use exact decimal strings for native i64 values. */
+export type RawUsageDailyRow = Omit<UsageDailyRow, "totalTokens" | "inputTokens" | "outputTokens" | "ingestedAtMs"> & {
+  totalTokens: string | null
+  inputTokens: string | null
+  outputTokens: string | null
+  ingestedAtMs: string
+}
+
+export type UsageDailyExport = {
+  projected: UsageDailyRow[]
+  original: RawUsageDailyRow[]
+}
+
 /** Validate the same local calendar-day keys accepted by usage history charts (allocation-free). */
 export function isUsageDayKey(key: string): boolean {
   if (key.length !== 10 || key.charCodeAt(4) !== 45 || key.charCodeAt(7) !== 45) return false

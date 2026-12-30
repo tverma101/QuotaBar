@@ -64,7 +64,7 @@ pub fn discover_plugin_dirs(
             let dir = entry.path();
             let definition = std::fs::read(dir.join("plugin.json")).ok()?;
             let manifest: manifest::PluginManifest = serde_json::from_slice(&definition).ok()?;
-            (!is_retired_bundled_plugin_id(&manifest.id)).then_some((manifest.id, dir))
+            (!is_retired_bundled_plugin_id(&manifest.id) && manifest.id != "antigravity-cli").then_some((manifest.id, dir))
         }).collect()
     }
 
@@ -86,7 +86,7 @@ pub fn discover_plugin_dirs(
 fn load_active_plugins_from_dir(plugins_dir: &Path) -> Vec<LoadedPlugin> {
     manifest::load_plugins_from_dir(plugins_dir)
         .into_iter()
-        .filter(|plugin| !is_retired_bundled_plugin_id(&plugin.manifest.id))
+        .filter(|plugin| !is_retired_bundled_plugin_id(&plugin.manifest.id) && plugin.manifest.id != "antigravity-cli")
         .collect()
 }
 
@@ -363,6 +363,28 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"></svg>"#,
         )
         .expect("write plugin icon");
+    }
+
+    #[test]
+    #[serial]
+    fn combined_antigravity_registers_once_without_deleting_legacy_plugin_or_history() {
+        let root = TempDir::new("antigravity-alias");
+        let _cwd = CurrentDirGuard::enter(root.path());
+        let app_data_dir = root.path().join("app-data");
+        let install_dir = app_data_dir.join("plugins");
+        let resource_dir = root.path().join("resources");
+        let bundled_dir = resource_dir.join("bundled_plugins");
+        write_plugin(&install_dir, "antigravity-cli", "Antigravity CLI");
+        write_plugin(&bundled_dir, "antigravity", "Antigravity");
+        let history_dir = app_data_dir.join("plugins_data/antigravity-cli");
+        fs::create_dir_all(&history_dir).unwrap();
+        fs::write(history_dir.join("fixture"), "retained").unwrap();
+        let (_, plugins) = initialize_plugins(&app_data_dir, Some(&resource_dir));
+        assert_eq!(plugins.iter().map(|plugin| plugin.manifest.id.as_str()).collect::<Vec<_>>(), ["antigravity"]);
+        assert!(install_dir.join("antigravity-cli/plugin.js").exists());
+        assert_eq!(fs::read_to_string(history_dir.join("fixture")).unwrap(), "retained");
+        let discovered = discover_plugin_dirs(&app_data_dir, Some(&resource_dir));
+        assert_eq!(discovered.keys().map(String::as_str).collect::<Vec<_>>(), ["antigravity"]);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import type { UsageDailyRow } from "@/lib/usage-daily"
+import { conservativeTokenDisplayValue } from "@/lib/usage-history-summary"
 
 export type WeeklyRollupWindow = {
   /** Inclusive YYYY-MM-DD */
@@ -9,6 +10,7 @@ export type WeeklyRollupWindow = {
 export type WeeklyRollupTotals = {
   totalTokens: number
   costUsd: number
+  historyOverlap?: boolean
 }
 
 export type WeeklyRollupResult = {
@@ -72,10 +74,11 @@ function deltaPct(current: number, prior: number): number | null {
   return Math.round(((current - prior) / prior) * 100)
 }
 
-function formatTokenCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M tokens`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K tokens`
-  return `${n} tokens`
+function formatTokenCount(n: number, lowerBound = false): string {
+  n = conservativeTokenDisplayValue(n, lowerBound)
+  if (n >= 1_000_000) return `${(lowerBound ? Math.floor(n / 100_000) / 10 : n / 1_000_000).toFixed(1)}M tokens`
+  if (n >= 1_000) return `${(lowerBound ? Math.floor(n / 100) / 10 : n / 1_000).toFixed(1)}K tokens`
+  return `${lowerBound ? Math.floor(n) : n} tokens`
 }
 
 function formatDeltaPct(pct: number | null, priorLabel: string): string {
@@ -103,6 +106,7 @@ export function computeRollingRollup(
     if (inWindow(row.dayKey, currentWindow)) {
       current.totalTokens += tokens
       current.costUsd += cost
+      if (row.source === "antigravity_legacy_overlap") current.historyOverlap = true
       byNameCurrent.set(
         row.displayName,
         (byNameCurrent.get(row.displayName) ?? 0) + tokens,
@@ -110,6 +114,7 @@ export function computeRollingRollup(
     } else if (inWindow(row.dayKey, priorWindow)) {
       prior.totalTokens += tokens
       prior.costUsd += cost
+      if (row.source === "antigravity_legacy_overlap") prior.historyOverlap = true
     }
   }
 
@@ -131,8 +136,8 @@ export function computeRollingRollup(
     windowDays,
     current,
     prior,
-    tokenDeltaPct: deltaPct(current.totalTokens, prior.totalTokens),
-    costDeltaPct: deltaPct(current.costUsd, prior.costUsd),
+    tokenDeltaPct: current.historyOverlap || prior.historyOverlap ? null : deltaPct(current.totalTokens, prior.totalTokens),
+    costDeltaPct: current.historyOverlap || prior.historyOverlap ? null : deltaPct(current.costUsd, prior.costUsd),
     topContributors,
     currentWindow,
     priorWindow,
@@ -151,7 +156,7 @@ export function formatRollupSummary(rollup: WeeklyRollupResult): string {
   const label = rollup.windowDays === 7 ? "7d" : `${rollup.windowDays}d`
   const priorLabel = rollup.windowDays === 7 ? "7d" : `${rollup.windowDays}d`
 
-  const tokens = formatTokenCount(rollup.current.totalTokens)
+  const tokens = `${rollup.current.historyOverlap ? "≥" : ""}${formatTokenCount(rollup.current.totalTokens, rollup.current.historyOverlap === true)}`
   const tokenDelta = formatDeltaPct(rollup.tokenDeltaPct, priorLabel)
 
   let costPart = ""
@@ -160,7 +165,7 @@ export function formatRollupSummary(rollup: WeeklyRollupResult): string {
     costPart = ` · ~$${rollup.current.costUsd.toFixed(2)}${costDelta}`
   }
 
-  return `This ${label}: ${tokens}${tokenDelta}${costPart}`
+  return `This ${label}: ${tokens}${tokenDelta}${costPart}${rollup.current.historyOverlap ? " (overlapping history; cost uncertain)" : ""}`
 }
 
 /** @deprecated use formatRollupSummary */

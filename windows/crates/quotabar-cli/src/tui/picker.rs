@@ -37,6 +37,7 @@ pub fn run_provider_picker(
     candidate_indices: &[usize],
     shutdown: &Arc<AtomicBool>,
     config: &CliConfig,
+    combined_enabled: bool,
 ) -> Result<Vec<usize>> {
     let len_plugins = candidate_indices.len();
     if len_plugins == 0 {
@@ -44,7 +45,9 @@ pub fn run_provider_picker(
     }
 
     let continue_row = len_plugins; // cursor index for "Continue"
-    let mut selected: Vec<bool> = vec![true; len_plugins];
+    let mut selected: Vec<bool> = candidate_indices.iter().map(|&idx|
+        plugins[idx].manifest.id != "antigravity" || combined_enabled
+    ).collect();
     let mut cursor: usize = 0;
     // First visible provider index when the list is taller than the terminal.
     let mut scroll_top: usize = 0;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { UsageDailyRow } from "@/lib/usage-daily"
-import { summarizeUsageHistory } from "@/lib/usage-history-summary"
+import { summarizeUsageHistory, formatCompactTokens, conservativeTokenDisplayValue } from "@/lib/usage-history-summary"
 
 function row(dayKey: string, tokens: number, cost: number | null, instanceId = "claude"): UsageDailyRow {
   return {
@@ -142,4 +142,29 @@ it("excludes impossible retained calendar rows from all totals, matching the cha
   expect(summary.lifetime).toEqual({ cost: 3, tokens: 30, costKnown: true, costIncomplete: false, sinceDayKey: "2024-02-29" })
   expect(summary.days7).toEqual({ cost: 2, tokens: 20, costKnown: true, costIncomplete: false })
   expect(summary.days30).toEqual(summary.days7)
+})
+
+it("keeps overlap uncertainty separate from missing or lower-bound cost", () => {
+  const summary = summarizeUsageHistory([
+    {...row("2026-11-25", 255, 0.12, "antigravity"), source: "antigravity_legacy_overlap"},
+    row("2026-11-25", 50, 1, "claude"),
+  ], new Date(2026, 10, 25, 13))
+  expect(summary.today).toEqual({cost:1.12, tokens:305, costKnown:true, costIncomplete:false, historyOverlap:true})
+  expect(summary.providers.find(p => p.instanceId === "antigravity")?.historyOverlap).toBe(true)
+  expect(summary.providers.find(p => p.instanceId === "claude")?.historyOverlap).toBeUndefined()
+})
+
+it.each([[0,"0"],[999999,"999.9K"],[1049999,"1M"],[1050000,"1M"],[1099999,"1M"],[1999999,"1.9M"],[1099,"1K"],[1099999999,"1B"],[2147483647,"2.1B"]] as const)(
+  "floors lower-bound compact token count %s rather than overstating the proven amount", (value,expected) => {
+    expect(formatCompactTokens(value,true)).toBe(expected)
+  },
+)
+it("retains nearest rounding for ordinary exact observations", () => {
+  expect(formatCompactTokens(1099999)).toBe("1.1M")
+})
+
+it("conservatively clamps a projected unsafe lower-bound integer at the exact safe boundary", () => {
+  expect(conservativeTokenDisplayValue(Number.MAX_SAFE_INTEGER + 4,true)).toBe(Number.MAX_SAFE_INTEGER)
+  expect(conservativeTokenDisplayValue(0,true)).toBe(0)
+  expect(conservativeTokenDisplayValue(1099999,false)).toBe(1099999)
 })

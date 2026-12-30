@@ -297,3 +297,18 @@ it("uses the chart's actual calendar dates for every selection, including a shor
     }
   }
 })
+
+it("tracks differing Antigravity observations independently of token saturation and cost lower bounds", () => {
+  const timeline = buildTokenTimeline([
+    row("antigravity", "2026-12-11", 255, { source:"antigravity_legacy_overlap", costUsd:0.12 }),
+    row("claude", "2026-12-11", 50, { costUsd:1 }),
+  ], now, "All Time")
+  const span = tokenTimelineSpan(timeline, null)
+  expect(span.totalTokens).toBe(305)
+  expect(span.historyOverlap).toBe(true)
+  expect(span.saturated).toBe(false)
+  expect(span.costIsLowerBound).toBe(false)
+  expect(span.entries.find(e => e.id === "antigravity")?.historyOverlap).toBe(true)
+  expect(span.entries.find(e => e.id === "claude")?.historyOverlap).toBeUndefined()
+  expect(tokenTimelineSpan(timeline, timeline.buckets.length - 1).historyOverlap).toBe(true)
+})

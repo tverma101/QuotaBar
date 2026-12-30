@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke-test Antigravity CLI plugin (keyring + quota APIs). Run with QuotaBar dev app up for HTTP check.
+# Smoke-test the legacy CLI alias for combined public local history. No Google login or quota API.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLI="${ROOT}/target/debug/quotabar-cli"
@@ -13,6 +13,7 @@ echo "== quotabar-cli probe antigravity-cli =="
 "$CLI" probe antigravity-cli --json | python3 -c "
 import json, sys
 d = json.load(sys.stdin)[0]
+assert d.get('providerId') == 'antigravity', 'legacy alias must return canonical provider'
 err = next((l for l in d.get('lines', []) if l.get('label') == 'Error'), None)
 if err:
     print('FAIL:', err.get('text'))
