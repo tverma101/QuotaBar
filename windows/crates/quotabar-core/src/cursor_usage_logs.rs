@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Local, NaiveDate};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const CHARS_PER_TOKEN: u64 = 4;
 static FILE_CACHE: Mutex<Option<UsageFileCache<u64>>> = Mutex::new(None);
@@ -139,8 +139,53 @@ fn walk_transcripts_dir(dir: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<P
     }
 }
 
+/// Days already counted for each transcript. Transcript lines carry no time, so without this a
+/// chat resumed today would move all of its earlier text to today as well.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct TranscriptDays {
+    files: BTreeMap<String, BTreeMap<NaiveDate, u64>>,
+}
+
+impl TranscriptDays {
+    fn load(path: &Path) -> Self {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(error) => {
+                log::warn!("Cursor transcript days could not be read: {error}");
+                return Self::default();
+            }
+        };
+        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            log::warn!("Cursor transcript days are damaged, starting again: {error}");
+            Self::default()
+        })
+    }
+
+    /// Give growth to `day`. A shortened transcript gives tokens back from its newest day first.
+    fn update(&mut self, file: &str, day: NaiveDate, total: u64) -> &BTreeMap<NaiveDate, u64> {
+        let days = self.files.entry(file.to_string()).or_default();
+        let counted: u64 = days.values().sum();
+        if total > counted {
+            *days.entry(day).or_insert(0) += total - counted;
+        }
+        let mut extra = counted.saturating_sub(total);
+        while extra > 0
+            && let Some(mut newest) = days.last_entry()
+        {
+            let removed = extra.min(*newest.get());
+            *newest.get_mut() -= removed;
+            extra -= removed;
+            if *newest.get() == 0 {
+                newest.remove();
+            }
+        }
+        days
+    }
+}
+
 /// Aggregate estimated tokens per calendar day from transcript files modified on/after `since` (YYYYMMDD or YYYY-MM-DD).
-pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage>) {
+pub fn query_daily_since(since: &str, days_path: &Path) -> (CursorLogsStatus, Vec<CursorDailyUsage>) {
     let since_date = parse_since_day(since)
         .unwrap_or_else(|| Local::now().date_naive() - chrono::Duration::days(30));
 
@@ -148,12 +193,21 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
     let mut files = Vec::new();
     collect_transcript_jsonl(&projects, &mut files);
 
-    let mut by_day: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, u64> = BTreeMap::new();
     let mut guard = FILE_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = guard.get_or_insert_with(UsageFileCache::default);
     let mut scanned_paths = HashSet::new();
+    let saved_days = TranscriptDays::load(days_path);
+    let mut transcript_days = TranscriptDays::default();
+    // Keep resumed chats correct however long they were idle, and forget deleted ones.
+    for path in &files {
+        let key = path.to_string_lossy().to_string();
+        if let Some(days) = saved_days.files.get(&key) {
+            transcript_days.files.insert(key, days.clone());
+        }
+    }
     for path in files {
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
@@ -165,7 +219,8 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
         if file_day < since_date {
             continue;
         }
-        scanned_paths.insert(path.to_string_lossy().to_string());
+        let key = path.to_string_lossy().to_string();
+        scanned_paths.insert(key.clone());
         let tokens = cache
             .get_or_parse(&path, meta.len(), modified, || {
                 vec![estimate_tokens_in_jsonl(&path)]
@@ -176,7 +231,16 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
         if tokens == 0 {
             continue;
         }
-        *by_day.entry(file_day.to_string()).or_insert(0) += tokens;
+        for (day, tokens) in transcript_days.update(&key, file_day, tokens).range(since_date..) {
+            *by_day.entry(*day).or_insert(0) += tokens;
+        }
+    }
+    if transcript_days != saved_days
+        && let Err(error) = serde_json::to_vec(&transcript_days)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| crate::model_pricing::write_atomic(days_path, &bytes))
+    {
+        log::warn!("Cursor transcript days could not be saved: {error}");
     }
     cache.finish_scan(
         &scanned_paths,
@@ -191,7 +255,7 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
     let daily = by_day
         .into_iter()
         .map(|(date, total_tokens)| CursorDailyUsage {
-            date,
+            date: date.to_string(),
             total_tokens,
             is_estimated: true,
         })
@@ -366,6 +430,24 @@ mod tests {
     }
 
     #[test]
+    fn transcript_growth_counts_only_on_the_day_it_was_added() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let mut days = TranscriptDays::default();
+        days.update("chat", day(1), 100);
+        // Reopened without new text, then continued two days later.
+        assert_eq!(days.update("chat", day(2), 100), &BTreeMap::from([(day(1), 100)]));
+        let expected = BTreeMap::from([(day(1), 100), (day(3), 40)]);
+        assert_eq!(days.update("chat", day(3), 140), &expected);
+        assert_eq!(days.update("chat", day(4), 90), &BTreeMap::from([(day(1), 90)]));
+        let file = tempfile::tempdir().unwrap();
+        let path = file.path().join("new/days.json");
+        crate::model_pricing::write_atomic(&path, &serde_json::to_vec(&days).unwrap()).unwrap();
+        assert_eq!(TranscriptDays::load(&path), days);
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(TranscriptDays::load(&path), TranscriptDays::default());
+    }
+
+    #[test]
     fn estimates_tokens_from_transcript_jsonl() {
         let dir = tempfile::tempdir().expect("tempdir");
         let projects = dir
@@ -391,7 +473,8 @@ mod tests {
         }
 
         let since = yyyymmdd(Local::now().date_naive() - chrono::Duration::days(1));
-        let (status, daily) = query_daily_since(&since);
+        let days_path = dir.path().join("days.json");
+        let (status, daily) = query_daily_since(&since, &days_path);
         assert_eq!(status, CursorLogsStatus::Ok);
         assert_eq!(daily.len(), 1);
         assert_eq!(daily[0].total_tokens, 10);
@@ -406,8 +489,18 @@ mod tests {
             .unwrap()
             .set_modified(late.into())
             .expect("set mtime");
-        let (_, daily) = query_daily_since(&since);
+        let (_, daily) = query_daily_since(&since, &dir.path().join("fresh.json"));
         assert_eq!(daily[0].date, late.date_naive().to_string());
+
+        // Continue the same chat today: yesterday keeps its tokens and today gets only the new text.
+        let (_, _) = query_daily_since(&since, &dir.path().join("late.json"));
+        let mut f = std::fs::File::options().append(true).open(&jsonl).unwrap();
+        writeln!(f, r#"{{"message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#, "b".repeat(20)).unwrap();
+        f.set_modified(SystemTime::now()).unwrap();
+        drop(f);
+        let (_, daily) = query_daily_since(&since, &dir.path().join("late.json"));
+        let totals: Vec<_> = daily.iter().map(|day| day.total_tokens).collect();
+        assert_eq!(totals, [10, 5]);
 
         // SAFETY: test-only env restore; single-threaded test.
         unsafe {

@@ -1,3 +1,4 @@
+import { useSettingsSaveStore } from "@/stores/settings-save-store"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   DEFAULT_AUTO_UPDATE_INTERVAL,
@@ -60,6 +61,7 @@ import {
   migrateLegacyModernPlacement,
   migrateLegacyTraySettings,
   migrateWindsurfToDevin,
+  migrateAntigravitySettings,
   loadThemeMode,
   loadReduceAnimations,
   normalizePluginSettings,
@@ -216,9 +218,13 @@ describe("settings", () => {
     await Promise.resolve()
     expect(storeSaveMock).toHaveBeenCalledTimes(1)
     expect(storeState.has("themeMode")).toBe(false)
+    const reported: boolean[] = []
+    const stop = useSettingsSaveStore.subscribe((state) => reported.push(state.failed))
     rejectSave(new Error("disk full"))
     await failed
     await independent
+    await vi.waitFor(() => expect(reported).toEqual([true, false]))
+    stop()
     expect(flushes.every((flush) => flush.plugins === previous)).toBe(true)
     expect(flushes.at(-1)).toMatchObject({ plugins: previous, themeMode: "dark" })
   })
@@ -321,6 +327,21 @@ describe("settings", () => {
     expect((await loadPluginSettings()).trayLines).toEqual({ codex: ["Weekly"] })
     await savePluginSettings(previous)
     expect((await loadPluginSettings()).trayLines).toEqual({})
+  })
+
+  it("combines the Antigravity cards while a legacy dashboard selection is still waiting to be imported", async () => {
+    const id = metricId("antigravity-cli", "Session")
+    storeState.set("plugins", { order: ["antigravity-cli"], disabled: [] })
+    storeState.set("modernLayout", {
+      ...EMPTY_MODERN_LAYOUT, initialized: true, providerOrder: ["antigravity-cli"], placedMetricIds: [id], pinnedMetricIds: [id],
+    })
+    const layout = await loadModernLayout()
+    expect(layout.providerOrder).toEqual(["antigravity"])
+    expect(layout.pinnedMetricIds).toEqual([metricId("antigravity", "Session")])
+    // The one-time import was consumed and must not come back with the combined layout.
+    expect(layout.placedMetricIds).toEqual([])
+    expect(storeState.get("modernLayout")).toMatchObject({ placedMetricIds: [], providerOrder: ["antigravity"] })
+    expect((await loadPluginSettings()).trayLines).toEqual({ "antigravity-cli": ["Session"] })
   })
 
   it("ordinary layout saves keep an unconsumed legacy marker until plugin settings are saved", async () => {
@@ -1209,4 +1230,88 @@ describe("settings", () => {
     await retireProviderInstanceId("claude:work")
     await expect(loadRetiredProviderInstanceIds()).resolves.toEqual(["claude:work"])
   })
+})
+
+
+describe("Antigravity combined provider migration", () => {
+  const plugins = [{ id: "antigravity", name: "Antigravity", iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] }]
+  it.each([
+    [["antigravity-cli"], [], true],
+    [["antigravity", "antigravity-cli"], [], true],
+    [["antigravity", "antigravity-cli"], ["antigravity"], true],
+    [["antigravity", "antigravity-cli"], ["antigravity", "antigravity-cli"], false],
+    [["antigravity-cli"], ["antigravity-cli"], false],
+  ] as const)("preserves legacy enabled state %j %j", (order, disabled, enabled) => {
+    const old = { order: [...order], disabled: [...disabled], trayLines: { "antigravity-cli": ["Today"] }, providerLabels: { "antigravity-cli": "Local history" } }
+    const result = normalizePluginSettings(old, plugins)
+    expect(result.order).toEqual(["antigravity"])
+    expect(!result.disabled.includes("antigravity")).toBe(enabled)
+    expect(result.trayLines?.antigravity).toEqual(["Today"])
+    expect(result.providerLabels?.antigravity).toBe("Local history")
+    expect(result.antigravityLegacySettings).toEqual(old)
+    const disabledAfterMigration = { ...result, disabled: ["antigravity"] }
+    expect(normalizePluginSettings(disabledAfterMigration, plugins).disabled).toEqual(["antigravity"])
+  })
+  it("leaves first-install defaults untouched", () => {
+    const current = { order: [], disabled: [] }
+    expect(migrateAntigravitySettings(current, plugins)).toBe(current)
+    expect(normalizePluginSettings(current, plugins).disabled).toEqual(["antigravity"])
+  })
+})
+
+it("does not restore saved retired CLI extra account records as active or re-enable the combined card", () => {
+  const plugins = [{ id: "antigravity", name: "Antigravity", iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] }]
+  const old = {order:["antigravity-cli", "antigravity-cli:work"], disabled:["antigravity-cli"],
+    providerInstances: {"antigravity-cli:work":{baseProviderId:"antigravity-cli",label:"Work"}}}
+  const merged = normalizePluginSettings(old, plugins)
+  const reloaded = mergeStoredProviderAccounts(merged, [
+    {instanceId:"antigravity-cli:work",baseProviderId:"antigravity-cli",label:"Work"}
+  ], plugins)
+  expect(reloaded.order).toEqual(["antigravity"])
+  expect(reloaded.disabled).toEqual(["antigravity"])
+  expect(reloaded.providerInstances).toEqual({})
+  expect(reloaded.antigravityLegacySettings?.providerInstances).toEqual(old.providerInstances)
+})
+
+it("retires canonical extra accounts without enabling a disabled combined base", () => {
+  const plugins = [{ id:"antigravity", name:"Antigravity", iconUrl:"", iconFilePath:"", lines:[], primaryCandidates:[] }]
+  const old = {order:["antigravity", "antigravity:work"], disabled:["antigravity"],
+    providerInstances:{"antigravity:work":{baseProviderId:"antigravity",label:"Work"}}}
+  const normalized = normalizePluginSettings(old,plugins)
+  expect(normalized.order).toEqual(["antigravity"])
+  expect(normalized.disabled).toEqual(["antigravity"])
+  expect(normalized.providerInstances).toEqual({})
+  expect(normalized.antigravityLegacySettings?.providerInstances).toEqual(old.providerInstances)
+})
+
+it("persistently backs up old hidden CLI layout and never restores it after a newer canonical choice", async () => {
+  storeState.clear()
+  const plugins = [{id:"antigravity",name:"Antigravity",iconUrl:"",iconFilePath:"",lines:[],primaryCandidates:[]}]
+  const originalSettings = {order:["antigravity","antigravity-cli"],disabled:["antigravity"]}
+  const originalLayout = {providerOrder:["antigravity","antigravity-cli"],hiddenTrayProviderIds:["antigravity-cli"],
+    metricOrderByProvider:{"antigravity-cli":["antigravity-cli::Today"]},initialized:true}
+  storeState.set("plugins", originalSettings)
+  storeState.set("modernLayout", originalLayout)
+  const normalized = normalizePluginSettings(await loadPluginSettings(),plugins)
+  await savePluginSettings(normalized)
+  expect(normalizePluginSettings(await loadPluginSettings(),plugins).disabled).toEqual([])
+  const layout = await loadModernLayout()
+  expect(layout.hiddenTrayProviderIds).toEqual(["antigravity"])
+  expect(storeState.get("antigravityLegacyModernLayout")).toEqual(originalLayout)
+  expect((await loadPluginSettings()).antigravityLegacySettings?.order).toEqual(originalSettings.order)
+  await savePluginSettings({...normalized,disabled:["antigravity"]})
+  await saveModernLayout({...layout,hiddenTrayProviderIds:[]})
+  expect((await loadModernLayout()).hiddenTrayProviderIds).toEqual([])
+  expect(storeState.get("antigravityLegacyModernLayout")).toEqual(originalLayout)
+  expect(normalizePluginSettings(await loadPluginSettings(),plugins).disabled).toEqual(["antigravity"])
+})
+
+it.each(["antigravity:work", "antigravity-cli:work"])("extra-only legacy settings %s never activate the base", id => {
+  const plugins = [{id:"antigravity",name:"Antigravity",iconUrl:"",iconFilePath:"",lines:[],primaryCandidates:[]}]
+  const old = {order:[id],disabled:[],providerInstances:{[id]:{baseProviderId:id.split(":")[0],label:"Work"}}}
+  const migrated = normalizePluginSettings(old,plugins)
+  expect(migrated.order).toEqual(["antigravity"])
+  expect(migrated.disabled).toEqual(["antigravity"])
+  expect(migrated.providerInstances).toEqual({})
+  expect(migrated.antigravityLegacySettings?.providerInstances).toEqual(old.providerInstances)
 })

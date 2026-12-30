@@ -6,6 +6,7 @@ import {
   countPinsForProvider,
   migrateModernPlacedToTrayLines,
   normalizeModernLayout,
+  migrateCombinedAntigravityLayout,
   pinnedIdsFromTrayLines,
   placedIdsFromPluginSettings,
   providerOrderFromPluginSettings,
@@ -228,4 +229,51 @@ describe("classic ↔ modern dashboard sync", () => {
       metricId("cursor-nightly", "Other Models"),
     ])
   })
+})
+
+it("migrates only base Antigravity CLI layout IDs once, retaining canonical conflicts", () => {
+  const original = normalizeModernLayout({
+    providerOrder: ["codex", "antigravity-cli", "antigravity"],
+    placedMetricIds: ["antigravity-cli::Today", "antigravity::Today", "antigravity-cli:work::Today"],
+    pinnedMetricIds: ["antigravity-cli::Today", "antigravity::Today", "antigravity-cli::Yesterday", "antigravity::Last 30 Days"],
+    metricOrderByProvider: { "antigravity-cli": ["antigravity-cli::Today"], antigravity: ["antigravity::Yesterday"] },
+    trayFocusProviderId: "antigravity-cli",
+    onDemandOverrides: { "antigravity-cli::Today": true, "antigravity::Today": false },
+    hiddenTrayProviderIds: ["antigravity-cli"],
+    initialized: true,
+  })
+  const migrated = migrateCombinedAntigravityLayout(original)
+  expect(migrated.providerOrder).toEqual(["codex", "antigravity"])
+  expect(migrated.placedMetricIds).toEqual(["antigravity::Today"])
+  expect(migrated.pinnedMetricIds).toEqual(["antigravity::Today", "antigravity::Yesterday"])
+  expect(migrated.metricOrderByProvider.antigravity).toEqual(["antigravity::Yesterday", "antigravity::Today"])
+  expect(migrated.trayFocusProviderId).toBe("antigravity")
+  expect(migrated.onDemandOverrides["antigravity::Today"]).toBe(false)
+  expect(migrated.hiddenTrayProviderIds).toEqual([])
+  expect(migrateCombinedAntigravityLayout(migrated)).toBe(migrated)
+})
+
+it("removes a retired extra-only layout without assigning its metrics to the base card", () => {
+  const original = normalizeModernLayout({ providerOrder:["antigravity-cli:work"], placedMetricIds:["antigravity-cli:work::Today"],
+    trayFocusProviderId:"antigravity-cli:work", pinnedMetricIds:["antigravity-cli:work::Today"] })
+  const migrated = migrateCombinedAntigravityLayout(original)
+  expect(migrated.providerOrder).toEqual([])
+  expect(migrated.placedMetricIds).toEqual([])
+  expect(migrated.pinnedMetricIds).toEqual([])
+  expect(migrated.trayFocusProviderId).toBeNull()
+  expect(original.placedMetricIds).toEqual(["antigravity-cli:work::Today"])
+})
+
+it("preserves hidden tray and metric preferences from the only previously enabled CLI card", () => {
+  const original = normalizeModernLayout({
+    providerOrder:["antigravity","antigravity-cli"],
+    hiddenTrayProviderIds:["antigravity-cli"],
+    metricOrderByProvider:{antigravity:["antigravity::Today"], "antigravity-cli":["antigravity-cli::Yesterday"]},
+    onDemandOverrides:{"antigravity::Today":false,"antigravity-cli::Today":true},
+  })
+  const migrated = migrateCombinedAntigravityLayout(original, true)
+  expect(migrated.hiddenTrayProviderIds).toEqual(["antigravity"])
+  expect(migrated.metricOrderByProvider.antigravity).toEqual(["antigravity::Yesterday","antigravity::Today"])
+  expect(migrated.onDemandOverrides["antigravity::Today"]).toBe(true)
+  expect(migrateCombinedAntigravityLayout(migrated,true)).toBe(migrated)
 })

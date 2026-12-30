@@ -11,11 +11,12 @@ pub(super) static UPSERT: LazyLock<String> = LazyLock::new(|| {
     // row, so repricing may move cost down. Cursor billing is re-read from the server, so an
     // equally complete billing row is a correction and may move a day down.
     //
-    // Cursor emits transcript estimates before it tries the billing export.
-    // A billed day always stays intact when only an estimate arrives.
+    // Cursor emits transcript estimates before it tries the dashboard export.
+    // Both export kinds (and legacy exports whose provenance is unknown) survive a
+    // transcript-only refresh. Equally complete new exports can correct a day.
     let replaces = "((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
             >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL)
-        AND (excluded.source = 'cursor_billing'
+        AND (excluded.source IN ('cursor_billing', 'cursor_billing_csv', 'cursor_events')
             OR COALESCE(excluded.total_tokens, 0) >= COALESCE(usage_daily.total_tokens, 0)))";
     let value = |column: &str| {
         format!(
@@ -31,6 +32,18 @@ pub(super) static UPSERT: LazyLock<String> = LazyLock::new(|| {
                 THEN excluded.{column} ELSE usage_daily.{column} END"
         )
     };
+    // The source must describe the cost which survives the merge, even if the
+    // incoming projection is too partial to replace tokens but fills a cost gap.
+    // Otherwise an estimated cost can inherit a stale confirmed-billing label.
+    let cost_source = format!(
+        "CASE
+            WHEN excluded.cost_usd IS NOT NULL
+                AND (usage_daily.cost_usd IS NULL OR {replaces})
+                THEN excluded.source
+            WHEN usage_daily.cost_usd IS NOT NULL THEN usage_daily.source
+            WHEN {replaces} THEN excluded.source
+            ELSE usage_daily.source END"
+    );
     // Keep an existing breakdown when a client sends the same measurements
     // without model metadata. A different total or a billing correction invalidates it.
     let same_measurement = "excluded.total_tokens IS usage_daily.total_tokens
@@ -42,7 +55,7 @@ pub(super) static UPSERT: LazyLock<String> = LazyLock::new(|| {
         ("input_tokens", value("input_tokens")),
         ("output_tokens", value("output_tokens")),
         ("cost_usd", value("cost_usd")),
-        ("source", label("source")),
+        ("source", cost_source),
         ("models_json", format!("CASE
             WHEN NOT {replaces} THEN usage_daily.models_json
             WHEN excluded.models_json IS NOT NULL THEN excluded.models_json
@@ -73,7 +86,8 @@ pub(super) static UPSERT: LazyLock<String> = LazyLock::new(|| {
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         ON CONFLICT(instance_id, day_key) DO UPDATE SET
             {assignments}, ingested_at_ms = excluded.ingested_at_ms
-        WHERE (usage_daily.source != 'cursor_billing' OR excluded.source != 'cursor_transcripts')
+        WHERE (usage_daily.source NOT IN ('cursor_billing', 'cursor_billing_csv', 'cursor_events')
+                OR excluded.source != 'cursor_transcripts')
             AND ({changes})"
     )
 });

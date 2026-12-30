@@ -165,7 +165,7 @@ pub(super) fn load_cache(directory: &Path) -> Catalog {
     }
 }
 
-pub(super) fn write_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let result = (|| -> anyhow::Result<()> {

@@ -2499,7 +2499,7 @@ describe("cursor plugin", () => {
       expect(ctx.host.cursorUsageExport.queryDaily).toHaveBeenCalledTimes(1)
       expect(ctx.host.cursorUsageExport.queryMtd).toHaveBeenCalledTimes(1)
       expect(result.lines.find(line => line.label === "MTD usage")).toBeTruthy()
-      expect(payloads.filter(row => row.source === "cursor_billing")).toEqual([expect.objectContaining({ daily: [billing] })])
+      expect(payloads.filter(row => row.source === "cursor_billing_csv")).toEqual([expect.objectContaining({ daily: [billing] })])
       if (extra) {
         expect(ctx.host.cursorLogs.queryDaily).not.toHaveBeenCalled()
         expect(payloads.some(row => row.source === "cursor_transcripts")).toBe(false)
@@ -2719,15 +2719,20 @@ describe("cursor plugin", () => {
       expect(result.lines.some((l) => l.label === "Last 30 Days")).toBe(false)
     })
 
-    it("still ingests into usageDaily for the activity chart alongside the new cost lines", async () => {
+    it.each([
+      ["csv", "cursor_billing_csv"],
+      ["events", "cursor_events"],
+      [undefined, "cursor_billing"],
+    ])("persists the daily export's %s provenance", async (source, retainedSource) => {
       const ctx = makeCtx()
-      setupProbe(ctx, [{ date: ymd(0), totalTokens: 100, inputTokens: 90, outputTokens: 10, costUsd: 1.5 }])
+      const daily = [{ date: ymd(0), totalTokens: 100, inputTokens: 90, outputTokens: 10, costUsd: 1.5 }]
+      setupProbe(ctx, daily, source)
 
       const plugin = await loadPlugin()
       plugin.probe(ctx)
 
       expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(
-        expect.objectContaining({ source: "cursor_billing" })
+        expect.objectContaining({ source: retainedSource, daily })
       )
     })
 

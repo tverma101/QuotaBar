@@ -1,7 +1,7 @@
 import { foldFamilies, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
 import type { MetricLine, ModelSpendBreakdown, PluginOutput } from "@/lib/plugin-types"
-import { isSaturatedTokenCount, type UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, isSaturatedTokenCount, type UsageDailyRow } from "@/lib/usage-daily"
 import { retainedSpendDays, type SpendPeriod } from "@/lib/spend-periods"
 
 export const TOTAL_SPEND_PERIODS = ["Today", "Yesterday", "Last 30 Days"] as const
@@ -148,7 +148,7 @@ function retainedSpendSlices(
     if (costKnown) {
       slice.amountUSD += Math.max(0, row.costUsd ?? 0)
       slice.costKnown = true
-      slice.estimated ||= row.source !== "cursor_billing"
+      slice.estimated ||= isEstimatedUsageCost(row)
     }
     slice.tokenCount += tokens
     slice.tokensLowerBound ||= row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || isSaturatedTokenCount(slice.tokenCount)
@@ -283,6 +283,7 @@ export function sumAmounts(amounts: SpendAmount[]): SpendAmount {
   return {
     value: known.reduce((sum, amount) => sum + amount.value, 0),
     lowerBound: known.some((amount) => amount.lowerBound),
+    ...(known.some(amount => amount.uncertain) ? { uncertain: true } : {}),
   }
 }
 
