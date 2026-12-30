@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 const ORBS = [
@@ -19,14 +19,22 @@ const ORBS = [
 export function MotionField() {
   const reduce = useAppPreferencesStore((s) => s.reduceAnimations)
   const [shock, setShock] = useState(false)
+  const shockTimer = useRef<number | null>(null)
 
   useEffect(() => {
     const onShock = () => {
       setShock(true)
-      window.setTimeout(() => setShock(false), 750)
+      if (shockTimer.current != null) window.clearTimeout(shockTimer.current)
+      shockTimer.current = window.setTimeout(() => {
+        shockTimer.current = null
+        setShock(false)
+      }, 750)
     }
     window.addEventListener("quotabar:motion-shock", onShock)
-    return () => window.removeEventListener("quotabar:motion-shock", onShock)
+    return () => {
+      window.removeEventListener("quotabar:motion-shock", onShock)
+      if (shockTimer.current != null) window.clearTimeout(shockTimer.current)
+    }
   }, [])
 
   if (reduce) return null

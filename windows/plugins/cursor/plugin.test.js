@@ -71,6 +71,24 @@ describe("cursor plugin", () => {
     expect(result.lines.some((line) => line.label === "Requests")).toBe(true)
   })
 
+  it("shows usage saved on this computer when the sign-in is unavailable", async () => {
+    const ctx = makeCtx()
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "cursor-safe-storage:v1:AAAA" }]))
+    const d = new Date()
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+    const daily = [{ date: today, totalTokens: 4000, inputTokens: 3000, outputTokens: 1000, costUsd: 1.5 }]
+    ctx.host.cursorLogs.queryDaily = vi.fn((opts) =>
+      opts.saved ? { status: "ok", data: { daily } } : { status: "no_data", data: { daily: [] } })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+
+    expect(result.warning).toContain("Showing local usage only.")
+    expect(result.lines.find((line) => line.label === "Today").value).toBe("$1.50 · 4k tokens")
+    expect(result.lines.find((line) => line.label === "Activity trend").points[0].valueLabel).toBe("4k tok")
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "local_logs", daily }))
+  })
+
   it("throws when no token", async () => {
     const ctx = makeCtx()
     ctx.host.sqlite.query.mockReturnValue(JSON.stringify([]))

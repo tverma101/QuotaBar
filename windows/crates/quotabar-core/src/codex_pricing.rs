@@ -14,15 +14,33 @@ pub struct CodexCostInput<'a> {
     pub is_ultrafast: bool,
 }
 
-fn dated_base_model(model: &str) -> String {
-    let re_ymd = regex_lite::Regex::new(r"-\d{4}-\d{2}-\d{2}$").expect("ymd");
-    let re_ymd8 = regex_lite::Regex::new(r"-\d{8}$").expect("ymd8");
-    let s = re_ymd.replace(model, "");
-    re_ymd8.replace(&s, "").into_owned()
+fn all_ascii_digits(bytes: &[u8]) -> bool {
+    bytes.iter().all(u8::is_ascii_digit)
+}
+
+/// Trim a trailing `-YYYY-MM-DD` or `-YYYYMMDD` release date without allocating
+/// or compiling a regex on every priced event.
+fn strip_dated_suffix(model: &str) -> &str {
+    let bytes = model.as_bytes();
+    let mut end = bytes.len();
+    if end >= 11
+        && bytes[end - 11] == b'-'
+        && all_ascii_digits(&bytes[end - 10..end - 6])
+        && bytes[end - 6] == b'-'
+        && all_ascii_digits(&bytes[end - 5..end - 3])
+        && bytes[end - 3] == b'-'
+        && all_ascii_digits(&bytes[end - 2..end])
+    {
+        end -= 11;
+    }
+    if end >= 9 && bytes[end - 9] == b'-' && all_ascii_digits(&bytes[end - 8..end]) {
+        end -= 9;
+    }
+    &model[..end]
 }
 
 fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
-    match dated_base_model(model).as_str() {
+    match strip_dated_suffix(model) {
         "gpt-5.5" | "gpt-5.5-pro" => 2.5,
         "gpt-5.4" | "gpt-5.4-pro" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna"
         | "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6-sol" | "gpt-6-luna" => 2.0,
@@ -37,7 +55,7 @@ const GPT62_ULTRAFAST_PROMOTION_END: i64 = 1_803_888_000;
 /// Ultrafast multipliers from https://developers.openai.com/api/docs/pricing. Rows without a
 /// timestamp use the price in force today.
 fn codex_ultrafast_multiplier(model: &str, timestamp: Option<DateTime<Utc>>) -> Option<f64> {
-    match dated_base_model(model).as_str() {
+    match strip_dated_suffix(model) {
         "gpt-6.1-sol" | "gpt-6-astra" => Some(6.0),
         "gpt-6.2-sol" | "gpt-6.2-astra" => {
             let at = timestamp.unwrap_or_else(Utc::now).timestamp();
@@ -49,13 +67,13 @@ fn codex_ultrafast_multiplier(model: &str, timestamp: Option<DateTime<Utc>>) -> 
 
 fn codex_model_has_no_cache_discount(model: &str) -> bool {
     matches!(
-        dated_base_model(model).as_str(),
+        strip_dated_suffix(model),
         "gpt-5.4-pro" | "gpt-5.5-pro"
     )
 }
 
 fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
-    match dated_base_model(model).as_str() {
+    match strip_dated_suffix(model) {
         "gpt-5.4" => Some((5.0, 22.5, 0.5)),
         "gpt-5.4-pro" => Some((60.0, 270.0, 60.0)),
         "gpt-5.5" => Some((10.0, 45.0, 1.0)),
@@ -121,12 +139,12 @@ pub fn estimated_cost_dollars_at(
     };
     rates.fast_multiplier = ultrafast.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
 
-    let non_cached = (event.input - event.cached).max(0);
+    let non_cached = event.input.saturating_sub(event.cached).max(0);
     let tokens = TokenBreakdown {
         input: non_cached,
         cache_write5m: 0,
         cache_write1h: 0,
-        cache_read: event.cached,
+        cache_read: event.cached.max(0),
         output: event.output,
         is_fast: applies_codex_fast,
     };
@@ -139,6 +157,18 @@ mod tests {
     use crate::model_pricing::ModelPricing;
 
     #[test]
+    fn dated_model_suffixes_strip_like_the_previous_regexes() {
+        assert_eq!(strip_dated_suffix("gpt-5.4-2026-03-05"), "gpt-5.4");
+        assert_eq!(strip_dated_suffix("gpt-5.4-20260305"), "gpt-5.4");
+        assert_eq!(strip_dated_suffix("gpt-5.4"), "gpt-5.4");
+        assert_eq!(strip_dated_suffix("gpt-5.4-2026-03-0"), "gpt-5.4-2026-03-0");
+        assert_eq!(
+            strip_dated_suffix("gpt-5.4-2026-03-05-20260306"),
+            "gpt-5.4-2026-03-05"
+        );
+    }
+
+    #[test]
     fn fast_alias_unwraps_base_rates() {
         let pricing = ModelPricing::from_bundled();
         let cost = estimated_cost_dollars(
@@ -148,6 +178,23 @@ mod tests {
                 input: 1_000,
                 cached: 0,
                 output: 100,
+                is_fast: false,
+                is_ultrafast: false,
+            },
+        );
+        assert!(cost.is_some());
+    }
+
+    #[test]
+    fn extreme_token_counts_saturate_without_panicking() {
+        let pricing = ModelPricing::from_bundled();
+        let cost = estimated_cost_dollars(
+            &pricing,
+            &CodexCostInput {
+                model: "gpt-5.5",
+                input: i32::MAX,
+                cached: i32::MAX,
+                output: i32::MAX,
                 is_fast: false,
                 is_ultrafast: false,
             },

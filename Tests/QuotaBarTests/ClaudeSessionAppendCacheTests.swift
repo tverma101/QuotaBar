@@ -18,7 +18,7 @@ final class ClaudeSessionAppendCacheTests: XCTestCase {
 
     override func tearDownWithError() throws {
         // Trash instead of delete: the scratch directory stays recoverable until the OS empties it.
-        try? FileManager.default.trashItem(at: directory, resultingItemURL: nil)
+        try? FileManager.default.removeItem(at: directory)
         directory = nil
     }
 

@@ -219,6 +219,22 @@ fn file_modified_utc(path: &Path) -> DateTime<Utc> {
 }
 
 fn collect_files_with_extension(dir: &Path, ext: &str, out: &mut Vec<DiscoveredFile>) {
+    let mut seen = HashSet::new();
+    collect_files_with_extension_inner(dir, ext, &mut seen, out);
+}
+
+fn collect_files_with_extension_inner(
+    dir: &Path,
+    ext: &str,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<DiscoveredFile>,
+) {
+    // Linked folders are followed once, so a Windows junction or symlink loop
+    // cannot recurse forever. If canonicalizing fails, still try the directory.
+    let real = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !seen.insert(real) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -231,7 +247,7 @@ fn collect_files_with_extension(dir: &Path, ext: &str, out: &mut Vec<DiscoveredF
         }
         let path = entry.path();
         if ft.is_dir() {
-            collect_files_with_extension(&path, ext, out);
+            collect_files_with_extension_inner(&path, ext, seen, out);
         } else if ft.is_file()
             && path.extension().and_then(|e| e.to_str()) == Some(ext)
         {
@@ -408,28 +424,7 @@ fn aggregate_entries<'a>(
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    #[derive(Default)]
-    struct DayAcc {
-        input: i64,
-        output: i64,
-        cache_write: i64,
-        cache_read: i64,
-        cost: f64,
-        has_cost: bool,
-        models: BTreeMap<String, ModelAcc>,
-    }
-
-    #[derive(Default)]
-    struct ModelAcc {
-        input: i64,
-        output: i64,
-        cache_write: i64,
-        cache_read: i64,
-        cost: f64,
-        has_cost: bool,
-    }
-
-    let mut by_day: BTreeMap<NaiveDate, DayAcc> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, DailyUsageRow> = BTreeMap::new();
     let mut seen_ids: HashSet<&str> = HashSet::new();
     // Large local histories repeat one model thousands of times. Canonical alias matching walks
     // regex rules and price resolution locks the shared catalog cache; memoize both per scan.
@@ -500,77 +495,15 @@ fn aggregate_entries<'a>(
             }
         };
 
-        let day = by_day.entry(day_key).or_default();
-        let cache_w = i64::from(entry.tokens.cache_write5m) + i64::from(entry.tokens.cache_write1h);
-        day.input += i64::from(entry.tokens.input);
-        day.output += i64::from(entry.tokens.output);
-        day.cache_write += cache_w;
-        day.cache_read += i64::from(entry.tokens.cache_read);
-        if let Some(c) = entry_cost.filter(|v| v.is_finite() && *v >= 0.0) {
-            day.cost += c;
-            day.has_cost = true;
-        }
-
-        if !day.models.contains_key(model_name) {
-            day.models.insert(model_name.to_string(), ModelAcc::default());
-        }
-        let m = day.models.get_mut(model_name).expect("model accumulator inserted");
-        m.input += i64::from(entry.tokens.input);
-        m.output += i64::from(entry.tokens.output);
-        m.cache_write += cache_w;
-        m.cache_read += i64::from(entry.tokens.cache_read);
-        if let Some(c) = entry_cost.filter(|v| v.is_finite() && *v >= 0.0) {
-            m.cost += c;
-            m.has_cost = true;
-        }
+        let day = by_day.entry(day_key).or_insert_with_key(|date| DailyUsageRow {
+            date: date.format("%Y-%m-%d").to_string(),
+            ..Default::default()
+        });
+        let cost = entry_cost.filter(|value| value.is_finite() && *value >= 0.0);
+        day.record(model_name, ModelDayUsage::from_tokens(&entry.tokens, cost));
     }
 
-    by_day
-        .into_iter()
-        .rev()
-        .map(|(day_date, day)| {
-            let date = day_date.format("%Y-%m-%d").to_string();
-            let input_tokens = bounded_token_count(day.input);
-            let output_tokens = bounded_token_count(day.output);
-            let cache_creation_tokens = bounded_token_count(day.cache_write);
-            let cache_read_tokens = bounded_token_count(day.cache_read);
-            let total_tokens = bounded_token_count(
-                day.input + day.output + day.cache_write + day.cache_read,
-            );
-            let total_cost = day.has_cost.then_some(day.cost);
-            let models = day
-                .models
-                .into_iter()
-                .map(|(name, m)| {
-                    let mt = bounded_token_count(
-                        m.input + m.output + m.cache_write + m.cache_read,
-                    );
-                    (
-                        name,
-                        ModelDayUsage {
-                            input_tokens: bounded_token_count(m.input),
-                            output_tokens: bounded_token_count(m.output),
-                            cache_creation_tokens: bounded_token_count(m.cache_write),
-                            cache_read_tokens: bounded_token_count(m.cache_read),
-                            total_tokens: mt,
-                            total_cost: m.has_cost.then_some(m.cost),
-                        },
-                    )
-                })
-                .collect();
-            DailyUsageRow {
-                date,
-                input_tokens,
-                output_tokens,
-                cache_creation_tokens,
-                cache_read_tokens,
-                total_tokens,
-                total_cost,
-                cost_usd: total_cost,
-                models,
-            }
-        })
-        .collect()
+    by_day.into_values().rev().collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -2190,8 +2123,8 @@ mod tests {
         );
         assert_eq!(cold_rows.len(), warm_rows.len());
         assert_eq!(
-            cold_rows.iter().map(|row| row.total_tokens).sum::<i32>(),
-            warm_rows.iter().map(|row| row.total_tokens).sum::<i32>()
+            cold_rows.iter().map(|row| row.total_tokens).sum::<i64>(),
+            warm_rows.iter().map(|row| row.total_tokens).sum::<i64>()
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3075,14 +3008,15 @@ mod tests {
             &cache,
         );
         let elapsed = start.elapsed();
-        let total: i32 = rows.iter().map(|row| row.total_tokens).sum();
+        let total: i64 = rows.iter().map(|row| row.total_tokens).sum();
+        println!("opencode seconds-scale cold scan over 60010 rows: {elapsed:?} total_tokens={total}");
         assert_eq!(total, 120);
         let start = std::time::Instant::now();
         for _ in 0..20 {
             let warm = scan_opencode_with_cache(
                 std::slice::from_ref(&dir), since_local_midnight(7), &pricing, &cache,
             );
-            assert_eq!(warm.iter().map(|row| row.total_tokens).sum::<i32>(), total);
+            assert_eq!(warm.iter().map(|row| row.total_tokens).sum::<i64>(), total);
         }
         let warm = start.elapsed() / 20;
         println!("opencode seconds-scale 60010 rows cold={elapsed:?} warm_mean={warm:?} total_tokens={total}");

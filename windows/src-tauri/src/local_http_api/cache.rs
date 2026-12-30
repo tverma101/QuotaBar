@@ -1,6 +1,6 @@
 use crate::plugin_engine::runtime::PluginOutput;
 pub(super) use quotabar_core::usage_snapshot::CachedPluginSnapshot;
-use quotabar_core::usage_snapshot::{CACHE_FILE_NAME, PluginSelection, UsageApiCacheFile, read_cache};
+use quotabar_core::usage_snapshot::{CACHE_FILE_NAME, PluginSelection, read_cache};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -74,13 +74,20 @@ pub fn load_cache(app_data_dir: &Path) -> HashMap<String, CachedPluginSnapshot> 
     }
 }
 
+/// Borrowed form of `UsageApiCacheFile` so a cache flush does not clone every snapshot.
+#[derive(serde::Serialize)]
+struct CacheFileRef<'a> {
+    version: u32,
+    snapshots: &'a HashMap<String, CachedPluginSnapshot>,
+}
+
 fn save_cache(
     app_data_dir: &Path,
     snapshots: &HashMap<String, CachedPluginSnapshot>,
 ) -> Result<(), String> {
-    let file = UsageApiCacheFile {
+    let file = CacheFileRef {
         version: 1,
-        snapshots: snapshots.clone(),
+        snapshots,
     };
     let path = app_data_dir.join(CACHE_FILE_NAME);
     let tmp_path = app_data_dir.join(".usage-api-cache.json.tmp");
@@ -247,23 +254,16 @@ pub fn flush_cache() {
 // Settings reader (reads settings.json directly, not via tauri_plugin_store)
 // ---------------------------------------------------------------------------
 
-pub(super) fn read_plugin_selection(state: &CacheState) -> PluginSelection {
-    if state.app_data_dir.as_os_str().is_empty() {
+/// Read the provider selection from disk. Call this without holding the cache lock:
+/// it parses settings.json, which must not stall probe result caching.
+pub(super) fn read_plugin_selection(app_data_dir: &Path) -> PluginSelection {
+    if app_data_dir.as_os_str().is_empty() {
         return PluginSelection::default();
     }
-    PluginSelection::read(&state.app_data_dir).unwrap_or_else(|err| {
+    PluginSelection::read(app_data_dir).unwrap_or_else(|err| {
         log::warn!("could not read API provider settings: {err}");
         PluginSelection::default()
     })
-}
-
-/// Build the ordered list of enabled cached snapshots for GET /v1/usage.
-pub(super) fn enabled_snapshots_ordered(state: &CacheState) -> Vec<CachedPluginSnapshot> {
-    read_plugin_selection(state)
-        .matching_ids(&state.known_plugin_ids, None)
-        .into_iter()
-        .filter_map(|id| state.snapshots.get(&id).cloned())
-        .collect()
 }
 
 #[cfg(test)]
@@ -295,10 +295,11 @@ mod tests {
                 value: "42%".to_string(),
                 color: None,
                 subtitle: None,
-            model_breakdown: None,
-            status_dot: None,
-            expiry_tooltip: None,
-            reset_credit_expiries: None,
+                usage: None,
+                model_breakdown: None,
+                status_dot: None,
+                expiry_tooltip: None,
+                reset_credit_expiries: None,
             }],
             icon_url: String::new(),
         }

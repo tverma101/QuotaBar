@@ -184,6 +184,9 @@ struct HeadlessProviderAssembly {
         } else {
             openCodeAccountInventory = nil
         }
+        let backendOnlyIDs = CodexAccountLinkPolicy(defaults: defaults).backendOnlyIDs(
+            for: accountAssembly.identityKeysByCard, readingCache: ProviderSnapshotCache(userDefaults: defaults)
+        )
         let providers = ProviderCatalog.make(
             defaults: defaults,
             claudeCards: accountAssembly.claudeCards,
@@ -201,14 +204,14 @@ struct HeadlessProviderAssembly {
             // the scan worker forces exact cards so disabled siblings stay out of this predicate
             // (and therefore out of OpenCode's gateway config).
             isProviderEnabled: { id in
-                Self.catalogIsEnabled(
+                !backendOnlyIDs.contains(id) && Self.catalogIsEnabled(
                     id,
                     savedIsEnabled: enablement.isEnabled(id),
                     forcedFamilies: forceEnabledFamilies,
                     forcedProviderIDs: forceEnabledProviderIDs
                 )
             }
-        )
+        ).filter { !backendOnlyIDs.contains($0.provider.id) }
         var providerIdentityKeys = accountAssembly.identityKeysByCard
         var deferredIdentityKeyLoaders: [String: @Sendable () async -> String] = [:]
         // Cursor's key costs sqlite3 reads — a real per-provider probe, not shared discovery. A caller that names the cards it will

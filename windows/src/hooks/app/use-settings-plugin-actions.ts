@@ -25,7 +25,7 @@ type UseSettingsPluginActionsArgs = {
   setPluginSettings: (value: PluginSettings | null) => void
   setLoadingForPlugins: (ids: string[]) => void
   setErrorForPlugins: (ids: string[], error: string) => void
-  startBatch: (pluginIds?: string[]) => Promise<string[] | undefined>
+  startBatch: (pluginIds?: string[], refreshHistory?: true) => Promise<string[] | undefined>
   scheduleTrayIconUpdate: ScheduleTrayIconUpdate
 }
 
@@ -93,7 +93,7 @@ export function useSettingsPluginActions({
     setPluginSettings(nextSettings)
     if (wasDisabled) {
       setLoadingForPlugins([id])
-      startBatch([id]).catch((error) => {
+      startBatch([id], true).catch((error) => {
         console.error("Failed to start probe for enabled plugin:", error)
         setErrorForPlugins(probeStartFailedIds(error, [id]), "Failed to start probe")
       })
@@ -285,7 +285,7 @@ export function useSettingsPluginActions({
       const newlyEnabled = current.disabled.filter((id) => order.has(id) && !disabled.has(id))
       if (newlyEnabled.length === 0) return saved
       setLoadingForPlugins(newlyEnabled)
-      void startBatch(newlyEnabled).catch((error) => {
+      void startBatch(newlyEnabled, true).catch((error) => {
         console.error("Failed to start probes for enabled providers:", error)
         setErrorForPlugins(probeStartFailedIds(error, newlyEnabled), "Failed to start probe")
       })

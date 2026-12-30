@@ -274,6 +274,31 @@ describe("useProbeEvents", () => {
     expect(unlisten).toHaveBeenCalled()
   })
 
+  it("still starts a batch when listener registration fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    listenMock.mockRejectedValueOnce(new Error("listeners unavailable"))
+    invokeMock.mockImplementation(async (_cmd: string, args: any) => ({
+      batchId: args.batchId,
+      pluginIds: args.pluginIds ?? [],
+    }))
+    const { result } = renderHook(() =>
+      useProbeEvents({ onResult: vi.fn(), onBatchComplete: vi.fn() })
+    )
+
+    const ids = await act(() => result.current.startBatch(["a"]))
+
+    expect(ids).toEqual(["a"])
+    expect(invokeMock).toHaveBeenCalledWith(
+      "start_probe_batch",
+      expect.objectContaining({ pluginIds: ["a"] })
+    )
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Failed to register probe listeners:",
+      expect.any(Error)
+    )
+    errorSpy.mockRestore()
+  })
+
   it("cancels after first listener is ready", async () => {
     const unlistenFirst = vi.fn()
     const unlistenSecond = vi.fn()
@@ -309,5 +334,28 @@ describe("useProbeEvents", () => {
     expect(onBatchComplete).toHaveBeenLastCalledWith(["a"])
     listeners.get("probe:batch-complete")?.({ payload: { batchId: newer } })
     expect(onBatchComplete).toHaveBeenLastCalledWith(["b"])
+  })
+
+  it("unregisters the first listener when registering the second fails", async () => {
+    const unlistenFirst = vi.fn()
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    listenMock
+      .mockResolvedValueOnce(unlistenFirst)
+      .mockRejectedValueOnce(new Error("batch listener failed"))
+
+    const { unmount } = renderHook(() =>
+      useProbeEvents({ onResult: vi.fn(), onBatchComplete: vi.fn() })
+    )
+    await act(async () => {})
+
+    expect(unlistenFirst).toHaveBeenCalledTimes(1)
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Failed to register probe listeners:",
+      expect.any(Error),
+    )
+
+    unmount()
+    expect(unlistenFirst).toHaveBeenCalledTimes(1)
+    errorSpy.mockRestore()
   })
 })

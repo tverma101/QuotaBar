@@ -196,8 +196,9 @@ final class StatusItemController: NSObject {
         layout.presentWithoutSlide(state.screen)
         if state.screen == .customize, let providerID = state.customizeProviderID {
             let family = ProviderAccountID.family(of: providerID)
-            layout.customizeProviderID = layout.provider(id: providerID)?.id
-                ?? layout.orderedProviderIDs().first { ProviderAccountID.family(of: $0) == family }
+            let presented = layout.presentedProviderIDs()
+            layout.customizeProviderID = presented.contains(providerID) ? providerID
+                : presented.first { ProviderAccountID.family(of: $0) == family }
         }
         if state.screen == .settings {
             layout.settingsPage = state.settingsPage
@@ -399,9 +400,7 @@ final class StatusItemController: NSObject {
         entry.statusItem.menu = nil
     }
 
-    /// Opens the dashboard popover on the Settings screen — Settings is an in-popover screen, not a
-    /// separate window. The screen is set before showing the panel so it opens already sized to Settings,
-    /// but **without** bumping `screenSlideID` (EmptyView remount starts `animatedSlideID` at 0).
+    /// Set the destination before showing the panel so the first layout measures Settings.
     private func openSettings(_ page: SettingsPage? = nil, anchoredTo entry: MenuBarStatusItem? = nil) {
         container.layout.presentWithoutSlide(.settings)
         container.layout.settingsPage = page
@@ -411,17 +410,14 @@ final class StatusItemController: NSObject {
     }
 
     func togglePopover() {
-        if panel.isVisible {
-            hidePanel()
-        } else {
-            showPanel(below: selectedMenuBarItem)
-        }
+        togglePopover(for: selectedMenuBarItem)
     }
 
-    private func togglePopover(for entry: MenuBarStatusItem) {
+    private func togglePopover(for entry: MenuBarStatusItem?) {
         if panel.isVisible {
             hidePanel()
         } else {
+            container.layout.presentWithoutSlide(PopoverOpeningScreen.current.screen)
             showPanel(below: entry)
         }
     }

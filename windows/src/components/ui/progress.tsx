@@ -7,11 +7,14 @@ interface ProgressProps extends React.HTMLAttributes<HTMLDivElement> {
   indicatorColor?: string
   markerValue?: number
   refreshing?: boolean
+  /** Override the high-usage glow when the fill shows remaining quota instead of usage. */
+  hot?: boolean
 }
 
 const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
-  ({ className, value = 0, indicatorColor, markerValue, refreshing, ...props }, ref) => {
+  ({ className, value = 0, indicatorColor, markerValue, refreshing, hot, ...props }, ref) => {
     const clamped = Math.min(100, Math.max(0, value))
+    const hotBar = hot ?? clamped >= 85
     const clampedMarker =
       typeof markerValue === "number" && Number.isFinite(markerValue)
         ? Math.min(100, Math.max(0, markerValue))
@@ -48,7 +51,7 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
         <div
           className={cn(
             "h-full bg-primary motion-bar-fill",
-            clamped >= 85 && "motion-bar-hot",
+            hotBar && "motion-bar-hot",
           )}
           style={{ width: `${clamped}%`, ...indicatorStyle }}
         />
@@ -69,7 +72,7 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
             <div className="h-full w-full animate-shimmer bg-gradient-to-r from-transparent via-white/20 to-transparent" />
           </div>
         )}
-        {clamped >= 85 ? <span className="motion-sparks" aria-hidden="true" /> : null}
+        {hotBar ? <span className="motion-sparks" aria-hidden="true" /> : null}
       </div>
     )
   }

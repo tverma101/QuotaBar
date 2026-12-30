@@ -8,13 +8,25 @@ enum ProviderSectionVisibility {
         always: [PlacedWidget],
         onDemand: [PlacedWidget],
         isExpanded: Bool,
+        inlineOnDemand: ([Row]) -> Bool = { _ in false },
         resolve: (PlacedWidget) -> Row?
-    ) -> (always: [Row], expanded: [Row], hasVisibleMetric: Bool) {
+    ) -> (always: [Row], expanded: [Row], hasVisibleMetric: Bool, showsDisclosure: Bool) {
         let alwaysRows = always.compactMap(resolve)
+        if !onDemand.isEmpty, inlineOnDemand(alwaysRows) {
+            let rows = alwaysRows + onDemand.compactMap(resolve)
+            return (rows, [], !rows.isEmpty, false)
+        }
         let expandedRows = isExpanded ? onDemand.compactMap(resolve) : []
         let hasVisibleMetric = !alwaysRows.isEmpty || !expandedRows.isEmpty
             || (!isExpanded && onDemand.contains { resolve($0) != nil })
-        return (alwaysRows, expandedRows, hasVisibleMetric)
+        return (alwaysRows, expandedRows, hasVisibleMetric, !onDemand.isEmpty)
+    }
+
+    /// A usage chart and up to three spend tiles are one compact summary. Keep saved placement
+    /// available for rearranging in Customize and skip the caret in this card.
+    static func isCompactSpendSummary(always: [WidgetDescriptor], onDemand: [WidgetDescriptor]) -> Bool {
+        always.count == 1 && always[0].sample.isChart
+            && (1...3).contains(onDemand.count) && onDemand.allSatisfy(\.isSpendTile)
     }
 
     static func shouldRenderMetricRow(

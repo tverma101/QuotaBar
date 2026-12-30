@@ -62,7 +62,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let stale = GenerationSpeedStore()
         let read = expectation(description: "read ahead")
-        stale.readAhead(defaults: defaults, now: now) {
+        stale.readAhead(defaults: defaults, now: now, delay: .zero) {
             read.fulfill()
             return self.report(scannedAt: now)
         }
@@ -79,7 +79,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let now = Self.fixedNoon()
         let started = expectation(description: "read ahead started")
         let stopped = expectation(description: "read ahead cancelled on panel close")
-        store.readAhead(defaults: defaults, now: now) {
+        store.readAhead(defaults: defaults, now: now, delay: .zero) {
             started.fulfill()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -306,7 +306,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let now = Self.fixedNoon()
         let started = expectation(description: "read ahead started")
         let stopped = expectation(description: "read ahead cancelled")
-        store.readAhead(defaults: defaults, now: now) {
+        store.readAhead(defaults: defaults, now: now, delay: .zero) {
             started.fulfill()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -336,7 +336,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             return self.report(scannedAt: now)
         }
         let read = expectation(description: "an old report is read ahead")
-        store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness + 1)) {
+        store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness + 1), delay: .zero) {
             read.fulfill()
             return self.report(scannedAt: now)
         }
@@ -359,74 +359,83 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertEqual(rows.first(where: { $0.reportedName == nil })?.totals.tokens, 5)
     }
 
-    func testVisibleSectionsSyncWithEnabledProvidersOrderAndHideUnsupportedSources() {
+    func testVisibleSectionsExplainEveryEnabledProviderInDashboardOrder() {
         var report = GenerationSpeedReport()
         report.freebuff.today = GenerationSpeedTotals(tokens: 100, seconds: 1, samples: 1)
-        report.codex.today = GenerationSpeedTotals(tokens: 200, seconds: 2, samples: 2)
-
-        // An enabled provider with no local timing at all is not listed.
-        let visible = GenerationSpeedReport.visibleSections(
-            for: report,
-            enabledProviderIDs: ["freebuff", "codex@work", "claude"],
-            orderedProviderIDs: ["freebuff", "codex@work", "claude"],
-            selection: .init(preset: .today)
-        )
-        XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex"])
-
-        // Older timing keeps a quiet row in provider order, and a real read problem stays visible.
-        report.claude.week = GenerationSpeedTotals(tokens: 10, seconds: 1, samples: 1)
+        report.codex.week = GenerationSpeedTotals(tokens: 200, seconds: 2, samples: 2)
         report.zcode.issue = .unavailable
-        let withQuiet = GenerationSpeedReport.visibleSections(
-            for: report,
-            enabledProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
-            orderedProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
-            selection: .init(preset: .today)
-        )
-        XCTAssertEqual(withQuiet.map(\.title), ["Freebuff", "Codex", "Claude", "ZCode"])
-
-        // Standalone Pi has no provider card: it needs its own enablement key, and stays hidden
-        // without data even when enabled.
         report.pi.today = GenerationSpeedTotals(tokens: 50, seconds: 1, samples: 1)
-        let withoutPi = GenerationSpeedReport.visibleSections(
-            for: report,
-            enabledProviderIDs: ["codex@work"],
-            orderedProviderIDs: ["codex@work"],
-            selection: .init(preset: .today)
-        )
-        XCTAssertEqual(withoutPi.map(\.title), ["Codex"])
 
-        let withPi = GenerationSpeedReport.visibleSections(
+        let providers: [(String, String)] = [
+            ("freebuff", "Freebuff"), ("codex@work", "Work Codex"), ("cursor", "Cursor"),
+            ("codex@personal", "Personal Codex"), ("zai", "Z.ai"), ("claude", "Claude"),
+            ("grok", "Grok")
+        ]
+        let sections = GenerationSpeedReport.visibleSections(
             for: report,
-            enabledProviderIDs: ["codex@work", "pi"],
-            orderedProviderIDs: ["codex@work"],
-            selection: .init(preset: .today)
+            providers: providers.map { Provider(id: $0.0, displayName: $0.1, icon: .providerMark($0.0)) },
+            enabledProviderIDs: Set(providers.map(\.0)).subtracting(["grok"])
         )
-        XCTAssertEqual(withPi.map(\.title), ["Codex", "Pi"])
+        XCTAssertEqual(sections.map(\.title), ["Freebuff", "Codex", "Grok Build", "ZCode", "Claude", "Pi"])
+        XCTAssertNil(sections[2].reading?.issue)
+        XCTAssertEqual(sections[3].reading?.issue, .unavailable)
+        XCTAssertNil(sections[4].reading?.issue)
+        XCTAssertFalse(sections[4].reading?.hasAnySamples ?? true)
+        XCTAssertEqual(sections[1].dashboardProviderID, "codex")
 
-        report.pi = GenerationSpeedReading()
-        let piEnabledWithoutData = GenerationSpeedReport.visibleSections(
-            for: report,
-            enabledProviderIDs: ["codex@work", "pi"],
-            orderedProviderIDs: ["codex@work"],
-            selection: .init(preset: .today)
-        )
-        XCTAssertEqual(piEnabledWithoutData.map(\.title), ["Codex"])
-
-        let enabledKeys = GenerationSpeedReport.enabledSourceKeys(
-            for: ["codex@work", "zai", "cursor"],
-            includePi: true
-        )
-        XCTAssertEqual(enabledKeys, ["codex", "zcode"])
         XCTAssertEqual(
-            GenerationSpeedReport.enabledSourceKeys(for: ["pi"], includePi: true),
-            ["pi"]
+            GenerationSpeedReport.enabledSourceKeys(for: ["codex@work", "zai", "cursor"], includePi: true),
+            ["codex", "cursor", "pi", "zcode"]
         )
+        XCTAssertEqual(GenerationSpeedReport.enabledSourceKeys(for: ["cursor"], includePi: false), ["cursor"])
 
-        // Retained points outside the fixed buckets also count as timing for the section row.
         var pointsOnly = GenerationSpeedReading()
         pointsOnly.points = [.init(finishedMs: 0, durationMs: 1_000, outputTokens: 10, model: 0)]
         XCTAssertTrue(pointsOnly.hasAnySamples)
-        XCTAssertFalse(GenerationSpeedReading().hasAnySamples)
+    }
+
+    func testReceiptsRespectProviderEnablementAndDoNotInflateNativeTiming() throws {
+        func receipts(_ id: String, name: String, tokens: Double) -> GenerationSpeedReport.CustomProvider {
+            var reading = GenerationSpeedReading()
+            if tokens > 0 {
+                reading.today = GenerationSpeedTotals(tokens: tokens, seconds: 1, samples: 1)
+            }
+            return GenerationSpeedReport.CustomProvider(
+                provider: .init(id: id, name: name, subscriptions: ["proxy"]),
+                reading: reading, subscriptionReadings: ["proxy": reading]
+            )
+        }
+        var report = GenerationSpeedReport()
+        report.freebuff.today = GenerationSpeedTotals(tokens: 100, seconds: 1, samples: 1)
+        report.opencode.issue = .unsupported
+        report.customProviders = [
+            receipts("freebuff", name: "Hosted Freebuff", tokens: 200),
+            receipts("cursor", name: "Cursor Receipts", tokens: 90),
+            receipts("opencode", name: "Older OpenCode", tokens: 120),
+            receipts("grok", name: "Grok Receipts", tokens: 90),
+            receipts("custom-models", name: "Custom Models", tokens: 0)
+        ]
+        let providers = ["Freebuff", "Cursor", "OpenCode", "Grok", "Devin"].map {
+            Provider(id: $0.lowercased(), displayName: $0, icon: .providerMark($0.lowercased()))
+        }
+        let sections = GenerationSpeedReport.visibleSections(
+            for: report, providers: providers, enabledProviderIDs: ["freebuff", "cursor", "opencode"]
+        )
+        XCTAssertEqual(sections.map(\.title), ["Freebuff", "Freebuff Receipts", "Grok Build", "OpenCode", "Custom Models"])
+        XCTAssertEqual(sections.map { $0.reading?.today.tokens }, [100, 200, 90, 120, 0])
+        XCTAssertEqual(sections[2].dashboardProviderID, "cursor")
+
+        let data = try GenerationSpeedDiagnostics.encode(report, providers: providers)
+        let diagnostic = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let coverage = try XCTUnwrap(diagnostic["providerCoverage"] as? [String: [String: String]])
+        XCTAssertEqual(coverage["freebuff"]?["nativeSource"], "Freebuff")
+        XCTAssertEqual(coverage["cursor"]?["receiptProviderID"], "cursor")
+        XCTAssertEqual(coverage["cursor"]?["receiptTargetID"], "cursor")
+        XCTAssertEqual(coverage["cursor"]?["status"], "measured")
+        XCTAssertEqual(coverage["devin"]?["nativeSource"], "Devin")
+        XCTAssertEqual(coverage["devin"]?["status"], "noTimedResponses")
+        XCTAssertNotNil(diagnostic["Freebuff"])
+        XCTAssertNotNil(diagnostic["customProviders"])
     }
 
     func testAMidnightCrossingReportIsNotFresh() async throws {
@@ -489,7 +498,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let read = expectation(description: "read ahead")
-        store.readAhead(defaults: defaults, now: later) {
+        store.readAhead(defaults: defaults, now: later, delay: .zero) {
             read.fulfill()
             return try await scan()
         }

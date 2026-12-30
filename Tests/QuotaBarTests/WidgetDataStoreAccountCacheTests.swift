@@ -204,7 +204,132 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
             XCTAssertEqual(try history("cursor", "include").map(\.included), [true])
             XCTAssertEqual(tokens(store), 507)
             XCTAssertThrowsError(try history("claude", "exclude"))
+
+            // The local ledger sees both accounts and one additional SDK run. Neither
+            // account's own usage nor the active plan is replaced by the displayed total.
+            runtime.snapshot.localFallbackHistory = usage(550)
+            _ = await store.refresh(providerID: "cursor", force: true)
+            XCTAssertEqual(tokens(store), 550)
+            XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalTokens, 550)
+            XCTAssertEqual(store.localSnapshots["cursor"]?.usageHistory, usage(7))
+            XCTAssertFalse(store.grokBuildFallback.isNeeded, "a healthy export must not trigger a retry loop")
+            XCTAssertEqual(try history("cursor", "exclude").map(\.included), [false])
+            XCTAssertEqual(tokens(store), 7, "the ledger cannot reintroduce an excluded account")
+            XCTAssertEqual(try history("cursor", "include").map(\.included), [true])
+            XCTAssertEqual(tokens(store), 550)
         }
+    }
+
+    func testLocalGrokBuildUsageFillsGapsWithoutJoiningAccountHistory() async throws {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        func usage(_ days: [(String, Int)]) -> ProviderUsageHistory {
+            ProviderUsageHistory(series: DailyUsageSeries(daily: days.map {
+                DailyUsageEntry(date: $0.0, totalTokens: $0.1, costUSD: nil)
+            }))
+        }
+        let defaults = makeUserDefaults("grok-local")
+        func makeCache() -> ProviderSnapshotCache {
+            ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+        }
+        var recorded = snapshot("cursor", used: 40)
+        recorded.usageHistory = usage([("2026-11-26", 500), ("2026-11-27", 100)])
+        makeCache().store(recorded, producedByIdentityKey: "cursor-account-A")
+
+        let runtime = VerifiedCursorProvider(snapshot: recorded, identity: "cursor-account-A")
+        runtime.snapshot = .error(provider: runtime.provider, message: "Sign-in unavailable", category: .credentialAccess)
+        runtime.snapshot.localFallbackHistory = usage([("2026-11-26", 200), ("2026-11-27", 300), ("2026-11-28", 50)])
+        let registry = WidgetRegistry(providers: [runtime.provider], descriptors: CursorProvider().widgetDescriptors)
+        func makeStore() -> WidgetDataStore {
+            WidgetDataStore(
+                registry: registry, providers: [runtime], cache: makeCache(), defaults: defaults, now: { now },
+                providerIdentityKeys: ["cursor": "cursor-account-A"]
+            )
+        }
+        let store = makeStore()
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertEqual(tokens(store), 850)
+        XCTAssertEqual(store.localSnapshots["cursor"]?.usageHistory, recorded.usageHistory)
+        XCTAssertTrue(store.grokBuildFallback.isNeeded)
+        XCTAssertEqual(tokens(makeStore()), 850, "local usage survives a relaunch")
+
+        runtime.snapshot.localFallbackHistory = usage([("2026-11-26", 200), ("2026-11-27", 300), ("2026-11-28", 60)])
+        await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            _ = await store.refresh(providerID: "cursor", bypassSnapshotCache: true)
+            XCTAssertEqual(tokens(store), 850)
+            store.allowGrokBuildFallbackRefresh()
+            _ = await store.refresh(providerID: "cursor", bypassSnapshotCache: true)
+            XCTAssertEqual(tokens(store), 860, "new local usage skips the sign-in backoff")
+        }
+
+        runtime.snapshot = recorded
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertEqual(tokens(store), 860, "a completed export only covers the selected account")
+        XCTAssertFalse(store.grokBuildFallback.isNeeded)
+        XCTAssertEqual(tokens(makeStore()), 860)
+
+        // A shorter local export retains earlier days, even after the active login recovers.
+        runtime.snapshot.localFallbackHistory = usage([("2026-11-28", 80)])
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertEqual(tokens(store), 880)
+        XCTAssertEqual(tokens(makeStore()), 880)
+        XCTAssertEqual(store.localSnapshots["cursor"]?.usageHistory, recorded.usageHistory)
+        XCTAssertFalse(store.grokBuildFallback.isNeeded)
+    }
+
+    func testGrokBuildSupplementPreservesReportedCostCoverageAndUsesTheFullerDay() throws {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        let day = "2026-11-28"
+        let account = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: day, totalTokens: 100, costUSD: 1.5,
+                            reportedCost: ReportedUsageCost(dollars: 0.4, coveredTokens: 90))
+        ]))
+        let supplemental = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: day, totalTokens: 150, costUSD: 2)
+        ]))
+        let ledger = GrokBuildLocalHistory(usage: supplemental, refreshedAt: now)
+        let filled = try XCTUnwrap(ledger.filling([account], now: now).series.daily.first)
+        XCTAssertEqual(filled.totalTokens, 150)
+        XCTAssertEqual(filled.costUSD, 2)
+        XCTAssertEqual(filled.reportedCost, ReportedUsageCost(dollars: 0.4, coveredTokens: 90))
+        XCTAssertEqual(ledger.filling([account, account], now: now).series.daily.first?.totalTokens, 200)
+    }
+
+    func testLocalGrokBuildFallbackClearsStaleHistoryOutdatedHint() async {
+        let now = TestLocalInstant.date(2026, 12, 29, 16)
+        let fiveDaysAgo = now.addingTimeInterval(-5 * 24 * 3600)
+        func usage(_ days: [(String, Int)]) -> ProviderUsageHistory {
+            ProviderUsageHistory(series: DailyUsageSeries(daily: days.map {
+                DailyUsageEntry(date: $0.0, totalTokens: $0.1, costUSD: nil)
+            }))
+        }
+        let defaults = makeUserDefaults("grok-local-staleness")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+        var stale = snapshot("cursor", used: 2)
+        stale.refreshedAt = now
+        stale.quotaRefreshedAt = now
+        stale.historyRefreshedAt = fiveDaysAgo
+        stale.usageHistory = usage([("2026-12-24", 100)])
+        cache.store(stale, producedByIdentityKey: "cursor-account-A")
+
+        let runtime = VerifiedCursorProvider(snapshot: stale, identity: "cursor-account-A")
+        let registry = WidgetRegistry(providers: [runtime.provider], descriptors: CursorProvider().widgetDescriptors)
+        let store = WidgetDataStore(
+            registry: registry, providers: [runtime], cache: cache, defaults: defaults, now: { now },
+            providerIdentityKeys: ["cursor": "cursor-account-A"]
+        )
+        XCTAssertNotNil(store.stalenessHint(for: "cursor"), "five-day-old carried history should be flagged outdated")
+
+        // Export unavailable with fresh local fallback fills today and clears the stale history badge.
+        var fallback = snapshot("cursor", used: 2)
+        fallback.refreshedAt = now
+        fallback.quotaRefreshedAt = now
+        fallback.historyWarning = "Export unavailable"
+        fallback.localFallbackHistory = usage([("2026-12-29", 500)])
+        runtime.snapshot = fallback
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertTrue(store.grokBuildFallback.isNeeded)
+        XCTAssertTrue(store.grokBuildFallback.exportUnavailable)
+        XCTAssertNil(store.stalenessHint(for: "cursor"), "fresh local fallback should clear the outdated badge")
     }
 
     func testOnlyABlockedGrokBuildSignInOffersTheKeychainRequest() async {

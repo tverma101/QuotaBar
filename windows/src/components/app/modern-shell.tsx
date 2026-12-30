@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { useTranslation } from "react-i18next"
 import { useShallow } from "zustand/react/shallow"
@@ -7,8 +7,10 @@ import { CustomizeAccountControls, CustomizeProviderDetail, CustomizeProviderLis
 import { GroupCard, MacSwitch, NavBar, SectionHeader } from "@/components/modern/mac-ui"
 import { ResetCustomizationButton } from "@/components/modern/reset-customization-button"
 import { ModernFooter } from "@/components/modern/modern-footer"
-import { TokenSpeedView } from "@/components/modern/token-speed-view"
 import { TotalSpendCard } from "@/components/modern/total-spend-card"
+import { ProviderTraySnooze } from "@/components/settings/modern/tray-snooze-settings"
+import { traySnoozeMeters } from "@/lib/tray-snooze"
+import { familyName } from "@/lib/provider-family"
 import { UsageHistoryView } from "@/components/modern/usage-history-view"
 import { WelcomeHint } from "@/components/modern/welcome-hint"
 import { WidgetGroupedList } from "@/components/modern/widget-grouped-list"
@@ -29,21 +31,15 @@ import { isBoundedManifestLine } from "@/lib/metric-registry"
 import { getProviderInstanceMeta, type UILayout } from "@/lib/settings"
 import { useLocalSetups } from "@/hooks/app/use-local-setups"
 import { customizeFamily, groupCustomizeProviders } from "@/lib/customization"
-import type { SettingsPageId } from "@/lib/settings-pages"
+import { QuickActions } from "@/components/modern/quick-actions"
+import type { QuickTarget as ModernScreen } from "@/lib/quick-actions"
 import { cn } from "@/lib/utils"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
-type ModernScreen =
-  | { id: "dashboard" }
-  | { id: "customize" }
-  | { id: "provider"; pluginId: string }
-  | { id: "settings"; page?: SettingsPageId }
-  | { id: "history" }
-  | { id: "speed" }
-
 const DASHBOARD: ModernScreen = { id: "dashboard" }
+const TokenSpeedView = lazy(async () => ({ default: (await import("@/components/modern/token-speed-view")).TokenSpeedView }))
 
 function screenKeyOf(screen: ModernScreen): string {
   if (screen.id === "provider") return `provider:${screen.pluginId}`
@@ -81,6 +77,7 @@ export function ModernShell({
   const [stack, setStack] = useState<ModernScreen[]>(() =>
     useAppUiStore.getState().activeView === "settings" ? [{ id: "settings" }] : [],
   )
+  const [quickOpen, setQuickOpen] = useState(false)
   const screen = stack[stack.length - 1] ?? DASHBOARD
   const { t } = useTranslation()
   const appVersion = useAppVersion()
@@ -89,13 +86,14 @@ export function ModernShell({
   const contentRef = useRef<HTMLDivElement>(null)
   const customize = useModernCustomize(applyPluginCustomization)
 
-  const { themeMode, modernDensity, modernAppearance, showTotalSpend, showAccountIdentity } = useAppPreferencesStore(
+  const { themeMode, modernDensity, modernAppearance, showTotalSpend, showAccountIdentity, preferMenubarWeeklyLimit } = useAppPreferencesStore(
     useShallow((s) => ({
       themeMode: s.themeMode,
       modernDensity: s.modernDensity,
       modernAppearance: s.modernAppearance,
       showTotalSpend: s.showTotalSpend,
       showAccountIdentity: s.showAccountIdentity,
+      preferMenubarWeeklyLimit: s.preferMenubarWeeklyLimit,
     })),
   )
   const { showAbout, setShowAbout, setActiveView } = useAppUiStore(
@@ -108,6 +106,7 @@ export function ModernShell({
       setTrayFocusProvider: s.setTrayFocusProvider,
       hiddenTrayProviderIds: s.hiddenTrayProviderIds,
       suppressCodexTray: s.suppressCodexTray,
+      pinnedMetricIds: screen.id === "provider" ? s.pinnedMetricIds : undefined,
     })),
   )
 
@@ -133,21 +132,36 @@ export function ModernShell({
   })
   const dashboard = useModernDashboard(displayPlugins, dashboardActive ? nowMs : null)
   const { pluginSettings, pluginsMeta, descriptors, placedMetricIds } = dashboard
+  const providerName = useCallback((id: string) => {
+    const family = getProviderInstanceMeta(id, pluginSettings, pluginsMeta)?.baseProviderId ?? providerFamily(id)
+    return pluginsMeta.find((plugin) => plugin.id === family)?.name ?? familyName(family) ?? family
+  }, [pluginSettings, pluginsMeta])
 
-  const push = useCallback((next: ModernScreen) => setStack((s) => [...s, next]), [])
+  const push = useCallback((next: ModernScreen) => {
+    setStack((s) => screenKeyOf(s[s.length - 1] ?? DASHBOARD) === screenKeyOf(next) ? s : [...s, next])
+  }, [])
   const back = useCallback(() => {
     const next = stack.slice(0, -1)
     if (!next.some((x) => x.id === "settings")) setActiveView("home")
     setStack(next)
   }, [stack, setActiveView])
   const home = useCallback(() => {
+    setQuickOpen(false)
     setActiveView("home")
     setStack([])
   }, [setActiveView])
   const openSettings = useCallback(() => {
+    setQuickOpen(false)
     setActiveView("settings")
     setStack((s) => (s[s.length - 1]?.id === "settings" ? s : [...s, { id: "settings" }]))
   }, [setActiveView])
+
+  const selectAction = (target: ModernScreen) => {
+    setQuickOpen(false)
+    if (target.id === "dashboard") return home()
+    if (target.id === "settings") setActiveView("settings")
+    push(target)
+  }
 
   useModernPanel({
     panelRef,
@@ -157,9 +171,14 @@ export function ModernShell({
     navigationDepth: stack.length,
     showAbout,
     onBack: back,
+    onQuickActions: () => { if (!showOnboardingWizard) setQuickOpen(true) },
+    quickActionsOpen: quickOpen,
     onHome: home,
+    onOpenHistory: () => push({ id: "history" }),
+    onOpenSpeed: () => push({ id: "speed" }),
+    onRefresh: onRefreshAll,
     onOpenSettings: openSettings,
-    onShowAbout: setShowAbout,
+    onShowAbout: show => { if (show) setQuickOpen(false); setShowAbout(show) },
     onUndo: customize.undo,
     onCustomizeShortcut: () => {
       if (screen.id === "dashboard") push({ id: "customize" })
@@ -214,6 +233,7 @@ export function ModernShell({
 
   const speedProviders = displayPlugins.map((p) => ({
     baseProviderId: getProviderInstanceMeta(p.meta.id, pluginSettings, pluginsMeta)?.baseProviderId ?? providerFamily(p.meta.id),
+    name: p.meta.name,
     iconUrl: p.meta.iconUrl,
   }))
   const refreshing = displayPlugins.some((p) => p.loading)
@@ -237,7 +257,8 @@ export function ModernShell({
             />
           ) : null}
           {showTotalSpend ? (
-            <TotalSpendCard providers={dashboard.spendProviders} outputs={dashboard.spendOutputs} compact={compact} />
+            <TotalSpendCard providers={dashboard.spendProviders} outputs={dashboard.spendOutputs} compact={compact}
+              providerName={providerName} nowMs={nowMs} />
           ) : null}
           <WidgetGroupedList
             groups={dashboard.groups}
@@ -245,6 +266,7 @@ export function ModernShell({
             displayMode={dashboard.displayMode}
             nowMs={nowMs}
             onRefreshPlugin={appContentProps.onRetryPlugin}
+            onToggleResetTime={appContentProps.onResetTimerDisplayModeToggle}
             onFocusProvider={layoutActions.setTrayFocusProvider}
             onOpenCustomize={() => push({ id: "customize" })}
           />
@@ -300,6 +322,16 @@ export function ModernShell({
               <p className="px-2 pt-2 text-[11px] text-muted-foreground">All Codex accounts are hidden in Settings → System Tray. This account’s preference is saved.</p>
             ) : null}
           </div>
+          {pluginSettings && !pluginSettings.disabled.includes(pluginId) ? (
+            <ProviderTraySnooze key={pluginId} id={pluginId} meters={traySnoozeMeters({
+              meta: getProviderInstanceMeta(pluginId, pluginSettings, pluginsMeta),
+              data: displayPlugins.find((plugin) => plugin.meta.id === pluginId)?.data ?? null,
+              settings: pluginSettings,
+              pinnedIds: layoutActions.pinnedMetricIds ?? [],
+              layout: "modern",
+              preferWeeklyLimit: preferMenubarWeeklyLimit,
+            })} />
+          ) : null}
           <CustomizeProviderDetail
             metrics={metrics}
             compact={compact}
@@ -336,12 +368,17 @@ export function ModernShell({
     case "history":
       title = "Usage History"
       content = (
-        <UsageHistoryView nowMs={nowMs} onOpenSettings={openSettings} />
+        <UsageHistoryView nowMs={nowMs} onOpenSettings={openSettings} providerName={providerName}
+          enabledProviders={displayPlugins} />
       )
       break
     case "speed":
       title = "Token Speed"
-      content = <TokenSpeedView providers={speedProviders} compact={compact} />
+      content = (
+        <Suspense fallback={<p role="status" className="py-8 text-center text-[13px] text-muted-foreground">Loading Token Speed…</p>}>
+          <TokenSpeedView providers={speedProviders} compact={compact} />
+        </Suspense>
+      )
       break
   }
 
@@ -356,40 +393,46 @@ export function ModernShell({
         data-panel-style={themeMode === "glass" ? undefined : modernAppearance.panelStyle}
         data-shadow-color={modernAppearance.shadowColor}
       >
-        {screen.id !== "dashboard" ? (
-          <NavBar title={title} onBack={back}
-            resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : resetControl} />
-        ) : null}
-        <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
-          <div
-            ref={contentRef}
-            key={screenKeyOf(screen)}
-            tabIndex={-1}
-            className={cn("motion-view px-[14px] pb-[14px]", compact ? "pt-[10px]" : "pt-[14px]")}
-          >
-            {content}
+        <div className="flex min-h-0 flex-1 flex-col" inert={quickOpen}>
+          {screen.id !== "dashboard" ? (
+            <NavBar title={title} onBack={back}
+              resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : resetControl} />
+          ) : null}
+          <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
+            <div
+              ref={contentRef}
+              key={screenKeyOf(screen)}
+              tabIndex={-1}
+              className={cn("motion-view px-[14px] pb-[14px]", compact ? "pt-[10px]" : "pt-[14px]")}
+            >
+              {content}
+            </div>
           </div>
+          <ModernFooter
+            version={appVersion}
+            autoUpdateNextAt={autoUpdateNextAt}
+            updateStatus={updateStatus}
+            onUpdateInstall={onUpdateInstall}
+            onUpdateCheck={onUpdateCheck}
+            refreshing={refreshing}
+            onRefreshAll={onRefreshAll}
+            showAbout={showAbout}
+            onShowAbout={() => setShowAbout(true)}
+            onCloseAbout={() => setShowAbout(false)}
+            showOptions={screen.id === "dashboard"}
+            onQuickActions={() => setQuickOpen(true)}
+            onOpenCustomize={() => push({ id: "customize" })}
+            onOpenHistory={() => push({ id: "history" })}
+            onOpenSpeed={() => push({ id: "speed" })}
+            onOpenSettings={openSettings}
+            onQuit={() => {
+              if (isTauri()) invoke("quit_app").catch(console.error)
+            }}
+          />
         </div>
-        <ModernFooter
-          version={appVersion}
-          autoUpdateNextAt={autoUpdateNextAt}
-          updateStatus={updateStatus}
-          onUpdateInstall={onUpdateInstall}
-          onUpdateCheck={onUpdateCheck}
-          refreshing={refreshing}
-          onRefreshAll={onRefreshAll}
-          showAbout={showAbout}
-          onShowAbout={() => setShowAbout(true)}
-          onCloseAbout={() => setShowAbout(false)}
-          showOptions={screen.id === "dashboard"}
-          onOpenCustomize={() => push({ id: "customize" })}
-          onOpenHistory={() => push({ id: "history" })}
-          onOpenSpeed={() => push({ id: "speed" })}
-          onOpenSettings={openSettings}
-          onQuit={() => {
-            if (isTauri()) invoke("quit_app").catch(console.error)
-          }}
-        />
+        {quickOpen && (
+          <QuickActions providers={customizeProviders} onSelect={selectAction} onClose={() => setQuickOpen(false)} />
+        )}
       </div>
     </div>
   )

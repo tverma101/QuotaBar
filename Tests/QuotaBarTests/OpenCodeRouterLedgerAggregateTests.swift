@@ -79,7 +79,7 @@ final class OpenCodeRouterLedgerAggregateTests: XCTestCase {
         let live = FileManager.default.temporaryDirectory
             .appendingPathComponent("opencode-live-ledger-\(UUID().uuidString).jsonl")
         try "{}\n".write(to: live, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.trashItem(at: live, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: live) }
 
         let gone = try persistPair(path: gonePath)
         let kept = try persistPair(path: live.path)

@@ -51,7 +51,7 @@ final class HeadlessPanelTests: XCTestCase {
             MenuBarPopover.clampHeight = clamp
             MenuBarPopover.applyHeight = apply
         }
-        let panel = HeadlessPanel(rootView: AnyView(Probe())) { _ in }
+        let panel = HeadlessPanel(rootView: AnyView(Probe()), timing: .fast) { _ in }
         addTeardownBlock { @MainActor in
             panel.screen.windows.forEach { $0.orderOut(nil) }
             panel.screen.stop()

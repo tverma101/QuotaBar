@@ -38,10 +38,14 @@ import {
   saveAlwaysUpdate,
   loadAutoUpdateInterval,
   loadDisplayMode,
+  loadLocalModelNames,
+  saveLocalModelNames,
   loadGlobalShortcut,
   loadMenubarIconStyle,
+  loadModernLayout,
   loadPreferMenubarWeeklyLimit,
   loadPluginSettings,
+  loadTokenSpeedModelLimit,
   loadResetTimerDisplayMode,
   loadShowAccountIdentity,
   loadStartHidden,
@@ -53,6 +57,7 @@ import {
   loadUsageAlertSound,
   loadUsageAlertThreshold,
   loadUILayout,
+  migrateLegacyModernPlacement,
   migrateLegacyTraySettings,
   migrateWindsurfToDevin,
   loadThemeMode,
@@ -64,8 +69,10 @@ import {
   saveDisplayMode,
   saveGlobalShortcut,
   saveMenubarIconStyle,
+  saveModernLayout,
   savePreferMenubarWeeklyLimit,
   savePluginSettings,
+  saveTokenSpeedModelLimit,
   saveReduceAnimations,
   saveResetTimerDisplayMode,
   saveShowAccountIdentity,
@@ -79,6 +86,8 @@ import {
   saveUsageAlertSound,
   saveUsageAlertThreshold,
 } from "@/lib/settings"
+import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
+import { metricId } from "@/lib/metric-id"
 import type { PluginMeta } from "@/lib/plugin-types"
 
 const { invokeSettings, isTauriRuntime } = vi.hoisted(() => ({
@@ -143,6 +152,21 @@ describe("settings", () => {
     await releaseAutoUpdate("1.2.0", false)
     expect(storeState.get("launchHiddenOnce")).toBe("1.3.0")
     expect(storeState.get("lastAutoUpdateVersion")).toBe("1.3.0")
+  })
+
+  it("serializes local label changes, rolls back a failed edit, and restores one default", async () => {
+    await Promise.all([
+      saveLocalModelNames("freebuff", "vendor/flash", "Desktop"),
+      saveLocalModelNames("custom/freebuff-work", "vendor/flash", "Work"),
+      saveLocalModelNames("freebuff", "\tvendor/flash", "Requested"),
+    ])
+    const all = await loadLocalModelNames()
+    expect(all.map(row => row.name)).toEqual(["Desktop", "Work", "Requested"])
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+    await expect(saveLocalModelNames("freebuff", "vendor/flash", "Wrong")).rejects.toThrow("disk full")
+    expect(await loadLocalModelNames()).toEqual(all)
+    await saveLocalModelNames("freebuff", "vendor/flash", null)
+    expect((await loadLocalModelNames()).map(row => row.name)).toEqual(["Work", "Requested"])
   })
 
   it("loads defaults when no settings stored", async () => {
@@ -210,6 +234,113 @@ describe("settings", () => {
       changes: [{ operation: "delete", key: USAGE_ALERT_CUSTOM_THRESHOLD_KEY }],
     })
     expect(storeSaveMock).not.toHaveBeenCalled()
+  })
+
+  it("migrates legacy placement once and keeps subsequent dashboard resets", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id], pinnedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+
+    const migrated = await loadPluginSettings()
+    expect(migrated.trayLines).toEqual({ codex: ["Weekly"] })
+    expect(storeSaveMock).toHaveBeenCalledTimes(1)
+    expect(storeState.get("modernLayout")).toEqual({ ...layout, placedMetricIds: [] })
+    await savePluginSettings(previous)
+    expect(await migrateLegacyModernPlacement(previous)).toBe(previous)
+    expect(storeState.get("plugins")).toEqual(previous)
+  })
+
+  it("preserves current dashboard selections and consumes stale legacy placement", async () => {
+    const current = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: { claude: ["__NONE__"] } }
+    storeState.set("plugins", current)
+    storeState.set("modernLayout", {
+      ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")],
+    })
+    expect(await migrateLegacyModernPlacement(current)).toBe(current)
+    expect(storeState.get("plugins")).toBe(current)
+    expect(storeState.get("modernLayout")).toMatchObject({ placedMetricIds: [] })
+  })
+
+  it("keeps legacy placement available to retry if the migration write fails", async () => {
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+
+    await expect(migrateLegacyModernPlacement(previous)).rejects.toThrow("disk full")
+    expect(storeState.get("plugins")).toBe(previous)
+    expect(storeState.get("modernLayout")).toBe(layout)
+    expect((await migrateLegacyModernPlacement(previous)).trayLines).toEqual({ codex: ["Weekly"] })
+  })
+
+  it("keeps a failed migration's selection visible and consumes it with an authoritative reset", async () => {
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+
+    const loaded = await loadPluginSettings()
+    expect(loaded.trayLines).toEqual({ codex: ["Weekly"] })
+    expect(storeState.get("plugins")).toBe(previous)
+    expect(storeState.get("modernLayout")).toBe(layout)
+
+    // A second failed save must not consume the marker, even when resetting.
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+    await expect(savePluginSettings(previous)).rejects.toThrow("disk full")
+    expect((await loadModernLayout()).placedMetricIds).toEqual(layout.placedMetricIds)
+    expect(storeState.get("plugins")).toBe(previous)
+    await savePluginSettings(previous)
+    expect((await loadModernLayout()).placedMetricIds).toEqual([])
+    expect((await loadPluginSettings()).trayLines).toEqual({})
+  })
+
+  it("does not let a queued layout snapshot resurrect a consumed legacy marker", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+
+    let finish!: () => void
+    let started!: () => void
+    const saving = new Promise<void>((resolve) => { finish = resolve })
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    storeSaveMock.mockImplementationOnce(() => { started(); return saving })
+
+    const migration = migrateLegacyModernPlacement(previous)
+    await entered
+    const layoutWrite = saveModernLayout({ ...layout, pinnedMetricIds: [id] })
+    finish()
+    await migration
+    await layoutWrite
+    expect(await loadModernLayout()).toEqual({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+    expect((await loadPluginSettings()).trayLines).toEqual({ codex: ["Weekly"] })
+    await savePluginSettings(previous)
+    expect((await loadPluginSettings()).trayLines).toEqual({})
+  })
+
+  it("ordinary layout saves keep an unconsumed legacy marker until plugin settings are saved", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    await saveModernLayout({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+    expect((await loadModernLayout()).placedMetricIds).toEqual([id])
+    expect((await loadPluginSettings()).trayLines).toEqual({ codex: ["Weekly"] })
+    expect(await loadModernLayout()).toEqual({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+  })
+
+  it("loads valid model row limits and safely defaults invalid stored values", async () => {
+    expect(await loadTokenSpeedModelLimit()).toBe(3)
+    await saveTokenSpeedModelLimit(20)
+    expect(await loadTokenSpeedModelLimit()).toBe(20)
+    storeState.set("tokenSpeedModelLimit", 1000)
+    expect(await loadTokenSpeedModelLimit()).toBe(3)
   })
 
   it("round-trips a custom provider order through normalization", async () => {

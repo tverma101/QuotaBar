@@ -77,7 +77,7 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("opencode-v2-schema-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("opencode.db").path
         try NativeSQLiteAccessor().execute(path: path, sql: statements)
         return path
@@ -421,7 +421,7 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("opencode-sources-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
 
         let sources = OpenCodeHistorySources(home: home)
         XCTAssertEqual(try sources.providers(), [])

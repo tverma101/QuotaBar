@@ -297,17 +297,48 @@ struct ProviderSnapshotCache: @unchecked Sendable {
         return loaded
     }
 
+    private var grokBuildLocalHistoryKey: String { "\(storageKey).grokBuildLocalHistory" }
+
+    /// Raw bytes of the saved local Grok Build usage, so a reader can skip decoding unchanged data.
+    func grokBuildLocalHistoryData() -> Data? {
+        userDefaults.data(forKey: grokBuildLocalHistoryKey)
+    }
+
+    static func decodeGrokBuildLocalHistory(_ data: Data) -> GrokBuildLocalHistory? {
+        do {
+            return try makeDecoder().decode(GrokBuildLocalHistory.self, from: data)
+        } catch {
+            AppLog.error(.cache, "local Grok Build usage could not be read: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func storeGrokBuildLocalHistory(_ history: GrokBuildLocalHistory?) -> Data? {
+        guard let history else {
+            userDefaults.removeObject(forKey: grokBuildLocalHistoryKey)
+            return nil
+        }
+        do {
+            let data = try Self.makeEncoder().encode(history)
+            userDefaults.set(data, forKey: grokBuildLocalHistoryKey)
+            return data
+        } catch {
+            AppLog.error(.cache, "local Grok Build usage could not be saved: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     /// Account data must match its permanent record. Skip identities already represented by a live card.
     func retainedHistories(
-        registeredIDs: Set<String>,
+        presentedIDs: Set<String>,
         accountRecords: [ProviderAccountRecord],
         liveIdentityKeys: [String: String]
     ) -> [RetainedProviderHistory] {
         let payload = loadPayload()
-        let retiredIDs = payload.snapshots.keys.filter { !registeredIDs.contains($0) }
+        let retiredIDs = payload.snapshots.keys.filter { !presentedIDs.contains($0) }
         guard !retiredIDs.isEmpty else { return [] }
         let records = Dictionary(accountRecords.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let liveAccounts = Dictionary(grouping: registeredIDs, by: ProviderAccountID.family)
+        let liveAccounts = Dictionary(grouping: presentedIDs, by: ProviderAccountID.family)
             .mapValues { ids in Set(ids.compactMap { liveIdentityKeys[$0] }) }
         return retiredIDs.sorted().compactMap { id in
             guard let snapshot = payload.snapshots[id],

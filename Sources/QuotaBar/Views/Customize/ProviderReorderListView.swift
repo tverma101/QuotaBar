@@ -31,7 +31,7 @@ struct ProviderReorderListView: View {
     private var rows: [ProviderOrderEntry] {
         let providers = Dictionary(layout.customizeProviderRows.map { ($0.id, $0.provider) },
                                    uniquingKeysWith: { first, _ in first })
-        return ProviderBundles.units(layout.orderedProviderIDs(), key: layout.providerBundleKey)
+        return ProviderBundles.units(layout.presentedProviderIDs(), key: layout.providerBundleKey)
             .compactMap { unit in
                 guard let host = providers[unit[0]] else { return nil }
                 guard unit.count > 1 else { return ProviderOrderEntry(provider: host, accountCount: 1) }

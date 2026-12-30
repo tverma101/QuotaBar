@@ -965,14 +965,47 @@ fn consecutive_spend_refreshes_reuse_export_until_identity_pricing_ttl_or_manual
     };
     let empty_pricing = Arc::new(crate::pricing::ModelPricing::default());
 
-    let first = provider(empty_pricing.clone());
+    // A successful export still needs the second instance and its lifetime history. It
+    // must stay separate from both the active account and its five-minute export cache.
+    let old = ((NOW - 80.0 * 86_400.0) * 1000.0) as i64;
+    super::local::tests::write_cache(
+        dir.path(),
+        old,
+        json!([[old, 0, 1, 10, 20, 0, 5, null, "old"]]),
+    );
+    let first = provider(empty_pricing.clone()).with_local_home(dir.path().to_owned());
     let snap = first.refresh(&fold_ctx(NOW, false));
     assert!(snap.usage_history.is_some());
+    let local_tokens = |snapshot: &crate::model::ProviderSnapshot| {
+        snapshot
+            .local_fallback_history
+            .as_ref()
+            .unwrap()
+            .series
+            .daily
+            .iter()
+            .map(|day| day.total_tokens)
+            .sum::<i64>()
+    };
+    assert_eq!(local_tokens(&snap), 35);
+    super::local::tests::write_cache(
+        dir.path(),
+        (NOW * 1000.0) as i64,
+        json!([
+            [old, 0, 1, 10, 20, 0, 5, null, "old"],
+            [NOW * 1000.0, 0, 1, 5, 0, 0, 7, null, "new"]
+        ]),
+    );
     assert_eq!(csv_fetches(&http), 1, "first refresh downloads the export");
     let first_history = snap.usage_history.clone();
     let first_lines = snap.lines.clone();
 
     let snap = first.refresh(&fold_ctx(NOW + 60.0, false));
+    assert_eq!(
+        local_tokens(&snap),
+        47,
+        "a changed ledger bypasses the cached local total"
+    );
     assert_eq!(
         snap.usage_history, first_history,
         "same-process reuse serves the same history"

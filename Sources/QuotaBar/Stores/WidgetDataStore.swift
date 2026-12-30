@@ -36,6 +36,7 @@ struct ProviderHeaderInfo: Equatable {
 final class WidgetDataStore {
     @ObservationIgnored private var currencyPrecisions: [String: Int] = [:]
     private let registry: WidgetRegistry
+    private let presentedProviders: [Provider]
     private let providersByID: [String: ProviderRuntime]
 
     /// The display name of a registered provider, used by presentation-layer account pooling
@@ -173,6 +174,9 @@ final class WidgetDataStore {
     private let retiredSourceHistory: [RetainedProviderHistory]
     /// Usage saved for Grok Build accounts other than the one on the card. It changes on a sign-in switch.
     private var otherGrokBuildHistory: [RetainedProviderHistory] = []
+    @ObservationIgnored private var grokBuildLocalHistory: GrokBuildLocalHistory?
+    @ObservationIgnored private var grokBuildLocalHistoryData: Data?
+    @ObservationIgnored private var grokBuildLocalAttemptAt: Date?
     var retainedHistory: [RetainedProviderHistory] { retiredSourceHistory + otherGrokBuildHistory }
     private(set) var excludedRetainedHistoryIDs: Set<String>
 
@@ -199,14 +203,19 @@ final class WidgetDataStore {
     private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
         let id = GrokBuildAccountHistory.providerID
         let others = otherGrokBuildHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
-        guard let latest = others.map(\.refreshedAt).max(), let provider = registry.provider(id: id) else { return values }
+        // The machine-wide ledger cannot be attributed to a particular login. An excluded
+        // account must never come back through that ledger, even after another sign-in switch.
+        let accountExcluded = excludedRetainedHistoryIDs.contains { ProviderAccountID.family(of: $0) == id }
+        let local = accountExcluded ? nil : grokBuildLocalHistory
+        guard let latest = (others.map(\.refreshedAt) + [local?.refreshedAt].compactMap { $0 }).max(),
+              let provider = registry.provider(id: id) else { return values }
         let card = values[id] ?? ProviderSnapshot(
             providerID: id, displayName: provider.displayName, lines: [], refreshedAt: latest
         )
         let renderDate = now()
-        let usage = UsageHistoryAggregator.combinedCardHistory(
-            [card.usageHistory].compactMap { $0 } + others.map(\.usage), now: renderDate
-        )
+        let saved = [card.usageHistory].compactMap { $0 } + others.map(\.usage)
+        let usage = local?.filling(saved, now: renderDate)
+            ?? UsageHistoryAggregator.combinedCardHistory(saved, now: renderDate)
         var result = values
         if let descriptor = registry.historyDescriptorsByProvider[id] {
             result[id] = UsageHistorySnapshotRenderer.render(
@@ -215,6 +224,10 @@ final class WidgetDataStore {
         } else {
             result[id] = card
             result[id]?.usageHistory = usage
+        }
+        if let local, let current = result[id] {
+            let refreshedAt = [current.historyRefreshedAt, local.refreshedAt].compactMap { $0 }.max()
+            result[id]?.historyRefreshedAt = refreshedAt
         }
         return result
     }
@@ -225,9 +238,56 @@ final class WidgetDataStore {
         guard registry.provider(id: id) != nil else { return }
         let shownIdentity = localSnapshots[id]?.usageHistory == nil ? nil : providerIdentityKeys[id]
         let histories = cache.otherGrokBuildHistories(shownIdentityKey: shownIdentity)
+        let localData = cache.grokBuildLocalHistoryData()
+        if localData != grokBuildLocalHistoryData {
+            grokBuildLocalHistoryData = localData
+            grokBuildLocalHistory = localData.flatMap(ProviderSnapshotCache.decodeGrokBuildLocalHistory)
+            historyPresentationRevision &+= 1
+        }
         guard histories != otherGrokBuildHistory else { return }
         otherGrokBuildHistory = histories
         historyPresentationRevision &+= 1
+    }
+
+    /// When Grok Build's local usage was last read, while its export is unavailable.
+    var grokBuildFallback: (isNeeded: Bool, readAt: Date?, exportUnavailable: Bool) {
+        let id = GrokBuildAccountHistory.providerID
+        let unavailable = providerErrors[id] != nil || localSnapshots[id]?.historyWarning != nil
+        let readAt = [grokBuildLocalHistory?.refreshedAt, grokBuildLocalAttemptAt].compactMap { $0 }.max()
+        // A supplemental local ledger alongside a healthy export is normal. Treating it as a
+        // failed export would force another full refresh on every cooldown.
+        let waiting = grokBuildLocalHistory.map { $0.awaitingExport ?? true } ?? false
+        return (unavailable || waiting, readAt, unavailable)
+    }
+
+    /// New local Grok Build usage should not wait out the backoff from its failed sign-in.
+    func allowGrokBuildFallbackRefresh() {
+        guard grokBuildFallback.isNeeded else { return }
+        failureRetryAfter[FailureBackoffKey(providerID: GrokBuildAccountHistory.providerID, domain: .accounting)] = nil
+    }
+
+    /// Keep local usage out of the current account's snapshot, including after sign-in recovers.
+    private func updateGrokBuildLocalHistory(from snapshot: ProviderSnapshot, local: ProviderUsageHistory?) {
+        if !ProviderRefreshContext.scope.skipsLocalAccounting { grokBuildLocalAttemptAt = snapshot.refreshedAt }
+        let exported = snapshot.usageHistory != nil && snapshot.historyWarning == nil && Self.errorMessage(in: snapshot) == nil
+        let next: GrokBuildLocalHistory
+        if let local {
+            next = .recording(
+                local, over: grokBuildLocalHistory, refreshedAt: snapshot.refreshedAt,
+                now: now(), awaitingExport: !exported
+            )
+        } else if exported, var prior = grokBuildLocalHistory, prior.awaitingExport != false {
+            prior.awaitingExport = false
+            next = prior
+        } else {
+            return
+        }
+        guard next != grokBuildLocalHistory else { return }
+        grokBuildLocalHistoryData = cache.storeGrokBuildLocalHistory(next)
+        grokBuildLocalHistory = next
+        historyPresentationRevision &+= 1
+        invalidateMergedHistoryCache()
+        rebuildRenderedSnapshots(changedProviderID: GrokBuildAccountHistory.providerID)
     }
 
     func historyAccountIdentity(for providerID: String) -> String? {
@@ -275,16 +335,21 @@ final class WidgetDataStore {
         let line: MetricLine?
     }
     @ObservationIgnored private var spendWindowCache: [String: SpendWindowCacheEntry] = [:]
-    /// Single-entry reuse for `claudeDashboardHistorySnapshot`: the host section asks for the
-    /// combined snapshot on every body pass, and merging the lifetime histories plus rendering
-    /// the spend tiles is pure in its inputs, so identical inputs must not recompute it. The
-    /// key is the inputs themselves — the base (host) snapshot, the additional source IDs in
-    /// order, each source's actual history in merge order, and the calendar day the lifetime
-    /// window and spend tiles are computed against — so an account rotation, a removed or
-    /// disabled source, a new history fold, or day rollover all miss and recompute, while
-    /// unrelated re-renders hit. There is one combined host card (the share-card path asks for
-    /// the same host), so one entry suffices.
-    private struct ClaudeCombinedHistoryCacheEntry {
+    enum DashboardHistoryGroup: Hashable {
+        case claude
+        case codex
+
+        var sourceNote: String {
+            switch self {
+            case .claude: "From the Claude sources shown on this card"
+            case .codex: "From the Codex accounts shown on this card"
+            }
+        }
+    }
+
+    /// One merged snapshot per combined card. Changes to membership, histories, or the day
+    /// invalidate the entry. Scrolling and sharing reuse it while the inputs match.
+    private struct CombinedDashboardHistoryCacheEntry {
         let base: ProviderSnapshot
         let additionalProviderIDs: [String]
         let histories: [ProviderUsageHistory]
@@ -292,10 +357,10 @@ final class WidgetDataStore {
         let day: Date
         let snapshot: ProviderSnapshot
     }
-    @ObservationIgnored private var claudeCombinedHistoryCache: ClaudeCombinedHistoryCacheEntry?
-    /// How many times the combined Claude dashboard snapshot was actually recomputed.
+    @ObservationIgnored private var combinedDashboardHistoryCache: [DashboardHistoryGroup: CombinedDashboardHistoryCacheEntry] = [:]
+    /// How many times a combined dashboard snapshot was recomputed.
     /// Deterministic test hook for the cache-hit contract above.
-    @ObservationIgnored private(set) var claudeCombinedHistoryComputeCountForTesting = 0
+    @ObservationIgnored private(set) var combinedDashboardHistoryComputeCountForTesting = 0
     /// Each provider's history descriptor, keyed by provider ID — the classifying metadata the
     /// Usage History screen reuses (e.g. `estimatedCost`, which drives the lifetime hero's
     /// "(Est.)" mark).
@@ -528,8 +593,8 @@ final class WidgetDataStore {
     /// soft limit often, and dropping those caches frees little while forcing every timing file to be
     /// read again; only a request from macOS clears them.
     func unloadProviderCachesForMemoryPressure(keepingTiming: Bool = false) async {
-        // The combined Claude dashboard snapshot is recomputable from the live snapshots.
-        claudeCombinedHistoryCache = nil
+        // Combined dashboard history is recomputable from the live snapshots.
+        combinedDashboardHistoryCache.removeAll()
         // Providers served by the Rust engine keep their recomputable local-accounting caches there.
         // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
         // response without depending on which Swift wrapper the catalog constructed.
@@ -560,11 +625,14 @@ final class WidgetDataStore {
         postNotification: (@MainActor (String, String, String, String) async -> Bool)? = nil,
         providerIdentityKeys: [String: String] = [:],
         savedAccountRecords: [ProviderAccountRecord] = [],
+        backendOnlyProviderIDs: Set<String> = [],
         foldBatch: EngineFoldBatchClient? = nil
     ) {
         precondition(slowProviderRefreshThreshold >= 0)
         precondition(providerRefreshTimeout > 0)
         self.registry = registry
+        let presentedProviders = registry.providers.filter { !backendOnlyProviderIDs.contains($0.id) }
+        self.presentedProviders = presentedProviders
         self.providersByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
         self.cache = cache
         self.defaults = defaults
@@ -606,12 +674,13 @@ final class WidgetDataStore {
         let retentionDate = now()
         let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
         cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
-        let registeredIDs = registry.providers.map(\.id)
+        // Backend-only accounts can keep their saved usage after their quota cards go away.
+        let presentedIDs = presentedProviders.map(\.id)
         self.retiredSourceHistory = cache.retainedHistories(
-            registeredIDs: Set(registeredIDs), accountRecords: savedAccountRecords,
+            presentedIDs: Set(presentedIDs), accountRecords: savedAccountRecords,
             liveIdentityKeys: providerIdentityKeys
         )
-        var loaded = cache.loadSnapshots(providerIDs: registeredIDs)
+        var loaded = cache.loadSnapshots(providerIDs: presentedIDs)
         for cardID in Array(loaded.keys) where cache.hasStaleAccountStamp(
             providerID: cardID,
             currentIdentityKey: providerIdentityKeys[cardID]
@@ -1749,6 +1818,8 @@ final class WidgetDataStore {
         // The large snapshot fragment can be prepared off the actor without touching any cache
         // state. All ownership/identity decisions, the final merge/write, freshness mark and
         // in-memory publication remain one uninterrupted actor turn after this suspension.
+        let localFallbackHistory = fetchedSnapshot?.localFallbackHistory
+        fetchedSnapshot?.localFallbackHistory = nil
         var prepared: ProviderSnapshotJSON.PreparedFragment? = nil
         if let candidate = fetchedSnapshot, candidate.usageHistory != nil,
            Self.errorMessage(in: candidate) == nil, candidate.errorCategory != .cancelled,
@@ -1860,6 +1931,9 @@ final class WidgetDataStore {
                 .refresh,
                 "\(providerID) slow refresh (\(durationMs)ms, threshold=\(Int(slowProviderRefreshThreshold * 1000))ms)"
             )
+        }
+        if providerID == GrokBuildAccountHistory.providerID {
+            updateGrokBuildLocalHistory(from: snapshot, local: localFallbackHistory)
         }
         if let message = Self.errorMessage(in: snapshot) {
             // Failed refresh: surface the error but keep the last good snapshot on screen rather than
@@ -2584,7 +2658,7 @@ final class WidgetDataStore {
         }
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
-        let spendProviders = registry.providers.filter {
+        let spendProviders = presentedProviders.filter {
             spendCapableIDs.contains($0.id)
                 && (showsDisabledProviderUsage() || isProviderEnabled($0.id))
         } + includedRetainedHistory.map(\.provider)
@@ -2845,8 +2919,8 @@ final class WidgetDataStore {
         return data.hasData ? data : nil
     }
 
-    func claudeDashboardHistorySnapshot(
-        host: ProviderSnapshot?, additionalProviderIDs: [String]
+    func combinedDashboardHistorySnapshot(
+        for group: DashboardHistoryGroup, host: ProviderSnapshot?, additionalProviderIDs: [String]
     ) -> ProviderSnapshot? {
         guard !additionalProviderIDs.isEmpty else { return nil }
         let sources = additionalProviderIDs.compactMap { dashboardSnapshot(for: $0).value }
@@ -2858,7 +2932,7 @@ final class WidgetDataStore {
         let histories = [host?.usageHistory].compactMap { $0 } + extra
         let calendar = Calendar.current
         let day = calendar.startOfDay(for: date)
-        if let cached = claudeCombinedHistoryCache,
+        if let cached = combinedDashboardHistoryCache[group],
            cached.base == base,
            cached.additionalProviderIDs == additionalProviderIDs,
            cached.histories == histories,
@@ -2870,11 +2944,11 @@ final class WidgetDataStore {
         let snapshot = UsageHistorySnapshotRenderer.render(
             local: base, history: history,
             descriptor: .init(scope: .machineLocal, estimatedCost: true,
-                              sourceNote: "From the Claude sources shown on this card"),
+                              sourceNote: group.sourceNote),
             now: date, combined: false
         )
-        claudeCombinedHistoryComputeCountForTesting += 1
-        claudeCombinedHistoryCache = ClaudeCombinedHistoryCacheEntry(
+        combinedDashboardHistoryComputeCountForTesting += 1
+        combinedDashboardHistoryCache[group] = CombinedDashboardHistoryCacheEntry(
             base: base,
             additionalProviderIDs: additionalProviderIDs,
             histories: histories,
@@ -3150,8 +3224,7 @@ final class WidgetDataStore {
             // Optional expiry instants (Codex rate-limit-reset credits): surfaced in the row's hover
             // tooltip (see `expiryTooltip`), with the row re-rendering on the clock tick so they stay live.
             data.expiriesAt = expiriesAt
-            // Unknown-model names (Cursor spend tiles): drive the label warning triangle whose hover lists
-            // the models this period used that the pricing manifest can't price, so the cost is incomplete.
+            // Retain pricing coverage details for the value tooltip when there is no breakdown.
             data.unknownModels = unknownModels
             data.modelBreakdown = modelBreakdown
             // A tile whose selection finds no value (e.g. a cost-only tile on a day the scanner couldn't

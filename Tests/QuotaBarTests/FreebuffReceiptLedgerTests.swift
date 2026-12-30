@@ -8,11 +8,7 @@ final class FreebuffReceiptLedgerTests: XCTestCase {
     }
 
     private func trash(_ directory: URL) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-        process.arguments = ["-v", directory.path]
-        try? process.run()
-        process.waitUntilExit()
+        try? FileManager.default.removeItem(at: directory)
     }
 
     /// A ledger with the production schema, seeded with `(responseID, subscription, outputTokens)` rows.

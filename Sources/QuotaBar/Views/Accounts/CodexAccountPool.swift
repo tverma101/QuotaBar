@@ -1,8 +1,8 @@
 import Foundation
 
 /// Presentation-only pooling of several Codex accounts into one dashboard card. Every `codex@…`
-/// provider keeps refreshing, pinning and recording history on its own; only the dashboard folds
-/// their Session and Weekly limits into the first card and hides the others.
+/// provider keeps refreshing, pinning and recording history on its own. The dashboard folds
+/// their quota windows and spend history into the first card and hides the others.
 @MainActor
 enum CodexAccountPool {
     /// Settings toggle ("Combine Accounts on Dashboard"). On by default.

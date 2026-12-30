@@ -57,6 +57,21 @@ describe("grok plugin", () => {
     delete globalThis.__openusage_plugin
   })
 
+  it("retains local usage once even when quota is unavailable", async () => {
+    const ctx = makeCtx()
+    const daily = [{ date: "2026-12-01", totalTokens: 800, models: { "grok-test": { totalTokens: 800 } } }]
+    ctx.host.grokLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily } })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledExactlyOnceWith({ displayName: "Grok", daily })
+    ctx.account = { instanceId: "grok:other", baseProviderId: "grok", label: "Other" }
+    ctx.util.readProviderCredential = () => ({ accessToken: "fixture-other-account" })
+    mockGrokApi(ctx)
+    plugin.probe(ctx)
+    expect(ctx.host.grokLogs.queryDaily).toHaveBeenCalledTimes(1)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledTimes(1)
+  })
+
   it("throws when auth file is missing", async () => {
     const ctx = makeCtx()
     const plugin = await loadPlugin()

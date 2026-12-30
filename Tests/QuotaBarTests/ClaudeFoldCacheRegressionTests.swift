@@ -19,7 +19,7 @@ final class ClaudeFoldCacheRegressionTests: XCTestCase {
 
     func testWarmResultRepricesAndInvalidatesOnRewriteAdditionAndRemoval() async throws {
         let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl": line("a")])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let scanner = ClaudeLogFixture.scanner(home: home)
         let first = await scanner.scan(now: now, pricing: pricing(10))
         let warm = await scanner.scan(now: now.addingTimeInterval(1), pricing: pricing(10))
@@ -47,7 +47,7 @@ final class ClaudeFoldCacheRegressionTests: XCTestCase {
     func testWindowAndMidnightRolloverCannotReuseOldTotals() async throws {
         let yesterday = now.addingTimeInterval(-86_400)
         let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl": line("a", at: yesterday)])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let scanner = ClaudeLogFixture.scanner(home: home)
         let wide = await scanner.scan(daysBack: 1, now: now, pricing: pricing(10))
         let narrow = await scanner.scan(daysBack: 0, now: now, pricing: pricing(10))
@@ -59,7 +59,7 @@ final class ClaudeFoldCacheRegressionTests: XCTestCase {
 
     func testClockRollbackRechecksFutureRowsForNativeAndGatewayCaches() async throws {
         let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl": line("a", model: "anthropic/opencode_go/model")])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let scanner = ClaudeLogFixture.scanner(home: home)
         _ = await scanner.scan(now: now, pricing: pricing(10))
         let complete = await scanner.foldParsedEntries(now: now, roots: [home], hostedGatewayOnly: true) { _ in }
@@ -76,7 +76,7 @@ final class ClaudeFoldCacheRegressionTests: XCTestCase {
 
     func testWarmCacheStillChecksOwnershipAndCancellation() async throws {
         let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl": line("a")])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let readable = Readability()
         let scanner = ClaudeLogUsageScanner(
             environment: FakeEnvironment(["CLAUDE_CONFIG_DIR": home.path]), homeDirectory: { home },
@@ -108,7 +108,7 @@ final class ClaudeFoldCacheRegressionTests: XCTestCase {
         let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl":
             [parent, replay, line("gateway", input: 20, model: "anthropic/opencode_go/model")].joined(separator: "\n")
         ])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let scanner = ClaudeLogFixture.scanner(home: home)
         for _ in 0..<2 {
             let values = CollectedEntries()
@@ -130,7 +130,7 @@ final class ClaudeFoldCacheRegressionTests: XCTestCase {
 
     func testWarmResultRevalidatesSourceAfterOwnershipLookupSuspends() async throws {
         let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl": line("a")])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let ownership = Readability()
         let scanner = ClaudeLogUsageScanner(
             environment: FakeEnvironment(["CLAUDE_CONFIG_DIR": home.path]), homeDirectory: { home },

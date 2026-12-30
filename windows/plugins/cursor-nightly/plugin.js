@@ -1986,8 +1986,57 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
     return connectResult
   }
 
+  // Without a working sign-in, show the usage this computer has already saved.
+  function localOnlyResult(ctx, error) {
+    if (isNightly(ctx) || typeof error !== "string") return null
+    var account = ctx.account
+    if (account && account.instanceId && account.baseProviderId && account.instanceId !== account.baseProviderId) return null
+    if (!ctx.host.cursorLogs || typeof ctx.host.cursorLogs.queryDaily !== "function") return null
+    var lines = []
+    try {
+      var resp = ctx.host.cursorLogs.queryDaily({ since: cursorSince31DaysAgo(), saved: true })
+      var saved = resp && resp.status === "ok" && resp.data && Array.isArray(resp.data.daily) ? resp.data.daily : []
+      if (saved.length) {
+        if (ctx.host.usageDaily && typeof ctx.host.usageDaily.ingest === "function") {
+          ctx.host.usageDaily.ingest({ displayName: cursorAccountDisplayName(ctx), source: "local_logs", daily: saved })
+        }
+        var day = function (key) { return saved.filter(function (row) { return cursorDayKey(row.date) === key }) }
+        var options = { formatTokens: fmtCursorTokens }
+        lines.push(ctx.line.usage(Object.assign({ label: "Today", daily: day(cursorYyyymmdd(new Date())) }, options)))
+        lines.push(ctx.line.usage(Object.assign({ label: "Yesterday", daily: day(cursorYesterdayYyyymmdd()) }, options)))
+        lines.push(ctx.line.usage(Object.assign({ label: "Last 30 Days", daily: saved }, options)))
+        var points = collectCursorActivityChartPoints(saved).map(function (point) {
+          return { label: point.label, value: point.value, valueLabel: fmtCursorTokens(point.value) + " tok" }
+        })
+        if (points.length) {
+          lines.push(ctx.line.barChart({
+            label: "Activity trend",
+            points: points,
+            note: "From Grok Build usage saved on this computer.",
+            color: "#6B7280",
+          }))
+        }
+      } else {
+        attachCursorTranscriptActivity(ctx, { lines: lines })
+      }
+    } catch (e) {
+      ctx.host.log.warn("saved Grok Build usage failed: " + String(e))
+      return null
+    }
+    if (!lines.length) return null
+    ctx.host.log.warn("Grok Build refresh failed. Showing usage saved on this computer.")
+    return { plan: null, lines: lines, warning: "Showing local usage only. " + error }
+  }
+
   function probe(ctx) {
-    var result = probeImpl(ctx)
+    var result
+    try {
+      result = probeImpl(ctx)
+    } catch (error) {
+      var local = localOnlyResult(ctx, error)
+      if (local) return local
+      throw error
+    }
     if (lastProbeWasDevMock) return result
     result = attachGrokBotUsage(ctx, result, lastProbeAccessToken)
     result = attachCursorTranscriptActivity(ctx, result)

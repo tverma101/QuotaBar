@@ -6,6 +6,27 @@ import XCTest
 final class LocalHistoryChangeScheduleTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_795_000_000)
 
+    func testLocalGrokBuildUsageIsWatchedOnlyWhileItsExportIsUnavailable() throws {
+        let home = try makeTempDir()
+        let store = home.appendingPathComponent(".cursor/projects/p/sdk-agent-store/s")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        try writeFile(store.appendingPathComponent("index.db"), modifiedAt: start)
+        var sources = emptySources()
+        sources.grokBuildLocalHome = home
+        var schedule = LocalHistoryChangeSchedule(sources: sources)
+        func probe(_ offset: TimeInterval) -> Set<String> {
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"], historyRefreshedAt: { _ in nil }, isVisible: true,
+                onBatteryOrLowPower: false, now: start.addingTimeInterval(offset), uptime: offset
+            )
+        }
+        XCTAssertEqual(probe(10), [])
+        schedule.observeCursorFallback(isNeeded: true, readAt: nil)
+        XCTAssertEqual(probe(20), ["cursor"])
+        schedule.observeCursorFallback(isNeeded: true, readAt: start.addingTimeInterval(20))
+        XCTAssertEqual(probe(1_000), [])
+    }
+
     func testOpenCodeWALChangeRespectsVisibleAndHiddenIntervalsAndStaysIdleWhenUnchanged() throws {
         let root = try makeTempDir()
         let db = root.appendingPathComponent("opencode.db")
@@ -494,6 +515,157 @@ final class LocalHistoryChangeScheduleTests: XCTestCase {
             uptime: 120
         ))
         XCTAssertEqual(unchanged, [])
+    }
+
+    func testAuthenticatedCursorWithMissingOrOverdueHistoryTriggersWithoutWaitingForMeterDrift() {
+        let provider = Provider(id: "cursor", displayName: "Grok Build", icon: .providerMark("cursor"), links: [])
+        let meters = ProviderSnapshot.make(
+            provider: provider,
+            plan: "Pro",
+            lines: [.progress(label: "Total usage", used: 2, limit: 100, format: .percent)],
+            refreshedAt: start
+        )
+        var schedule = LocalHistoryChangeSchedule(sources: emptySources(), staleHistoryInterval: 4 * 3600)
+
+        // Before any authenticated meter observation, missing history stays idle.
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in nil },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start,
+                uptime: 10
+            ),
+            []
+        )
+
+        // Once live meters succeed (e.g. launch or account switch), missing history schedules immediately.
+        schedule.observeCursorSnapshot(meters)
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in nil },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start,
+                uptime: 20
+            ),
+            ["cursor"]
+        )
+
+        // Fresh history after the fold stays idle within the stale interval.
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in self.start },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(600),
+                uptime: 620
+            ),
+            []
+        )
+
+        // Overdue history (>= staleHistoryInterval) triggers even if meters stayed flat.
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in self.start },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(4 * 3600),
+                uptime: 4 * 3600 + 20
+            ),
+            ["cursor"]
+        )
+
+        // While the export is failing, overdue history does not hammer the endpoint.
+        schedule.observeCursorFallback(isNeeded: true, readAt: start.addingTimeInterval(4 * 3600), exportUnavailable: true)
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in nil },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(5 * 3600),
+                uptime: 5 * 3600 + 20
+            ),
+            []
+        )
+
+        // Once sign-in recovers (local fallback still held, export no longer unavailable), it schedules once.
+        schedule.observeCursorFallback(isNeeded: true, readAt: start.addingTimeInterval(4 * 3600), exportUnavailable: false)
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in self.start.addingTimeInterval(5 * 3600) },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(5 * 3600 + 10),
+                uptime: 5 * 3600 + 30
+            ),
+            ["cursor"]
+        )
+    }
+
+    func testAuthenticatedCursorTriggersWhenLocalSdkOrCacheUpdatesAfterLastFold() throws {
+        let home = try makeTempDir()
+        let store = home.appendingPathComponent(".cursor/projects/p/sdk-agent-store/s")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        let db = store.appendingPathComponent("index.db")
+        try writeFile(db, modifiedAt: start.addingTimeInterval(120))
+
+        var sources = emptySources()
+        sources.grokBuildLocalHome = home
+        var schedule = LocalHistoryChangeSchedule(sources: sources)
+        let provider = Provider(id: "cursor", displayName: "Grok Build", icon: .providerMark("cursor"), links: [])
+        schedule.observeCursorSnapshot(ProviderSnapshot.make(
+            provider: provider,
+            plan: "Pro",
+            lines: [.progress(label: "Total usage", used: 2, limit: 100, format: .percent)],
+            refreshedAt: start
+        ))
+
+        // Local SDK write newer than last fold triggers after cursor cooldown even with flat meters.
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in self.start },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(600),
+                uptime: 600
+            ),
+            ["cursor"]
+        )
+        // Once folded past the file mtime, subsequent ticks stay idle.
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in self.start.addingTimeInterval(600) },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(1_200),
+                uptime: 1_200
+            ),
+            []
+        )
+
+        let legacy = home.appendingPathComponent(".t3/userdata/usage-cursor-account-cache-v1.json")
+        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeFile(legacy, modifiedAt: start.addingTimeInterval(1_500))
+        XCTAssertEqual(
+            schedule.requestChangedProviderIDs(
+                enabledProviderIDs: ["cursor"],
+                historyRefreshedAt: { _ in self.start.addingTimeInterval(1_200) },
+                isVisible: true,
+                onBatteryOrLowPower: false,
+                now: start.addingTimeInterval(1_800),
+                uptime: 1_800
+            ),
+            ["cursor"]
+        )
     }
 
     private func emptySources(openCodeDirs: [String] = []) -> LocalHistoryChangeSchedule.Sources {

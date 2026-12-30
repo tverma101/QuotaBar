@@ -28,9 +28,15 @@ function okJson(body) {
 
 /** A Desktop history database holding the given receipts. */
 function mockDesktop(ctx, rows) {
+  const db = new DatabaseSync(":memory:")
+  db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, harness_id TEXT);
+    CREATE TABLE messages (thread_id TEXT, seq INTEGER, request_id TEXT, ts INTEGER, metrics_json TEXT, role TEXT);
+    INSERT INTO threads VALUES ('thread', 'codebuff');`)
+  const insert = db.prepare("INSERT INTO messages VALUES ('thread', ?, ?, ?, ?, 'assistant')")
+  rows.forEach(({ id, stamp, ...usage }, seq) => insert.run(seq, id, stamp, JSON.stringify({ usage })))
   ctx.host.fs.writeText(DB_PATH, "")
-  ctx.host.sqlite.query.mockImplementation((_path, sql) =>
-    sql.includes("sqlite_schema") ? "[]" : JSON.stringify(rows))
+  ctx.host.sqlite.query.mockImplementation((_path, sql) => JSON.stringify(db.prepare(sql).all()))
+  return db
 }
 
 /** Execute the actual plugin SQL against a synthetic Desktop schema. */
@@ -97,9 +103,40 @@ describe("freebuff plugin", () => {
     const result = (await loadPlugin()).probe(ctx)
     expect(value(result, "Today")).toBe("4 tokens")
     expect(value(result, "Last 30 Days")).toBe("14 tokens")
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledExactlyOnceWith({
+      displayName: "Freebuff",
+      daily: expect.arrayContaining([
+        { date: "2026-02-02", totalTokens: 4 },
+        { date: "2026-01-20", totalTokens: 10 },
+      ]),
+    })
     expect(result.warning).toBeUndefined()
     expect(result.lines.map((line) => line.label)).toEqual(["Today", "Last 30 Days"])
     expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("groups only recorded model IDs and never assigns unnamed usage to the last model", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    const now = new Date(2026, 1, 2, 12).toISOString()
+    ctx.nowIso = now
+    mockDesktop(ctx, [
+      { ...receipt("a", now, 3), model: "vendor/flash" },
+      { ...receipt("b", now, 5), model: "vendor/flash" },
+      { ...receipt("c", now, 1), model: "__proto__" },
+      receipt("d", now, 2),
+    ])
+    const result = (await loadPlugin()).probe(ctx)
+    expect(value(result, "Today")).toBe("15 tokens")
+    expect(result.lines[0].usage).toMatchObject({ tokens: 15, costUsd: null })
+    expect(result.lines[0].modelBreakdown.map(row => [row.model, row.tokens])).toEqual([
+      ["vendor/flash", 10], ["__proto__", 2],
+    ])
+    const day = ctx.host.usageDaily.ingest.mock.calls[0][0].daily[0]
+    expect(day.totalTokens).toBe(15)
+    expect(day.models["vendor/flash"].totalTokens).toBe(10)
+    expect(day.models["__proto__"].totalTokens).toBe(2)
+    expect(Object.keys(day.models)).toHaveLength(2)
   })
 
   it("keeps valid Desktop messages and manager receipts when one manager row is malformed", async () => {
@@ -168,6 +205,61 @@ describe("freebuff plugin", () => {
     }
   })
 
+  it("names Desktop turns after their thread's saved model", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    const now = new Date(2026, 1, 2, 12).toISOString()
+    ctx.nowIso = now
+    const db = mockDesktop(ctx, [receipt("a", now, 3), { ...receipt("b", now, 5), model: "vendor/recorded" }])
+    db.exec(`ALTER TABLE threads ADD COLUMN model TEXT; ALTER TABLE threads ADD COLUMN world_snapshot TEXT;
+      UPDATE threads SET model = '', world_snapshot = '{"model":"deepseek/deepseek-v4-flash"}';`)
+    ;(await loadPlugin()).probe(ctx)
+    const day = ctx.host.usageDaily.ingest.mock.calls[0][0].daily[0]
+    expect(day.models["deepseek/deepseek-v4-flash"].totalTokens).toBe(4)
+    expect(day.models["vendor/recorded"].totalTokens).toBe(6)
+  })
+
+  it("counts more than 10,000 Desktop turns and reuses unchanged databases", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    const now = new Date(2026, 1, 2, 12).getTime()
+    ctx.nowIso = new Date(now).toISOString()
+    const db = mockDesktop(ctx, [])
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10001)
+      INSERT INTO messages SELECT 'thread', i, NULL, ${now - 1000}, '{"usage":{"inputTokens":1,"outputTokens":1}}', 'assistant' FROM n`)
+    db.prepare("INSERT INTO messages VALUES ('thread', 20000, NULL, ?, ?, 'assistant')")
+      .run(now + 60_000, JSON.stringify({ usage: { inputTokens: 4, outputTokens: 1 } }))
+    let stamp = "one"
+    ctx.host.sqlite.stamp = vi.fn(() => stamp)
+    const plugin = await loadPlugin()
+    const tokens = result => result.lines.find(line => line.label === "Today").usage.tokens
+    expect(tokens(plugin.probe(ctx))).toBe(20002)
+    const reads = ctx.host.sqlite.query.mock.calls.length
+    ctx.nowIso = new Date(now + 120_000).toISOString()
+    expect(tokens(plugin.probe(ctx))).toBe(20007)
+    expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(reads)
+    db.exec("DELETE FROM messages WHERE seq = 1")
+    stamp = "two"
+    expect(tokens(plugin.probe(ctx))).toBe(20005)
+  })
+
+  it("leaves out Desktop turns with inconsistent token counts", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    const now = new Date(2026, 1, 2, 12).toISOString()
+    ctx.nowIso = now
+    mockDesktop(ctx, [
+      receipt("ok", now, 3),
+      { ...receipt("total", now, 3), totalTokens: 99 },
+      { ...receipt("cached", now, 3), cachedInputTokens: 4 },
+      { ...receipt("text", now, "3") },
+      { ...receipt("fraction", now, 1.5) },
+    ])
+    const result = (await loadPlugin()).probe(ctx)
+    expect(value(result, "Today")).toBe("4 tokens")
+    expect(result.warning).toMatch(/history is incomplete/i)
+  })
+
   it.each([
     ["invalid JSON", () => "{not-json"],
     ["oversized JSON", oversizedMetrics],
@@ -220,7 +312,7 @@ describe("freebuff plugin", () => {
       expect(value(result, "Last 30 Days")).toBe("4 tokens")
       expect(result.warning).toMatch(/history is incomplete/i)
       const cache = JSON.parse(ctx.host.fs.readText(ctx.app.pluginDataDir + "/history-v1.json"))
-      expect(cache.desktop.filter((receipt) => receipt.malformedMessage)).toHaveLength(4)
+      expect(cache.desktop.reduce((sum, receipt) => sum + (receipt.malformedMessages || 0), 0)).toBe(4)
       const reads = ctx.host.sqlite.query.mock.calls.length
       const cached = plugin.probe(ctx)
       expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(reads)
@@ -395,6 +487,16 @@ describe("freebuff plugin", () => {
     setEnv(ctx, { HOME: "/home/user" })
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("Use Freebuff Desktop, then refresh. No sign-in needed.")
+  })
+
+  it("refuses extra accounts before reading machine-local history", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.account = { instanceId: "freebuff:work", baseProviderId: "freebuff" }
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow(/Extra Freebuff accounts/)
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
   })
 
   it("picks up Desktop's first use on the next refresh", async () => {

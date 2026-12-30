@@ -196,4 +196,31 @@ describe("GlobalShortcutSection", () => {
     expect(onGlobalShortcutChange).not.toHaveBeenCalled()
     expect(screen.queryByRole("textbox", { name: /Press keys/i })).toBeNull()
   })
+
+  it("shows Ctrl for CommandOrControl shortcuts on Windows", () => {
+    platform.value = "windows"
+    renderSection("CommandOrControl+Shift+U")
+    expect(screen.getByText("Ctrl + Shift + U")).toBeInTheDocument()
+  })
+
+  it("records Ctrl as CommandOrControl and the Windows key as Super on Windows", async () => {
+    platform.value = "windows"
+    const { onGlobalShortcutChange } = renderSection()
+    const textbox = await startRecording()
+
+    fireEvent.keyDown(textbox, { key: "Control", code: "ControlLeft" })
+    fireEvent.keyDown(textbox, { key: "U", code: "KeyU" })
+    expect(screen.getByText("Ctrl + U")).toBeInTheDocument()
+    fireEvent.keyUp(textbox, { key: "U", code: "KeyU" })
+    fireEvent.keyUp(textbox, { key: "Control", code: "ControlLeft" })
+    expect(onGlobalShortcutChange).toHaveBeenLastCalledWith("CommandOrControl+U")
+
+    const second = await startRecording()
+    fireEvent.keyDown(second, { key: "Meta", code: "MetaLeft" })
+    fireEvent.keyDown(second, { key: "U", code: "KeyU" })
+    expect(screen.getByText("Win + U")).toBeInTheDocument()
+    fireEvent.keyUp(second, { key: "U", code: "KeyU" })
+    fireEvent.keyUp(second, { key: "Meta", code: "MetaLeft" })
+    expect(onGlobalShortcutChange).toHaveBeenLastCalledWith("Super+U")
+  })
 })

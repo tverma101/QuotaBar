@@ -18,17 +18,25 @@ final class GenerationSpeedStore {
     /// Set on the first visit; popover opens read ahead only for people who use Token Speed.
     static let visitedKey = "quotabar.tokenSpeed.visited"
 
-    private(set) var report: GenerationSpeedReport?
+    private(set) var report: GenerationSpeedReport? {
+        // Old cards on their way out keep their own cache. Two scans can have
+        // identical timestamps but different readings, even for the same source.
+        didSet { analyticsCache = GenerationSpeedAnalyticsCache() }
+    }
+    @ObservationIgnored private(set) var analyticsCache = GenerationSpeedAnalyticsCache()
     private(set) var isLoading = false
     private(set) var didFail = false
     private(set) var refreshRequest = 0
-    var focusedSection: GenerationSpeedReport.Section.ID?
+    var focusedProviderID: String?
 
     func requestRefresh() { refreshRequest &+= 1 }
 
-    func focus(_ source: GenerationSpeedSource) { focusedSection = .standard(source) }
+    func focus(providerID: String) { focusedProviderID = ProviderAccountID.family(of: providerID) }
 
     private var generation = 0
+    // A view is recreated when returning to Speed. Keep the acknowledgement with the
+    // request so a single manual refresh cannot force another scan on every visit.
+    @ObservationIgnored private var handledRefreshRequest = 0
     private var prefetchTask: Task<Void, Never>?
     private var prefetchID = 0
     /// The loading generation owned by a running read-ahead, never by a foreground load.
@@ -54,11 +62,15 @@ final class GenerationSpeedStore {
         now: Date = Date(),
         requiredSources: Set<String>? = nil,
         requiredDays: Int = 7,
+        delay: Duration = .milliseconds(450),
         scan: @escaping @MainActor () async throws -> GenerationSpeedReport
     ) {
         guard defaults.bool(forKey: Self.visitedKey),
               !isFresh(now, within: Self.readAheadFreshness, covering: requiredSources, days: requiredDays) else { return }
-        prefetch(now: now, requiredSources: requiredSources, requiredDays: requiredDays, scan: scan)
+        // A quick glance at Usage should never start reading local databases. Opening
+        // Speed during this delay cancels the queued work and loads immediately.
+        prefetch(now: now, requiredSources: requiredSources, requiredDays: requiredDays,
+                 delay: delay, scan: scan)
     }
 
     private func isFresh(
@@ -84,6 +96,7 @@ final class GenerationSpeedStore {
         now: Date = Date(),
         requiredSources: Set<String>? = nil,
         requiredDays: Int = 7,
+        delay: Duration = .zero,
         scan: @escaping @MainActor () async throws -> GenerationSpeedReport
     ) -> Task<Void, Never>? {
         guard prefetchTask == nil, !isLoading, !isFresh(now, covering: requiredSources, days: requiredDays) else { return nil }
@@ -94,6 +107,9 @@ final class GenerationSpeedStore {
             // A cancelled read must not clear a newer one started after it.
             defer {
                 if self.prefetchID == id { self.prefetchTask = nil }
+            }
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
             }
             // A close (or foreground load) may cancel a task while it is still queued.
             // It must not claim a scan generation or start any local reads in that case.
@@ -126,6 +142,7 @@ final class GenerationSpeedStore {
     /// the hosting root in the same runloop, so the view may unmount without receiving it.
     func releaseStaleChartPoints(now: Date = Date()) {
         cancelPrefetch()
+        analyticsCache.removeAll()
         guard var report, now.timeIntervalSince(report.scannedAt) >= Self.readAheadFreshness,
               report.hasChartPoints else { return }
         report.removeChartPoints()
@@ -145,7 +162,9 @@ final class GenerationSpeedStore {
         // A read-ahead is deliberately slow. Files it finished stay cached, so starting over at full
         // speed is quicker than waiting for it.
         cancelPrefetch()
-        if !force, isFresh(now, covering: requiredSources, days: requiredDays) { return }
+        let requested = refreshRequest != handledRefreshRequest
+        handledRefreshRequest = refreshRequest
+        if !force, !requested, isFresh(now, covering: requiredSources, days: requiredDays) { return }
         await run(sources: requiredSources, days: requiredDays, now: now, scan: scan)
     }
 

@@ -12,11 +12,11 @@ bash script/test_suites.sh --build
 
 `test_suites.sh` builds and tests the Rust core, checks the CI workflow, exercises the shell measurement driver using a fake `swift` executable, runs every `*Tests.py` unittest file, then runs the complete SwiftPM test set. Use `--build` to check that the SwiftPM test build produced both the app and CLI. The Rust library and its tests use the same Cargo build directory and optimization settings, so running tests can reuse the compiled engine. All tests run without provider credentials unless they are explicitly opted into live validation.
 
-The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure. Hosted macOS CI uses three, one per core.
+The default is four Swift build/test jobs on Macs with at least four cores and 16 GB of memory (two otherwise), with indexing disabled and line-table-only debug info to lower peak memory and link time. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed, or set `QUOTABAR_CI_SWIFT_LINE_TABLES=0` for full DWARF debug info. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure. Hosted macOS CI uses three, one per core. Local fast app builds (`script/build_and_run.sh`) use a separate `.build/fast-local` scratch directory so switching between app builds and tests preserves both build caches.
 
 Run only the script, workflow, and Python checks with `bash script/test_suites.sh --scripts`. They need no Swift or Rust build. CI runs them on Linux for every change, so the macOS job skips them with `QUOTABAR_SCRIPT_CHECKS=0`.
 
-Set `QUOTABAR_SPLIT_TESTS=1`, as CI does, to run the Swift tests as two halves at the same time. The second half runs everything the first leaves out, and a failure in either fails the run.
+`test_suites.sh` splits Swift tests across parallel shards by default on multi-core Macs (up to four shards, or `QUOTABAR_TEST_SHARDS=1..4`). The final shard skips the exact union of earlier filters so every new test runs once, and a failure in any shard fails the run. Set `QUOTABAR_SPLIT_TESTS=0` to run in one process.
 
 `verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the shell and Swift build-policy checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 
@@ -36,6 +36,13 @@ Linux Desktop CI runs when the Windows and Linux app or its shared inputs change
 
 For local Rust changes in `windows/`, use `cargo test --locked -p quotabar-core -p quotabar-cli`.
 Use `--release` for optimized measurements or to match the CI profile.
+
+Run `bun scripts/benchmark-reports.ts` in `windows/` to measure six History range changes,
+30 selections of one day's model details, and the first Token Speed chart. It measures the
+effect of reusing the History index, looking up the selected days directly, and building only
+the selected model's timing chart. The fixed synthetic fixtures
+exercise 46,800 daily rows and 96,000 timing receipts. The script compares the resulting report values
+before printing median wall times. It measures report computation, outside of native reads and rendering.
 
 ## Linux CI
 

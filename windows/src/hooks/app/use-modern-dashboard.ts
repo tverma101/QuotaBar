@@ -5,7 +5,6 @@ import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import { buildProviderWidgetGroups } from "@/components/modern/widget-grouped-list"
 import { buildMetricDescriptors, findMetricLine } from "@/lib/metric-registry"
 import {
-  migrateModernPlacedToTrayLines,
   pinnedIdsFromTrayLines,
   placedIdsFromPluginSettings,
   providerOrderFromPluginSettings,
@@ -27,13 +26,14 @@ import { useModernLayoutStore } from "@/stores/modern-layout-store"
  */
 export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: number | null) {
   const dashboardActive = nowMs !== null
-  const { displayMode, resetTimerDisplayMode, timeFormatMode, displayCurrency, exchangeRatesRevision } = useAppPreferencesStore(
+  const { displayMode, resetTimerDisplayMode, timeFormatMode, displayCurrency, exchangeRatesRevision, showAccountIdentity } = useAppPreferencesStore(
     useShallow((s) => ({
       displayMode: s.displayMode,
       resetTimerDisplayMode: s.resetTimerDisplayMode,
       timeFormatMode: s.timeFormatMode,
       displayCurrency: s.displayCurrency,
       exchangeRatesRevision: s.exchangeRatesRevision,
+      showAccountIdentity: s.showAccountIdentity,
     })),
   )
   const { pluginsMeta, pluginSettings } = useAppPluginStore(
@@ -61,32 +61,25 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
     if (!pluginSettings || !layout.hydrated) return
     const state = useModernLayoutStore.getState()
 
-    let settings = pluginSettings
     if (state.initialized && state.placedMetricIds.length > 0) {
-      const migrated = migrateModernPlacedToTrayLines(pluginSettings, state.placedMetricIds)
-      if (migrated !== pluginSettings) {
-        settings = migrated
-        void runPluginSettingsOperation(async () => {
-          const current = useAppPluginStore.getState().pluginSettings
-          if (!current) return
-          const next = migrateModernPlacedToTrayLines(current, useModernLayoutStore.getState().placedMetricIds)
-          if (next === current) return
-          useAppPluginStore.getState().setPluginSettings(next)
-          await savePluginSettings(next)
-          // Imported once. Keeping the old list would undo a later reset to defaults.
-          useModernLayoutStore.setState({ placedMetricIds: [] })
-          await useModernLayoutStore.getState().persist()
-        }).catch((e) => console.error("migrateModernPlacedToTrayLines:", e))
-      }
+      // Startup already projected legacy placement into plugin settings. If
+      // that save failed, retry the current settings, not the legacy selection:
+      // a later dashboard edit or reset must win over stale migration input.
+      void runPluginSettingsOperation(async () => {
+        const current = useAppPluginStore.getState().pluginSettings
+        if (!current || useModernLayoutStore.getState().placedMetricIds.length === 0) return
+        await savePluginSettings(current)
+        useModernLayoutStore.setState({ placedMetricIds: [] })
+      }).catch((e) => console.error("Failed to save Modern dashboard placement:", e))
     }
 
     if (!state.initialized) {
-      state.ensureInitialized(descriptors, settings, pinnedIdsFromTrayLines(settings.trayLines))
+      state.ensureInitialized(descriptors, pluginSettings, pinnedIdsFromTrayLines(pluginSettings.trayLines))
       return
     }
     // Some meters exist only in live data. Keep their pins until the provider has answered.
-    const unanswered = settings.order.filter((id) => !displayPluginById.get(id)?.data)
-    state.syncDescriptors(descriptors, [...settings.disabled, ...unanswered])
+    const unanswered = pluginSettings.order.filter((id) => !displayPluginById.get(id)?.data)
+    state.syncDescriptors(descriptors, [...pluginSettings.disabled, ...unanswered])
   }, [pluginSettings, layout.hydrated, descriptors, displayPluginById])
 
   const placedMetricIds = useMemo(
@@ -153,9 +146,15 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
 
   const spendProviders = useMemo(
     () => dashboardActive
-      ? displayPlugins.map((p) => ({ id: p.meta.id, displayName: p.meta.name, brandColor: p.meta.brandColor }))
+      ? displayPlugins.map(({ meta }) => ({
+        id: meta.id,
+        displayName: !showAccountIdentity && meta.instanceLabel
+          ? pluginsMeta.find((plugin) => plugin.id === meta.baseProviderId)?.name ?? meta.baseProviderId ?? meta.id
+          : meta.name,
+        brandColor: meta.brandColor,
+      }))
       : [],
-    [dashboardActive, displayPlugins],
+    [dashboardActive, displayPlugins, pluginsMeta, showAccountIdentity],
   )
 
   const spendOutputs = useMemo(() => {

@@ -99,6 +99,7 @@ struct HistoryReport: Equatable, Sendable {
     let apiEstimateHasPartialData: Bool
     let generatedAt: Date
     var tokenSeries: [HistoryTokenSeries] = []
+    var detailIndex: HistoryReportIndex? = nil
 
     /// Every section is empty (no enabled provider has local history) — the screen's empty state.
     var isEmpty: Bool {
@@ -118,7 +119,7 @@ struct HistoryReport: Equatable, Sendable {
 /// deterministic: same snapshots + reveals in, same report out (no dictionary-order leakage).
 enum HistoryDashboardAggregator {
     /// Names for a report's inputs, so call sites can't mis-order the dictionaries.
-    struct Input: Sendable {
+    struct Input: Equatable, Sendable {
         var enabledProviderIDs: [String]
         var displayNameByProviderID: [String: String]
         var historyByProviderID: [String: ProviderUsageHistory]
@@ -154,8 +155,9 @@ enum HistoryDashboardAggregator {
         return lhs.slug.localizedStandardCompare(rhs.slug) == .orderedAscending
     }
 
-    private static func buildReport(
-        _ input: Input, now: Date, calendar: Calendar, range: HistoryDateRange, shouldCancel: () -> Bool
+    static func buildReport(
+        _ input: Input, now: Date, calendar: Calendar, range: HistoryDateRange,
+        includeIndex: Bool = true, shouldCancel: () -> Bool
     ) -> HistoryReport? {
         guard !shouldCancel() else { return nil }
         let windowKeys = UsageHistoryWindow.dayKeys(through: now, calendar: calendar)
@@ -629,7 +631,8 @@ enum HistoryDashboardAggregator {
             lifetimeHasIncompleteCost: lifetimeCostIncomplete,
             apiEstimateHasPartialData: lifetimeEstimatePartial,
             generatedAt: now,
-            tokenSeries: timeline.values.sorted { $0.id < $1.id }
+            tokenSeries: timeline.values.sorted { $0.id < $1.id },
+            detailIndex: range == .allTime && includeIndex ? HistoryReportIndex(input) : nil
         )
     }
 
