@@ -15,7 +15,7 @@
   }
 
   function loadApiKey(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+    const providerKey = readString(ctx.util.providerApiKey && ctx.util.providerApiKey())
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return providerKey
@@ -23,19 +23,37 @@
     if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
       throw "No saved Z.ai API key for this account."
     }
+    const visited = new Set()
     for (const path of CONFIG_PATHS) {
-      try {
-        if (!ctx.host.fs.exists(path)) continue
-        const text = readString(ctx.host.fs.readText(path))
-        if (!text) continue
-        if (!text.startsWith("{")) return text
-        const config = ctx.util.tryParseJson(text)
-        if (config) {
-          const key = readString(config.apiKey) || readString(config.api_key) || readString(config.key)
-          if (key) return key
+      const candidates = []
+      if (ctx.app?.platform === "windows" &&
+          typeof ctx.host.fs.firstExistingAppSupport === "function") {
+        try {
+          const resolved = readString(ctx.host.fs.firstExistingAppSupport(path.slice("~/.config/".length)))
+          if (resolved) candidates.push(resolved)
+        } catch {
+          ctx.host.log.warn("Z.ai configuration location could not be resolved")
         }
-      } catch {
-        ctx.host.log.warn("config read failed for " + path)
+      }
+      // Keep the original filename priority: redirected and historical paths
+      // for the same filename are tried before moving to the next filename.
+      candidates.push(path)
+      for (const candidate of candidates) {
+        if (visited.has(candidate)) continue
+        visited.add(candidate)
+        try {
+          if (!ctx.host.fs.exists(candidate)) continue
+          const text = readString(ctx.host.fs.readText(candidate))
+          if (!text) continue
+          if (!text.startsWith("{")) return text
+          const config = ctx.util.tryParseJson(text)
+          if (config) {
+            const key = readString(config.apiKey) || readString(config.api_key) || readString(config.key)
+            if (key) return key
+          }
+        } catch {
+          ctx.host.log.warn("Z.ai configuration could not be read")
+        }
       }
     }
     const zai = ctx.host.env.get("ZAI_API_KEY")
