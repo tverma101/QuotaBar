@@ -339,6 +339,7 @@ enum RustEngine {
             "codexHomes": codexHomes,
             "window": try jsonObject(window),
             "includePoints": includePoints,
+            "packedPoints": includePoints,
             "background": inBackground,
             "requestId": requestID,
         ]
@@ -390,6 +391,19 @@ enum RustEngine {
         }
     }
 
+    /// Drops Token Speed's in-memory rows. The scan store keeps them on disk, so the next scan reads
+    /// them back without parsing unchanged files again.
+    /// False means a scan is active/recent or unloading failed; the scheduler retries later.
+    static func unloadTimingCaches() async -> Bool {
+        prepare()
+        do {
+            return try await call(["method": "unloadTimingCaches", "params": [:]], as: Bool.self)
+        } catch {
+            AppLog.warn(LogTag.refresh, "engine unloadTimingCaches failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     static func pricingStatus() async throws -> [String: Any] {
         prepare()
         let data = try await call(["method": "pricingStatus", "params": [:]]).get()
@@ -409,6 +423,19 @@ enum RustEngine {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let ok = root["ok"] as? [String: Any] else {
             throw EngineError.failed("pricingRefresh reply could not be decoded")
+        }
+        return ok
+    }
+
+    static func pricingReportUnknown(names: [String], maxSeconds: Double = 30) async throws -> [String: Any] {
+        prepare()
+        let data = try await call([
+            "method": "pricingReportUnknown",
+            "params": ["names": names, "maxSeconds": maxSeconds]
+        ]).get()
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ok = root["ok"] as? [String: Any] else {
+            throw EngineError.failed("pricingReportUnknown reply could not be decoded")
         }
         return ok
     }

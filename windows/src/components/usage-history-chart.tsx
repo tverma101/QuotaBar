@@ -5,6 +5,7 @@ import {
   type InteractiveChartSeries,
 } from "@/components/usage-interactive-chart"
 import { cn } from "@/lib/utils"
+import { getEffectiveIntlLocale } from "@/lib/locale-format"
 
 const CHART_STROKES = [
   "var(--chart-1)",
@@ -13,6 +14,22 @@ const CHART_STROKES = [
   "var(--chart-4)",
   "var(--chart-5)",
 ]
+
+const snapshotLabelFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function formatSnapshotLabel(ms: number, locale: string): string {
+  let formatter = snapshotLabelFormatters.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    snapshotLabelFormatters.set(locale, formatter)
+  }
+  return formatter.format(ms)
+}
 
 function buildSeriesMap(rows: UsageHistoryRow[], instanceFilter: string): Map<string, UsageHistoryRow[]> {
   const filtered =
@@ -36,6 +53,7 @@ type UsageHistoryChartProps = {
 }
 
 export function UsageHistoryChart({ rows, instanceFilter, className }: UsageHistoryChartProps) {
+  const locale = getEffectiveIntlLocale()
   const series = useMemo((): InteractiveChartSeries[] => {
     const map = buildSeriesMap(rows, instanceFilter)
     const entries = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
@@ -46,12 +64,7 @@ export function UsageHistoryChart({ rows, instanceFilter, className }: UsageHist
       points: pts.map((r) => ({
         key: String(r.capturedAtMs),
         at: r.capturedAtMs,
-        label: new Date(r.capturedAtMs).toLocaleString(undefined, {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+        label: formatSnapshotLabel(r.capturedAtMs, locale),
         value: Math.max(0, Math.min(100, r.primaryPercent)),
         detail: [
           pts[0]?.displayName ?? id,
@@ -61,7 +74,7 @@ export function UsageHistoryChart({ rows, instanceFilter, className }: UsageHist
           .join(" · "),
       })),
     }))
-  }, [rows, instanceFilter])
+  }, [rows, instanceFilter, locale])
 
   if (rows.length === 0) return null
 

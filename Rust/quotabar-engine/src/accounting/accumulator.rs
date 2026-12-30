@@ -206,9 +206,14 @@ impl DailyUsageAccumulator {
             self.api_estimate_incomplete_days.insert(day.to_string());
             return;
         }
-        match adding_finite_cost(self.api_estimate_by_day.get(day).copied(), cost) {
+        let prior = self.api_estimate_by_day.get_mut(day);
+        match adding_finite_cost(prior.as_deref().copied(), cost) {
             Some(total) => {
-                self.api_estimate_by_day.insert(day.to_string(), total);
+                if let Some(prior) = prior {
+                    *prior = total;
+                } else {
+                    self.api_estimate_by_day.insert(day.to_string(), total);
+                }
             }
             None => {
                 self.api_estimate_by_day.remove(day);

@@ -294,20 +294,20 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
         XCTAssertTrue(listening)
 
         var replacementServed = false
-        let replacement = LocalUsageServer(port: testPort, state: {
+        let replacement = LocalUsageServer(port: testPort, retryDelay: .milliseconds(25), state: {
             replacementServed = true
             return empty
         })
         replacement.start()
         defer { replacement.stop() }
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(50))
         previous.stop()
 
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(testPort)/v1/limits"))
         let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
         while !replacementServed, ContinuousClock.now < deadline {
             _ = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 1))
-            try await Task.sleep(for: .milliseconds(50))
+            if !replacementServed { try await Task.sleep(for: .milliseconds(15)) }
         }
         XCTAssertTrue(replacementServed)
     }
@@ -351,7 +351,7 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
         let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
         while ContinuousClock.now < deadline {
             if condition() { return true }
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(10))
         }
         return false
     }

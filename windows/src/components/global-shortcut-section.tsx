@@ -5,20 +5,24 @@ import type { GlobalShortcut } from "@/lib/settings"
 import { usePlatform } from "@/hooks/app/use-platform"
 
 function primaryModifierLabel(platform: string | null): string {
-  if (platform === "linux" || platform === "windows") return "Super"
+  if (platform === "linux" || platform === "windows") return "Ctrl"
   return "Cmd"
 }
 
 // Convert internal shortcut format to display format
-// e.g., "CommandOrControl+Shift+U" -> "Super + Shift + U" (Linux) or "Cmd + Shift + U" (macOS)
+// e.g., "CommandOrControl+Shift+U" -> "Ctrl + Shift + U" (Windows and Linux) or "Cmd + Shift + U" (macOS)
+function altLabel(platform: string | null): string {
+  return platform === "linux" || platform === "windows" ? "Alt" : "Opt"
+}
+
 function formatShortcutForDisplay(shortcut: string, platform: string | null): string {
   const mod = primaryModifierLabel(platform)
   return shortcut
     .replace(/CommandOrControl/g, mod)
     .replace(/Command/g, mod)
     .replace(/Control/g, "Ctrl")
-    .replace(/Option/g, "Opt")
-    .replace(/Alt/g, "Opt")
+    .replace(/Option|Alt/g, altLabel(platform))
+    .replace(/Super/g, platform === "windows" ? "Win" : "Super")
     .replace(/\+/g, " + ")
 }
 
@@ -85,7 +89,7 @@ function codeToTauriKey(code: string): string {
   if (code.startsWith("Digit")) return code.slice(5)
   const specialKeys: Record<string, string> = {
     Space: "Space",
-    Enter: "Return",
+    Enter: "Enter",
     Backspace: "Backspace",
     Tab: "Tab",
     ArrowUp: "Up",
@@ -115,7 +119,13 @@ function buildShortcutFromCodes(
   for (const code of codes) {
     if (MODIFIER_CODES.has(code)) {
       const normalized = normalizeModifierCode(code)
-      if (normalized === "Meta" || normalized === "Control") {
+      if (normalized === "Meta" && (platform === "windows" || platform === "linux")) {
+        // There, CommandOrControl means Ctrl; the Windows key is its own modifier.
+        if (!modifiers.includes("Super")) {
+          modifiers.push("Super")
+          displayMods.push(platform === "windows" ? "Win" : "Super")
+        }
+      } else if (normalized === "Meta" || normalized === "Control") {
         if (!modifiers.includes("CommandOrControl")) {
           modifiers.push("CommandOrControl")
           displayMods.push(modLabel)
@@ -123,7 +133,7 @@ function buildShortcutFromCodes(
       } else if (normalized === "Alt") {
         if (!modifiers.includes("Alt")) {
           modifiers.push("Alt")
-          displayMods.push("Opt")
+          displayMods.push(altLabel(platform))
         }
       } else if (normalized === "Shift") {
         if (!modifiers.includes("Shift")) {
@@ -336,13 +346,13 @@ export function GlobalShortcutSection({ globalShortcut, onGlobalShortcutChange }
     <section>
       <h3 className="text-lg font-semibold mb-0">Global Shortcut</h3>
       <p className="text-sm text-muted-foreground mb-2">
-        Show or hide the panel from anywhere. On Linux, use the <strong>Super</strong> (Windows) key
-        as the main modifier; on Wayland some desktops block global shortcuts unless portal access
-        is allowed.
+        Show or hide the panel from anywhere. On Windows and Linux, <strong>Ctrl</strong> is the
+        main modifier; the Windows or Super key also works. On Wayland, some desktops block global
+        shortcuts unless portal access is allowed.
       </p>
       <ShortcutRecorder globalShortcut={globalShortcut} onGlobalShortcutChange={onGlobalShortcutChange} onError={setShortcutError} />
       <p className="mt-2 text-xs text-muted-foreground">
-        Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Super+Shift+O on Linux.
+        Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Ctrl+Shift+O.
       </p>
       {shortcutError ? (
         <p role="alert" className="mt-1 text-xs text-destructive">{shortcutError}</p>

@@ -6,6 +6,33 @@ import XCTest
 /// implementations remain available as test oracles, but they must never be the object the app uses.
 @MainActor
 final class ProviderCatalogWiringTests: XCTestCase {
+    func testEveryBuiltInProviderHasNativeTimingOrAnAddressableReceiptTarget() throws {
+        let providers = ProviderCatalog.make(openCodeAccountInventoryDeferred: true).map(\.provider)
+        var report = GenerationSpeedReport()
+        report.devin.today = GenerationSpeedTotals(tokens: 120, seconds: 2, samples: 1)
+        report.factory.today = GenerationSpeedTotals(tokens: 100, seconds: 2, samples: 1)
+        let sections = GenerationSpeedReport.visibleSections(
+            for: report, providers: providers, enabledProviderIDs: Set(providers.map(\.id))
+        )
+        XCTAssertEqual(Set(sections.compactMap(\.dashboardProviderID)), Set(providers.map { ProviderAccountID.family(of: $0.id) }))
+        let data = try GenerationSpeedDiagnostics.encode(report, providers: providers)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let coverage = try XCTUnwrap(json["providerCoverage"] as? [String: [String: String]])
+        XCTAssertEqual(Set(coverage.keys), Set(sections.compactMap(\.dashboardProviderID)))
+        for (id, row) in coverage {
+            XCTAssertEqual(row["receiptTargetID"], id)
+            XCTAssertEqual(row["nativeSource"], GenerationSpeedSource(dashboardProviderID: id)?.rawValue)
+        }
+        for id in ["devin", "factory"] {
+            XCTAssertEqual(coverage[id]?["status"], "measured")
+            XCTAssertTrue(GenerationSpeedReport.enabledSourceKeys(for: [id], includePi: false).contains(id))
+        }
+        XCTAssertEqual(coverage["cursor"]?["status"], "noTimedResponses")
+        for id in ["copilot", "grok", "hermes", "openrouter"] {
+            XCTAssertEqual(coverage[id]?["status"], "timingUnavailable")
+        }
+    }
+
     func testGrokBuildKeepsTheCursorProviderID() throws {
         let providers = ProviderCatalog.make()
         let build = try XCTUnwrap(providers.first { $0.provider.id == "cursor" })
@@ -82,24 +109,10 @@ final class ProviderCatalogWiringTests: XCTestCase {
         )
     }
 
-    func testAntigravityLaunchIdentityOnlyReadsKeychainWithPrivateAccess() {
-        final class RecordingKeychain: KeychainAccessing, @unchecked Sendable {
-            private(set) var reads = 0
-
-            func readGenericPassword(service: String) throws -> String? {
-                reads += 1
-                return nil
-            }
-
-            func writeGenericPassword(service: String, value: String) throws {
-                XCTFail("The launch probe is read-only")
-            }
-        }
-
-        let keychain = RecordingKeychain()
-        let auth = AntigravityAuthStore(keychain: keychain, files: FakeFiles())
-        XCTAssertEqual(auth.cacheIdentityKeyForLaunch(), AntigravityAuthStore.unresolvedCacheIdentityKey)
-        XCTAssertEqual(keychain.reads, GoogleTermsPolicy.allowsPrivateGoogleAccess ? 1 : 0)
+    func testAntigravityLaunchIdentityIsTheFixedUnresolvedStamp() {
+        #if !QUOTABAR_LOCAL_PROVIDERS
+        XCTAssertEqual(ProviderCatalog.antigravityCacheIdentityKey(), AntigravityMetric.unresolvedCacheIdentityKey)
+        #endif
     }
 
     func testAntigravityProductionCatalogUsesTheBuildsQuotaBoundary() throws {

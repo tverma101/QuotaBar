@@ -11,7 +11,7 @@
 
 ## Authentication
 
-The plugin reads `NEURALWATT_API_KEY` from the environment. If the key is missing, it throws:
+The plugin uses the configured provider-account API key first. Only the base Neuralwatt provider falls back to `NEURALWATT_API_KEY` from the environment; additional accounts require their own saved key. If the base key is unavailable, it throws:
 
 - `Neuralwatt API key missing. Set NEURALWATT_API_KEY.`
 

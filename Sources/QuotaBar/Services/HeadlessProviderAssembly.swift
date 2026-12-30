@@ -22,9 +22,9 @@ struct HeadlessProviderAssembly {
     /// either source to the same value, so consumers never have to know which happened.
     let providerIdentityKeys: [String: String]
     /// Identity-key probes assembly skipped because the caller named the cards it would refresh.
-    /// Each loader runs exactly one provider's credential read (Cursor's sqlite3 queries,
-    /// Antigravity's Keychain query) on first access — the deferred cost a one-shot headless read
-    /// avoids for providers its parent never asked it to fold.
+    /// Each loader runs exactly one provider's identity read (Cursor's sqlite3 queries) on first
+    /// access — the deferred cost a one-shot headless read avoids for providers its parent never
+    /// asked it to fold.
     private let deferredIdentityKeyLoaders: [String: @Sendable () async -> String]
 
     /// The launch identity key for `providerID`: the value resolved at assembly, or the provider's
@@ -184,6 +184,9 @@ struct HeadlessProviderAssembly {
         } else {
             openCodeAccountInventory = nil
         }
+        let backendOnlyIDs = CodexAccountLinkPolicy(defaults: defaults).backendOnlyIDs(
+            for: accountAssembly.identityKeysByCard, readingCache: ProviderSnapshotCache(userDefaults: defaults)
+        )
         let providers = ProviderCatalog.make(
             defaults: defaults,
             claudeCards: accountAssembly.claudeCards,
@@ -201,18 +204,17 @@ struct HeadlessProviderAssembly {
             // the scan worker forces exact cards so disabled siblings stay out of this predicate
             // (and therefore out of OpenCode's gateway config).
             isProviderEnabled: { id in
-                Self.catalogIsEnabled(
+                !backendOnlyIDs.contains(id) && Self.catalogIsEnabled(
                     id,
                     savedIsEnabled: enablement.isEnabled(id),
                     forcedFamilies: forceEnabledFamilies,
                     forcedProviderIDs: forceEnabledProviderIDs
                 )
             }
-        )
+        ).filter { !backendOnlyIDs.contains($0.provider.id) }
         var providerIdentityKeys = accountAssembly.identityKeysByCard
         var deferredIdentityKeyLoaders: [String: @Sendable () async -> String] = [:]
-        // Cursor's key costs sqlite3 reads and Antigravity's a silent Keychain query — real
-        // per-provider probes, not shared discovery. A caller that names the cards it will
+        // Cursor's key costs sqlite3 reads — a real per-provider probe, not shared discovery. A caller that names the cards it will
         // refresh leaves them deferred behind `providerIdentityKey(for:)`: a one-shot scan
         // worker's own fold usually reports the live identity first, so the probe fires only
         // when something actually asks. `nil` keeps the CLI's catalog-wide read.

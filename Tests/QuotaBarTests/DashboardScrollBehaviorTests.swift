@@ -4,6 +4,35 @@ import XCTest
 @testable import QuotaBar
 
 final class DashboardScrollBehaviorTests: XCTestCase {
+    @MainActor
+    func testEachPageReportsItsContentHeightAcrossViewportChanges() async throws {
+        let coordinator = PanelHeightCoordinator(topBarHeight: 44)
+        coordinator.setFooter(30, for: .dashboard)
+        func page(_ screen: PopoverScreen, height: CGFloat) -> some View {
+            PopoverScrollView {
+                Color.clear.frame(height: height)
+            }
+            .environment(\.panelMeasurement, PanelMeasurement(coordinator: coordinator, screen: screen))
+        }
+        // Both the outgoing and incoming scroll views can report during a slide.
+        let dashboard = NSHostingView(rootView: page(.dashboard, height: 620))
+        let history = NSHostingView(rootView: page(.history, height: 72))
+        for viewport in [CGFloat(160), 360] {
+            for host in [dashboard, history] {
+                host.setFrameSize(NSSize(width: 320, height: viewport))
+                host.layoutSubtreeIfNeeded()
+            }
+            await Task.yield()
+            XCTAssertEqual(coordinator.measuredIdeal[.dashboard], 694)
+            XCTAssertEqual(coordinator.measuredIdeal[.history], 116)
+        }
+        dashboard.rootView = page(.dashboard, height: 128)
+        dashboard.layoutSubtreeIfNeeded()
+        await Task.yield()
+        XCTAssertEqual(coordinator.measuredIdeal[.dashboard], 202)
+        XCTAssertEqual(coordinator.measuredIdeal[.history], 116)
+    }
+
     /// Scroll-position writes from the scroll view must stay confined to `DashboardScrollBehavior`
     /// instead of re-evaluating the content it wraps. Owning the position binding on the content
     /// view re-ran its body — and every mounted provider card under it — on scroll updates.

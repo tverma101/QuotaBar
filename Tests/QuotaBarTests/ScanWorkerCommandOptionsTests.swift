@@ -114,7 +114,7 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
             providers: [UnpublishedWorkerTestProvider(id: "antigravity", reportedIdentity: nil)],
             defaultIdentityKey: { id in
                 defaultIdentityCalls.append(id)
-                return AntigravityAuthStore.unresolvedCacheIdentityKey
+                return AntigravityMetric.unresolvedCacheIdentityKey
             }
         )
 

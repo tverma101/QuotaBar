@@ -99,17 +99,20 @@ Observed fields:
   "expiresAt": "2026-04-06T19:29:16.090Z",
   "authMethod": "social",
   "provider": "Google",
-  "profileArn": "arn:aws:codewhisperer:us-east-1:699475941385:profile/..."
+  "profileArn": "arn:aws:codewhisperer:us-east-1:000000000000:profile/..."
 }
 ```
 
 ### Profile fallback
 
+An account configured with saved credentials uses the profile returned by its own token refresh.
+QuotaBar uses the editor's cached quota and logs only for the local editor login.
+
 If `profileArn` is not embedded in the token file, Kiro also persists the selected profile:
 
 ```json
 {
-  "arn": "arn:aws:codewhisperer:us-east-1:699475941385:profile/...",
+  "arn": "arn:aws:codewhisperer:us-east-1:000000000000:profile/...",
   "name": "Google"
 }
 ```

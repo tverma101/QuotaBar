@@ -89,12 +89,17 @@ final class ProviderEnablementStoreTests: XCTestCase {
     func testNoOpToggleDoesNotPostDidChangeNotification() {
         // The refresh loop wakes on this notification; a redundant toggle must not wake it (and re-probe).
         let store = ProviderEnablementStore(defaults: makeDefaults("notify-noop"))
-        let notPosted = XCTNSNotificationExpectation(name: ProviderEnablementStore.didChangeNotification)
-        notPosted.isInverted = true
+        var postedCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: ProviderEnablementStore.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in postedCount += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
 
         store.setEnabled(true, for: "codex")    // already enabled (empty suite): a no-op
 
-        wait(for: [notPosted], timeout: 0.2)
+        XCTAssertEqual(postedCount, 0)
     }
 
     func testOnProviderEnabledFiresOnEnableOnly() {
@@ -212,7 +217,7 @@ final class ProviderEnablementStoreTests: XCTestCase {
         let reloaded = ProviderEnablementStore(defaults: defaults)
 
         XCTAssertEqual(reloaded.enabledIDs, defaultsAfterReset)
-        XCTAssertTrue(reloaded.isEnabled("freebuff"))
+        XCTAssertFalse(reloaded.isEnabled("freebuff"))
         XCTAssertFalse(reloaded.isEnabled("grok"))
         XCTAssertFalse(reloaded.isEnabled("opencode"))
         XCTAssertFalse(reloaded.isEnabled("antigravity"))
@@ -236,7 +241,7 @@ final class ProviderEnablementStoreTests: XCTestCase {
 
         let reloaded = ProviderEnablementStore(defaults: defaults)
 
-        XCTAssertEqual(reloaded.enabledIDs, Set(["claude", "codex", "cursor", "freebuff", "codex@work"]))
+        XCTAssertEqual(reloaded.enabledIDs, Set(["claude", "codex", "cursor", "codex@work"]))
         XCTAssertTrue(reloaded.userChoiceProviderIDs.isEmpty)
         XCTAssertNil(defaults.object(forKey: ProviderEnablementPersistence.pendingResetIntentKey))
         XCTAssertNil(defaults.object(forKey: ProviderEnablementPersistence.pendingChoiceIntentKey))
@@ -257,12 +262,17 @@ final class ProviderEnablementStoreTests: XCTestCase {
     func testNoOpReseedDoesNotNotify() {
         let store = ProviderEnablementStore(defaults: makeDefaults("reseed-noop"))
         store.seedEnabledProviders(["claude"])
-        let notPosted = XCTNSNotificationExpectation(name: ProviderEnablementStore.didChangeNotification)
-        notPosted.isInverted = true
+        var postedCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: ProviderEnablementStore.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in postedCount += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
 
         store.seedEnabledProviders(["claude"])
 
-        wait(for: [notPosted], timeout: 0.2)
+        XCTAssertEqual(postedCount, 0)
     }
 
     func testLegacyModeIgnoresEnabledListUntilSeeded() {
@@ -297,14 +307,19 @@ final class ProviderEnablementStoreTests: XCTestCase {
         // Pure bookkeeping: registering must not flip any toggle or wake the refresh loop.
         let store = ProviderEnablementStore(defaults: makeDefaults("known-pure"))
         store.seedEnabledProviders(["claude"])
-        let notPosted = XCTNSNotificationExpectation(name: ProviderEnablementStore.didChangeNotification)
-        notPosted.isInverted = true
+        var postedCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: ProviderEnablementStore.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in postedCount += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
 
         store.registerKnownProviders(["claude", "grok"])
 
         XCTAssertEqual(store.enabledIDs, ["claude"])
         XCTAssertFalse(store.isEnabled("grok"))
-        wait(for: [notPosted], timeout: 0.2)
+        XCTAssertEqual(postedCount, 0)
     }
 
     private func makeDefaults(_ name: String) -> UserDefaults {

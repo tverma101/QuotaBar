@@ -38,18 +38,16 @@ intact, and an explicit empty array clears them. If quota depends on a different
 identity through `ProviderRefreshContext.cacheIdentityResult`. Use a non-secret stable
 identity so account switches discard stale quota without discarding machine-local history.
 
-For an Antigravity owner override, wrap any Google sign-in access in `#if QUOTABAR_GOOGLE_PRIVATE_ACCESS`.
-Public builds use local conversations and the official `agy usage --json` path. Private provider
-sources can be compiled only into builds you control. Review them before linking them into
-the app.
+Antigravity uses local conversations and may attempt the official `agy usage --json` command.
+Private Google access is unavailable in this repository. Review unrelated local provider source
+before linking it into the app.
 
 ## Keep the Owner Build Flavor
 
 Put persistent owner settings in `~/.config/quotabar/build.env` (or point
 `QUOTABAR_BUILD_PROFILE` at another file). `script/build_and_run.sh` sources it before its
 built-in defaults; write `: "${VAR:=value}"` assignments so a one-off environment variable
-still wins. For example, `: "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:=1}"` keeps Antigravity's live
-limits in every local build. The profile is trusted local configuration, not a script: keep it
+still wins. The profile is trusted local configuration, not a script: keep it
 to variable assignments. After sourcing, the script restores `errexit`/`nounset`/`pipefail`,
 removes functions the profile defined, and keeps `MODE` and `ALLOW_PUBLIC_OVER_PRIVATE` from the
 caller, so a profile cannot disable the install guard. It can still change `PATH`, the working

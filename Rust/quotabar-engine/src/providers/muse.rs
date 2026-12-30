@@ -475,24 +475,45 @@ impl MuseUsageScanner {
         if let Some(scanner) = &self.incremental {
             return scanner.clone();
         }
-        let partition = format!("muse:{}", super::claude::util::stable_fingerprint(identity));
-        let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-        reg.entry(partition.clone())
-            .or_insert_with(|| {
-                Arc::new(IncrementalScanner::new(
-                    MuseLineParser,
-                    partition,
-                    Some(ScanStore::shared()),
-                ))
-            })
-            .clone()
+        scanner_for_identity(identity)
     }
+}
+
+fn scanner_for_identity(identity: &str) -> Arc<IncrementalScanner<MuseLineParser>> {
+    let partition = format!("muse:{}", super::claude::util::stable_fingerprint(identity));
+    let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    crate::scan::make_room_for_registry(&mut reg, &partition, |scanner| {
+        Arc::strong_count(scanner) == 1
+    });
+    reg.entry(partition.clone())
+        .or_insert_with(|| {
+            Arc::new(IncrementalScanner::new(
+                MuseLineParser,
+                partition,
+                Some(ScanStore::shared()),
+            ))
+        })
+        .clone()
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<IncrementalScanner<MuseLineParser>>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<IncrementalScanner<MuseLineParser>>>>> =
         OnceLock::new();
     REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+
+    #[test]
+    fn active_scanner_retains_identity_under_registry_pressure() {
+        let held = scanner_for_identity("bound-held");
+        for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
+            let _ = scanner_for_identity(&format!("bound-{index}"));
+        }
+        assert!(Arc::ptr_eq(&held, &scanner_for_identity("bound-held")));
+    }
 }
 
 pub fn unload_caches() {

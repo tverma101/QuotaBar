@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { Button } from "@/components/ui/button"
 import {
@@ -30,6 +30,17 @@ const SEVERITY_DOT: Record<string, string> = {
   critical: "bg-red-500 text-white",
 }
 
+/**
+ * The row count minus credits claimed in this popover that the latest snapshot still lists.
+ * A claim is only subtracted while its expiry is still in `expiries`; once a refresh removes
+ * that credit it has already decremented `count`, so subtracting it again under-reports.
+ */
+export function remainingResetCount(count: number, expiries: string[], claimed: ReadonlySet<string>): number {
+  if (count <= 0 || claimed.size === 0) return Math.max(0, count)
+  const stillListed = expiries.reduce((sum, iso) => sum + (claimed.has(iso) ? 1 : 0), 0)
+  return Math.max(0, count - stillListed)
+}
+
 export function RateLimitResetsValue({
   countLabel,
   expiries,
@@ -48,13 +59,18 @@ export function RateLimitResetsValue({
   const [nothingToReset, setNothingToReset] = useState(false)
   const redeemIds = useRef<Map<string, string>>(new Map())
   const closeTimer = useRef<number | null>(null)
+  const hovering = useRef(false)
 
   const count = parseAvailableCount(countLabel)
   const visibleExpiries = useMemo(
     () => expiries.filter((iso) => !claimed.has(iso)),
     [expiries, claimed],
   )
-  const content = resetsDetailContent(count - claimed.size, visibleExpiries)
+  const content = resetsDetailContent(
+    remainingResetCount(count, expiries, claimed),
+    visibleExpiries,
+  )
+  const claimingDetached = claiming != null && !visibleExpiries.includes(claiming)
   const nowMs = Date.now()
 
   const clearClose = () => {
@@ -64,11 +80,33 @@ export function RateLimitResetsValue({
     }
   }
 
-  const scheduleClose = () => {
-    if (pinned) return
+  const scheduleClose = (force = false) => {
+    if (pinned && !force) return
     clearClose()
     closeTimer.current = window.setTimeout(() => setOpen(false), 180)
   }
+
+  useEffect(() => () => {
+    if (closeTimer.current != null) window.clearTimeout(closeTimer.current)
+  }, [])
+
+  // The React popover stays mounted while closed, unlike the Mac view's fresh state.
+  // Clear per-open feedback so an old refusal or banner does not follow the next open.
+  useEffect(() => {
+    if (open) return
+    setNothingToReset(false)
+    setBanner(null)
+  }, [open])
+
+  // A background refresh can remove the credit awaiting confirmation; fold the confirm
+  // step away and release the pin instead of stranding a busy popover on a missing row.
+  useEffect(() => {
+    if (confirming == null || expiries.includes(confirming)) return
+    setConfirming(null)
+    setPinned(false)
+    if (!hovering.current) scheduleClose(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirming, expiries])
 
   const beginConfirm = (iso: string) => {
     if (!redeemIds.current.has(iso)) {
@@ -83,6 +121,7 @@ export function RateLimitResetsValue({
   const cancelConfirm = () => {
     setConfirming(null)
     setPinned(false)
+    if (!hovering.current) scheduleClose(true)
   }
 
   const runClaim = async (iso: string) => {
@@ -108,6 +147,7 @@ export function RateLimitResetsValue({
     }
     setClaiming(null)
     setPinned(false)
+    if (!hovering.current) scheduleClose(true)
     setBanner({
       text: claimBannerText(outcome),
       tone:
@@ -134,10 +174,14 @@ export function RateLimitResetsValue({
     <div
       className={cn("relative", className)}
       onMouseEnter={() => {
+        hovering.current = true
         clearClose()
         setOpen(true)
       }}
-      onMouseLeave={scheduleClose}
+      onMouseLeave={() => {
+        hovering.current = false
+        scheduleClose()
+      }}
     >
       <span
         className={cn(
@@ -150,31 +194,27 @@ export function RateLimitResetsValue({
       </span>
 
       {open ? (
-        <div
-          className="absolute right-0 top-full z-30 mt-1 w-[250px] rounded-lg border bg-popover p-3.5 shadow-md"
-          onMouseEnter={clearClose}
-          onMouseLeave={scheduleClose}
-        >
+        <div className="absolute right-0 top-full z-30 mt-1 w-[250px] rounded-lg border bg-popover p-3.5 shadow-md">
           {banner ? (
             <div className={cn("mb-2 rounded-md px-2.5 py-2 text-xs font-medium", banner.tone)}>
               {banner.text}
             </div>
           ) : null}
 
-          {claiming && !visibleExpiries.includes(claiming) ? (
+          {claimingDetached ? (
             <div className="flex items-center gap-2 py-1 text-sm text-muted-foreground">
               <span>Resetting your usage…</span>
               <span className="ml-auto animate-pulse">…</span>
             </div>
           ) : null}
 
-          {content.kind === "empty" ? (
+          {content.kind === "empty" && !claimingDetached ? (
             <p className="py-3 text-center text-sm text-muted-foreground">
               You have no rate limit resets
             </p>
           ) : null}
 
-          {content.kind === "unknownExpiries" ? (
+          {content.kind === "unknownExpiries" && !claimingDetached ? (
             <div className="py-3 text-center">
               <p className="text-sm font-medium">{content.count} available</p>
               <p className="text-xs text-muted-foreground">Expiry times unavailable</p>

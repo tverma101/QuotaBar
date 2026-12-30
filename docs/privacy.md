@@ -41,6 +41,8 @@ a token is configured at all.
 
 QuotaBar masks account names by default in the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal the name temporarily, and click again to hide it. **Hide Account Names** in Settings → Privacy & Sync controls the default across launches.
 
+In **Customize → Codex → Manage Accounts**, masking also hides registered home paths and account names in sign-in and registration notices. Numbered rows remain distinguishable; turn off the setting to inspect individual home paths.
+
 The separately documented [local HTTP API](local-http-api.md#cors-and-privacy) is a native
 loopback interface with no bearer token. Local processes that can connect may read usage,
 account labels and errors regardless of the screen mask. Browser cross-origin access is
@@ -68,17 +70,15 @@ that: they never read Antigravity's or Gemini's Keychain login, never refresh Go
 Antigravity's local language server, never read Google browser cookies, and never contact Google's
 Antigravity or Gemini services directly. Antigravity token usage comes from conversation history it
 already stores on your computer, and that history never leaves it. On macOS, if you have the official
-Antigravity CLI (1.5.22 or newer), QuotaBar runs your installed `agy usage --json` to read quota limits.
+Antigravity CLI (1.5.22 or newer), QuotaBar's engine may run your installed `agy usage --json` during a refresh.
 The CLI handles its own sign-in and any network requests to Google; QuotaBar does not read or copy
-that sign-in. Without the CLI, the card shows local history only. See the
+that sign-in. The public presentation policy currently hides quota meters, so the card shows local history only. See the
 [Antigravity provider details](providers/antigravity.md#public-builds-and-googles-terms) for when
 QuotaBar runs the command. On Windows, public builds show local history only and the plugin host
 refuses private Google access operations itself, so a plugin cannot reach them by mistake.
 
-Only a private build that its owner compiles with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1` reads Antigravity's
-login for live limits. In those builds the short-lived refreshed-token cache is tied to the current
-Keychain login using a one-way fingerprint; the refresh credential itself is not copied. The cache is
-never used after logout, an account change, or while Keychain access is unavailable.
+Private Google access is unavailable in this repository. QuotaBar never exchanges or writes
+refreshed Google credentials.
 
 Freebuff's optional [custom quota configuration](cli.md#custom-provider-quotas-on-macos) is stored
 on this Mac. QuotaBar sends the existing Freebuff login only to Freebuff's HTTPS origin with

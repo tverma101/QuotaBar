@@ -55,6 +55,8 @@ final class ModelPricingStoreTests: XCTestCase {
 
     private func makeStore(
         handler: @escaping @Sendable (HTTPRequest) async throws -> HTTPResponse,
+        remoteRefresh: (@Sendable () async -> Bool)? = nil,
+        remoteDiscover: (@Sendable (Set<String>) async -> Bool)? = nil,
         now: @escaping @Sendable () -> Date = Date.init
     ) -> (ModelPricingStore, RoutingHTTPClient) {
         let http = RoutingHTTPClient(handler: handler)
@@ -62,7 +64,9 @@ final class ModelPricingStoreTests: XCTestCase {
             http: http,
             cacheDirectory: tempDir,
             now: now,
-            bundledData: Self.bundledFixtures
+            bundledData: Self.bundledFixtures,
+            remoteRefresh: remoteRefresh,
+            remoteDiscover: remoteDiscover
         )
         return (store, http)
     }
@@ -388,6 +392,121 @@ final class ModelPricingStoreTests: XCTestCase {
         )
     }
 
+    func testRemoteRefreshDelegatesWithoutDuplicateSwiftRequestsAndReloadsCache() async throws {
+        let remoteCalls = OSAllocatedUnfairLockedCounter()
+        let (rustOwner, _) = makeStore(handler: { Self.respond(to: $0) })
+        let (store, http) = makeStore(handler: { Self.respond(to: $0) }, remoteRefresh: {
+            remoteCalls.increment()
+            await rustOwner.refreshNow()
+            return true
+        })
+
+        await store.refreshNow()
+
+        XCTAssertEqual(remoteCalls.value, 1)
+        XCTAssertTrue(
+            http.requests.isEmpty,
+            "delegated refresh must not repeat the four Swift feed requests; got \(http.requests.map { $0.url.absoluteString })"
+        )
+        let pricing = await store.current()
+        XCTAssertEqual(pricing.resolve(model: "fetched-model")?.inputPerMillion, 5, "reloaded Swift cache")
+        XCTAssertEqual(pricing.resolve(model: "fetched-openrouter-model")?.inputPerMillion, 7, "reloaded OpenRouter cache")
+
+        await store.refreshNow()
+        XCTAssertEqual(remoteCalls.value, 1, "fresh shared state must not trigger another remote refresh")
+    }
+
+    func testRemoteDiscoveryDelegatesWithoutSwiftRequestsAndReloadsCache() async throws {
+        let remoteDiscoveryCalls = OSAllocatedUnfairLockedCounter()
+        let seenNames = LockedNamesBox()
+        let (rustOwner, _) = makeStore(handler: { request in
+            if request.url.host() == "openrouter.ai" {
+                let body = """
+                {"data": [{"id": "brand-new-model", "pricing": {"prompt": "0.000004", "completion": "0.00002"}}], "total_count": 1, "links": {"next": null}}
+                """
+                return HTTPResponse(statusCode: 200, headers: [:], body: Data(body.utf8))
+            }
+            return Self.respond(to: request)
+        })
+        let (store, http) = makeStore(
+            handler: { Self.respond(to: $0) },
+            remoteRefresh: { true },
+            remoteDiscover: { names in
+                remoteDiscoveryCalls.increment()
+                seenNames.record(names)
+                await rustOwner.refreshNow()
+                return true
+            }
+        )
+
+        await store.reportUnknownModels(["brand-new-model"])
+        await store.runUnresolvedDiscoveryIfNeeded()
+
+        XCTAssertEqual(remoteDiscoveryCalls.value, 1)
+        XCTAssertEqual(seenNames.value, ["brand-new-model"])
+        XCTAssertTrue(
+            http.requests.isEmpty,
+            "delegated discovery must not make a Swift OpenRouter request; got \(http.requests.map { $0.url.absoluteString })"
+        )
+        let pricing = await store.current()
+        XCTAssertEqual(
+            pricing.resolve(model: "brand-new-model")?.inputPerMillion,
+            4,
+            "discovery must reload the Rust-written OpenRouter cache"
+        )
+    }
+
+    func testRemoteDiscoveryOnlyUsesPersistedRustMisses() async throws {
+        let (blocked, blockedHTTP) = makeStore(
+            handler: { Self.respond(to: $0) },
+            remoteRefresh: { true },
+            remoteDiscover: { _ in true } // loaded status, but Rust made no attempt
+        )
+        await blocked.reportUnknownModels(["mystery"])
+        await blocked.runUnresolvedDiscoveryIfNeeded()
+        let blockedMisses = await blocked.unresolvedMissStreaks
+        XCTAssertNil(blockedMisses["mystery"])
+        XCTAssertTrue(blockedHTTP.requests.isEmpty)
+
+        let file = tempDir.appendingPathComponent("discovery_misses.json")
+        let (attempted, attemptedHTTP) = makeStore(
+            handler: { Self.respond(to: $0) },
+            remoteRefresh: { true },
+            remoteDiscover: { _ in
+                do {
+                    try Data(#"{"mystery":3}"#.utf8).write(to: file, options: .atomic)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        )
+        await attempted.reportUnknownModels(["mystery"])
+        await attempted.runUnresolvedDiscoveryIfNeeded()
+        let attemptedMisses = await attempted.unresolvedMissStreaks
+        let pending = await attempted.pendingUnknownModels
+        XCTAssertEqual(attemptedMisses["mystery"], 3)
+        XCTAssertFalse(pending.contains("mystery"))
+        XCTAssertTrue(attemptedHTTP.requests.isEmpty)
+
+        let calls = OSAllocatedUnfairLockedCounter()
+        let (reloaded, _) = makeStore(
+            handler: { Self.respond(to: $0) },
+            remoteRefresh: { true },
+            remoteDiscover: { _ in calls.increment(); return true }
+        )
+        await reloaded.reportUnknownModels(["mystery"])
+        await reloaded.runUnresolvedDiscoveryIfNeeded()
+        XCTAssertEqual(calls.value, 0, "persisted Rust misses survive another Swift store")
+    }
+
+    func testSharedStoreUsesSingleRustRefresher() async {
+        let refreshes = await ModelPricingStore.shared.usesRemoteRefreshForTesting()
+        let discovers = await ModelPricingStore.shared.usesRemoteDiscoveryForTesting()
+        XCTAssertTrue(refreshes, "the production Swift pricing store must not download feeds the Rust store owns")
+        XCTAssertTrue(discovers, "the production Swift pricing store must not run discovery outside the Rust store")
+    }
+
     func testFailureRetryIntervalPreventsHammering() async throws {
         let counter = OSAllocatedUnfairLockedCounter()
         let (store, _) = makeStore(handler: { _ in
@@ -413,5 +532,19 @@ private final class OSAllocatedUnfairLockedCounter: @unchecked Sendable {
 
     func increment() {
         lock.withLock { count += 1 }
+    }
+}
+
+/// Thread-safe set capture for Sendable test closures.
+private final class LockedNamesBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: Set<String> = []
+
+    func record(_ incoming: Set<String>) {
+        lock.withLock { names.formUnion(incoming) }
+    }
+
+    var value: Set<String> {
+        lock.withLock { names }
     }
 }

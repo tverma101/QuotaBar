@@ -1,6 +1,6 @@
 import Foundation
 
-/// An immutable capture of every piece of layout state a user action can change — the unit the undo
+/// A value snapshot of every piece of layout state a user action can change — the unit the undo
 /// stack stores. Rather than record a bespoke inverse per action type (remove vs. reorder vs. pin),
 /// undo snapshots this whole slice before each change and restores it wholesale, so every action kind
 /// is undoable through one code path and the restore is always exact (interlocking state — order,
@@ -8,16 +8,16 @@ import Foundation
 ///
 /// Equatable so the store can skip pushing a snapshot when an action turned out to be a no-op.
 struct LayoutSnapshot: Equatable {
-    let placed: [PlacedWidget]
-    let providerOrder: [String]
-    let metricOrderByProvider: [String: [String]]
-    let pinnedMetricIDs: Set<String>
-    let expandedMetricIDs: Set<String>
-    let defaultExpandedOnEnableIDs: Set<String>
+    var placed: [PlacedWidget]
+    var providerOrder: [String]
+    var metricOrderByProvider: [String: [String]]
+    var pinnedMetricIDs: Set<String>
+    var expandedMetricIDs: Set<String>
+    var defaultExpandedOnEnableIDs: Set<String>
     /// Hand-enabled metrics. Part of the snapshot because a `hidesWhenEmpty` row's visibility depends on
     /// it: undoing the "turn it on" action has to undo the opt-in too, or the row comes back still
     /// pinned visible with no data.
-    let explicitlyEnabledMetricIDs: Set<String>
+    var explicitlyEnabledMetricIDs: Set<String>
 }
 
 /// A small, bounded undo stack of `LayoutSnapshot`s — the machinery behind `LayoutStore`'s app-wide

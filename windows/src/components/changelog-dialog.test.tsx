@@ -16,8 +16,9 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: openerState.openUrlMock,
 }))
 
+const useChangelogMock = vi.hoisted(() => vi.fn())
 vi.mock("@/hooks/use-changelog", () => ({
-  useChangelog: () => changelogState,
+  useChangelog: () => useChangelogMock(),
 }))
 
 import { ChangelogDialog } from "@/components/changelog-dialog"
@@ -28,6 +29,8 @@ describe("ChangelogDialog", () => {
     changelogState.loading = false
     changelogState.error = null
     openerState.openUrlMock.mockClear()
+    useChangelogMock.mockReset()
+    useChangelogMock.mockImplementation(() => changelogState)
   })
 
   it("renders loading state", () => {
@@ -60,6 +63,22 @@ describe("ChangelogDialog", () => {
 
     const retryButton = screen.getByRole("button", { name: "Try again" })
     expect(retryButton).toBeInTheDocument()
+  })
+
+  it("retries loading release notes without reloading the window", async () => {
+    changelogState.error = "something went wrong"
+
+    render(
+      <ChangelogDialog
+        currentVersion="1.0.0"
+        onBack={() => {}}
+        onClose={() => {}}
+      />,
+    )
+
+    expect(useChangelogMock).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }))
+    expect(useChangelogMock).toHaveBeenCalledTimes(2)
   })
 
   it("renders current release with markdown content and GitHub link", async () => {

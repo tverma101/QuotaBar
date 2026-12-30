@@ -1,7 +1,6 @@
 import SwiftUI
 
 /// Fixed popover footer chrome: app identity, refresh status, dashboard actions, and copy confirmation.
-/// It uses the destination screen so both pages mounted during a slide draw the same footer.
 struct PopoverFooter: View {
     let screen: PopoverScreen
     let layout: LayoutStore
@@ -9,18 +8,11 @@ struct PopoverFooter: View {
     let horizontalPadding: CGFloat
     let onHeightChange: (PopoverScreen, CGFloat) -> Void
 
-    @ViewBuilder
     var body: some View {
-        Group {
-            if screen.isConfiguration || screen == .generationSpeed {
-                EmptyView()
-            } else {
-                HStack(alignment: .center, spacing: 8) {
-                    footerIdentity
-                    Spacer(minLength: 8)
-                    HeaderView(screen: screen)
-                }
-            }
+        HStack(alignment: .center, spacing: 8) {
+            footerIdentity
+            Spacer(minLength: 8)
+            HeaderView(screen: screen)
         }
         .padding(.horizontal, horizontalPadding)
         .padding(.vertical, 12)

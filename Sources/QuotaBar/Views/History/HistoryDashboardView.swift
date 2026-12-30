@@ -6,9 +6,8 @@ struct HistoryDashboardView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(\.timeZone) private var timeZone
-
     @State private var scrollPosition = ScrollPosition(edge: .top)
-    @State private var prepared: (request: Request, report: HistoryReport)?
+    @State private var reports: [(request: Request, report: HistoryReport)] = []
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -23,7 +22,7 @@ struct HistoryDashboardView: View {
         var calendar = Calendar.current
         calendar.timeZone = timeZone
         let providers = ProviderUsageVisibility.historyProviderIDs(
-            layout.orderedProviderIDs(),
+            layout.presentedProviderIDs(),
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
             excludedSavedUsageIDs: dataStore.excludedRetainedHistoryIDs,
             isProviderEnabled: layout.isProviderEnabled
@@ -45,8 +44,10 @@ struct HistoryDashboardView: View {
             revision: dataStore.historyPresentationRevision
         )
         return PopoverScrollView {
-            if let prepared, prepared.request.scope == request.scope {
-                HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar)
+            if let prepared = reports.first(where: { $0.request.scope == request.scope }) {
+                HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar) {
+                    scrollPosition.scrollTo(edge: .top)
+                }
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -56,20 +57,22 @@ struct HistoryDashboardView: View {
         }
         .scrollPosition($scrollPosition)
         .task(id: request) {
-            guard !Task.isCancelled, prepared?.request != request else { return }
-            if prepared?.request.scope != request.scope { prepared = nil }
+            guard !Task.isCancelled, !reports.contains(where: { $0.request == request }) else { return }
             let liveHistories = providers.compactMap { provider in
                 dataStore.snapshots[provider.id]?.usageHistory.map { (provider.id, $0) }
             }
+            let savedHistories = retained.map { ($0.id, $0.usage) }
             let input = HistoryDashboardAggregator.Input(
                 enabledProviderIDs: selections.map(\.id),
                 displayNameByProviderID: Dictionary(uniqueKeysWithValues: selections.map { ($0.id, $0.name) }),
-                historyByProviderID: Dictionary(uniqueKeysWithValues: liveHistories + retained.map { ($0.id, $0.usage) }),
+                historyByProviderID: Dictionary(uniqueKeysWithValues: liveHistories + savedHistories),
                 estimatedCostByProviderID: Dictionary(uniqueKeysWithValues: selections.map { ($0.id, $0.estimatedCost) })
             )
             guard let report = await HistoryDashboardAggregator.prepareReport(input, now: now, calendar: request.scope.calendar, range: .allTime),
                   !Task.isCancelled else { return }
-            prepared = (request, report)
+            reports.removeAll { $0.request.scope == request.scope || $0.request.revision != request.revision }
+            reports.insert((request, report), at: 0)
+            if reports.count > 4 { reports.removeLast() }
         }
     }
 

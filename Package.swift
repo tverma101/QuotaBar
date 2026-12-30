@@ -4,9 +4,10 @@ import PackageDescription
 
 // Absolute path to the Rust static library directory, so the CQuotabarCore clang target can
 // link the archive produced by script/build_rust_core.sh regardless of the checkout location.
-let privateGoogleEngine = ProcessInfo.processInfo.environment["QUOTABAR_GOOGLE_PRIVATE_ACCESS"] == "1"
-    && ProcessInfo.processInfo.environment["RELEASE"] != "1"
-let rustTargetDirectory = privateGoogleEngine ? "target/private-google" : "target"
+if ProcessInfo.processInfo.environment["QUOTABAR_GOOGLE_PRIVATE_ACCESS"] == "1" {
+    fatalError("Private Google access is unavailable in this public repository.")
+}
+let rustTargetDirectory = "target"
 let rustCoreReleaseLibrary = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .appendingPathComponent("Rust/quotabar-core/\(rustTargetDirectory)/release")
@@ -72,6 +73,8 @@ let package = Package(
             exclude: hasLocalProviders && !includeLocalProviders ? [localProvidersDirectory] : [],
             resources: [
                 .copy("Resources/ProviderIcons"),
+                .copy("Resources/portable_layout.json"),
+                .copy("Resources/freebuff_model_catalog.json"),
                 .copy("Resources/pricing_supplement.json"),
                 .copy("Resources/pricing_litellm_snapshot.json"),
                 .copy("Resources/pricing_models_dev_snapshot.json")

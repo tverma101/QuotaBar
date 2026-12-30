@@ -1,3 +1,4 @@
+import { useSettingsSaveStore } from "@/stores/settings-save-store"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   DEFAULT_AUTO_UPDATE_INTERVAL,
@@ -28,15 +29,24 @@ import {
   getProbeTargets,
   getProviderInstanceMeta,
   insertProviderInstanceInOrder,
+  loadRetiredProviderInstanceIds,
+  retireProviderInstanceId,
   listNewlyBundledPluginIds,
   mergeStoredProviderAccounts,
   isUsageAlertThreshold,
+  claimAutoUpdate,
+  releaseAutoUpdate,
+  saveAlwaysUpdate,
   loadAutoUpdateInterval,
   loadDisplayMode,
+  loadLocalModelNames,
+  saveLocalModelNames,
   loadGlobalShortcut,
   loadMenubarIconStyle,
+  loadModernLayout,
   loadPreferMenubarWeeklyLimit,
   loadPluginSettings,
+  loadTokenSpeedModelLimit,
   loadResetTimerDisplayMode,
   loadShowAccountIdentity,
   loadStartHidden,
@@ -48,8 +58,10 @@ import {
   loadUsageAlertSound,
   loadUsageAlertThreshold,
   loadUILayout,
+  migrateLegacyModernPlacement,
   migrateLegacyTraySettings,
   migrateWindsurfToDevin,
+  migrateAntigravitySettings,
   loadThemeMode,
   loadReduceAnimations,
   normalizePluginSettings,
@@ -59,8 +71,10 @@ import {
   saveDisplayMode,
   saveGlobalShortcut,
   saveMenubarIconStyle,
+  saveModernLayout,
   savePreferMenubarWeeklyLimit,
   savePluginSettings,
+  saveTokenSpeedModelLimit,
   saveReduceAnimations,
   saveResetTimerDisplayMode,
   saveShowAccountIdentity,
@@ -74,6 +88,8 @@ import {
   saveUsageAlertSound,
   saveUsageAlertThreshold,
 } from "@/lib/settings"
+import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
+import { metricId } from "@/lib/metric-id"
 import type { PluginMeta } from "@/lib/plugin-types"
 
 const { invokeSettings, isTauriRuntime } = vi.hoisted(() => ({
@@ -112,6 +128,47 @@ describe("settings", () => {
     storeState.clear()
     storeDeleteMock.mockReset()
     storeSaveMock.mockReset()
+  })
+
+  it("serializes concurrent automatic claims and rejects a pending opt-out", async () => {
+    await saveAlwaysUpdate(true)
+    expect(await Promise.all([claimAutoUpdate("1.2.0"), claimAutoUpdate("1.2.0")])).toEqual([true, false])
+    expect(storeState.get("launchHiddenOnce")).toBe("1.2.0")
+    await releaseAutoUpdate("1.2.0", false)
+    expect(storeState.has("launchHiddenOnce")).toBe(false)
+    expect(storeState.has("lastAutoUpdateVersion")).toBe(false)
+    const off = saveAlwaysUpdate(false)
+    const claim = claimAutoUpdate("1.2.0")
+    await off
+    expect(await claim).toBe(false)
+    expect(storeState.has("launchHiddenOnce")).toBe(false)
+  })
+
+  it("keeps the loop guard after failure and leaves a replacement launch alone", async () => {
+    await saveAlwaysUpdate(true)
+    expect(await claimAutoUpdate("1.2.0")).toBe(true)
+    await releaseAutoUpdate("1.2.0", true)
+    expect(await claimAutoUpdate("1.2.0")).toBe(false)
+    expect(storeState.has("launchHiddenOnce")).toBe(false)
+    expect(await claimAutoUpdate("1.3.0")).toBe(true)
+    await releaseAutoUpdate("1.2.0", false)
+    expect(storeState.get("launchHiddenOnce")).toBe("1.3.0")
+    expect(storeState.get("lastAutoUpdateVersion")).toBe("1.3.0")
+  })
+
+  it("serializes local label changes, rolls back a failed edit, and restores one default", async () => {
+    await Promise.all([
+      saveLocalModelNames("freebuff", "vendor/flash", "Desktop"),
+      saveLocalModelNames("custom/freebuff-work", "vendor/flash", "Work"),
+      saveLocalModelNames("freebuff", "\tvendor/flash", "Requested"),
+    ])
+    const all = await loadLocalModelNames()
+    expect(all.map(row => row.name)).toEqual(["Desktop", "Work", "Requested"])
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+    await expect(saveLocalModelNames("freebuff", "vendor/flash", "Wrong")).rejects.toThrow("disk full")
+    expect(await loadLocalModelNames()).toEqual(all)
+    await saveLocalModelNames("freebuff", "vendor/flash", null)
+    expect((await loadLocalModelNames()).map(row => row.name)).toEqual(["Work", "Requested"])
   })
 
   it("loads defaults when no settings stored", async () => {
@@ -161,9 +218,13 @@ describe("settings", () => {
     await Promise.resolve()
     expect(storeSaveMock).toHaveBeenCalledTimes(1)
     expect(storeState.has("themeMode")).toBe(false)
+    const reported: boolean[] = []
+    const stop = useSettingsSaveStore.subscribe((state) => reported.push(state.failed))
     rejectSave(new Error("disk full"))
     await failed
     await independent
+    await vi.waitFor(() => expect(reported).toEqual([true, false]))
+    stop()
     expect(flushes.every((flush) => flush.plugins === previous)).toBe(true)
     expect(flushes.at(-1)).toMatchObject({ plugins: previous, themeMode: "dark" })
   })
@@ -179,6 +240,128 @@ describe("settings", () => {
       changes: [{ operation: "delete", key: USAGE_ALERT_CUSTOM_THRESHOLD_KEY }],
     })
     expect(storeSaveMock).not.toHaveBeenCalled()
+  })
+
+  it("migrates legacy placement once and keeps subsequent dashboard resets", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id], pinnedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+
+    const migrated = await loadPluginSettings()
+    expect(migrated.trayLines).toEqual({ codex: ["Weekly"] })
+    expect(storeSaveMock).toHaveBeenCalledTimes(1)
+    expect(storeState.get("modernLayout")).toEqual({ ...layout, placedMetricIds: [] })
+    await savePluginSettings(previous)
+    expect(await migrateLegacyModernPlacement(previous)).toBe(previous)
+    expect(storeState.get("plugins")).toEqual(previous)
+  })
+
+  it("preserves current dashboard selections and consumes stale legacy placement", async () => {
+    const current = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: { claude: ["__NONE__"] } }
+    storeState.set("plugins", current)
+    storeState.set("modernLayout", {
+      ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")],
+    })
+    expect(await migrateLegacyModernPlacement(current)).toBe(current)
+    expect(storeState.get("plugins")).toBe(current)
+    expect(storeState.get("modernLayout")).toMatchObject({ placedMetricIds: [] })
+  })
+
+  it("keeps legacy placement available to retry if the migration write fails", async () => {
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+
+    await expect(migrateLegacyModernPlacement(previous)).rejects.toThrow("disk full")
+    expect(storeState.get("plugins")).toBe(previous)
+    expect(storeState.get("modernLayout")).toBe(layout)
+    expect((await migrateLegacyModernPlacement(previous)).trayLines).toEqual({ codex: ["Weekly"] })
+  })
+
+  it("keeps a failed migration's selection visible and consumes it with an authoritative reset", async () => {
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+
+    const loaded = await loadPluginSettings()
+    expect(loaded.trayLines).toEqual({ codex: ["Weekly"] })
+    expect(storeState.get("plugins")).toBe(previous)
+    expect(storeState.get("modernLayout")).toBe(layout)
+
+    // A second failed save must not consume the marker, even when resetting.
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+    await expect(savePluginSettings(previous)).rejects.toThrow("disk full")
+    expect((await loadModernLayout()).placedMetricIds).toEqual(layout.placedMetricIds)
+    expect(storeState.get("plugins")).toBe(previous)
+    await savePluginSettings(previous)
+    expect((await loadModernLayout()).placedMetricIds).toEqual([])
+    expect((await loadPluginSettings()).trayLines).toEqual({})
+  })
+
+  it("does not let a queued layout snapshot resurrect a consumed legacy marker", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+
+    let finish!: () => void
+    let started!: () => void
+    const saving = new Promise<void>((resolve) => { finish = resolve })
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    storeSaveMock.mockImplementationOnce(() => { started(); return saving })
+
+    const migration = migrateLegacyModernPlacement(previous)
+    await entered
+    const layoutWrite = saveModernLayout({ ...layout, pinnedMetricIds: [id] })
+    finish()
+    await migration
+    await layoutWrite
+    expect(await loadModernLayout()).toEqual({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+    expect((await loadPluginSettings()).trayLines).toEqual({ codex: ["Weekly"] })
+    await savePluginSettings(previous)
+    expect((await loadPluginSettings()).trayLines).toEqual({})
+  })
+
+  it("combines the Antigravity cards while a legacy dashboard selection is still waiting to be imported", async () => {
+    const id = metricId("antigravity-cli", "Session")
+    storeState.set("plugins", { order: ["antigravity-cli"], disabled: [] })
+    storeState.set("modernLayout", {
+      ...EMPTY_MODERN_LAYOUT, initialized: true, providerOrder: ["antigravity-cli"], placedMetricIds: [id], pinnedMetricIds: [id],
+    })
+    const layout = await loadModernLayout()
+    expect(layout.providerOrder).toEqual(["antigravity"])
+    expect(layout.pinnedMetricIds).toEqual([metricId("antigravity", "Session")])
+    // The one-time import was consumed and must not come back with the combined layout.
+    expect(layout.placedMetricIds).toEqual([])
+    expect(storeState.get("modernLayout")).toMatchObject({ placedMetricIds: [], providerOrder: ["antigravity"] })
+    expect((await loadPluginSettings()).trayLines).toEqual({ "antigravity-cli": ["Session"] })
+  })
+
+  it("ordinary layout saves keep an unconsumed legacy marker until plugin settings are saved", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    await saveModernLayout({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+    expect((await loadModernLayout()).placedMetricIds).toEqual([id])
+    expect((await loadPluginSettings()).trayLines).toEqual({ codex: ["Weekly"] })
+    expect(await loadModernLayout()).toEqual({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+  })
+
+  it("loads valid model row limits and safely defaults invalid stored values", async () => {
+    expect(await loadTokenSpeedModelLimit()).toBe(3)
+    await saveTokenSpeedModelLimit(20)
+    expect(await loadTokenSpeedModelLimit()).toBe(20)
+    storeState.set("tokenSpeedModelLimit", 1000)
+    expect(await loadTokenSpeedModelLimit()).toBe(3)
   })
 
   it("round-trips a custom provider order through normalization", async () => {
@@ -518,6 +701,14 @@ describe("settings", () => {
     const result = normalizePluginSettings({ order: [], disabled: [] }, plugins)
     expect(result.order).toEqual(["claude", "copilot", "windsurf"])
     expect(result.disabled).toEqual(["copilot", "windsurf"])
+  })
+
+  it("starts Freebuff off on a new install and keeps it on where it was already on", () => {
+    const plugins: PluginMeta[] = ["claude", "freebuff"].map((id) => (
+      { id, name: id, iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] }
+    ))
+    expect(normalizePluginSettings({ order: ["claude"], disabled: [] }, plugins).disabled).toEqual(["freebuff"])
+    expect(normalizePluginSettings({ order: ["claude", "freebuff"], disabled: [] }, plugins).disabled).toEqual([])
   })
 
   it("appends new bundled plugins after update and keeps them disabled", () => {
@@ -1032,4 +1223,95 @@ describe("settings", () => {
       await expect(loadPluginSettings()).resolves.toEqual(plugins)
     })
   })
+
+  it("remembers removed account ids once so a reused label starts fresh", async () => {
+    await expect(loadRetiredProviderInstanceIds()).resolves.toEqual([])
+    await retireProviderInstanceId("claude:work")
+    await retireProviderInstanceId("claude:work")
+    await expect(loadRetiredProviderInstanceIds()).resolves.toEqual(["claude:work"])
+  })
+})
+
+
+describe("Antigravity combined provider migration", () => {
+  const plugins = [{ id: "antigravity", name: "Antigravity", iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] }]
+  it.each([
+    [["antigravity-cli"], [], true],
+    [["antigravity", "antigravity-cli"], [], true],
+    [["antigravity", "antigravity-cli"], ["antigravity"], true],
+    [["antigravity", "antigravity-cli"], ["antigravity", "antigravity-cli"], false],
+    [["antigravity-cli"], ["antigravity-cli"], false],
+  ] as const)("preserves legacy enabled state %j %j", (order, disabled, enabled) => {
+    const old = { order: [...order], disabled: [...disabled], trayLines: { "antigravity-cli": ["Today"] }, providerLabels: { "antigravity-cli": "Local history" } }
+    const result = normalizePluginSettings(old, plugins)
+    expect(result.order).toEqual(["antigravity"])
+    expect(!result.disabled.includes("antigravity")).toBe(enabled)
+    expect(result.trayLines?.antigravity).toEqual(["Today"])
+    expect(result.providerLabels?.antigravity).toBe("Local history")
+    expect(result.antigravityLegacySettings).toEqual(old)
+    const disabledAfterMigration = { ...result, disabled: ["antigravity"] }
+    expect(normalizePluginSettings(disabledAfterMigration, plugins).disabled).toEqual(["antigravity"])
+  })
+  it("leaves first-install defaults untouched", () => {
+    const current = { order: [], disabled: [] }
+    expect(migrateAntigravitySettings(current, plugins)).toBe(current)
+    expect(normalizePluginSettings(current, plugins).disabled).toEqual(["antigravity"])
+  })
+})
+
+it("does not restore saved retired CLI extra account records as active or re-enable the combined card", () => {
+  const plugins = [{ id: "antigravity", name: "Antigravity", iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] }]
+  const old = {order:["antigravity-cli", "antigravity-cli:work"], disabled:["antigravity-cli"],
+    providerInstances: {"antigravity-cli:work":{baseProviderId:"antigravity-cli",label:"Work"}}}
+  const merged = normalizePluginSettings(old, plugins)
+  const reloaded = mergeStoredProviderAccounts(merged, [
+    {instanceId:"antigravity-cli:work",baseProviderId:"antigravity-cli",label:"Work"}
+  ], plugins)
+  expect(reloaded.order).toEqual(["antigravity"])
+  expect(reloaded.disabled).toEqual(["antigravity"])
+  expect(reloaded.providerInstances).toEqual({})
+  expect(reloaded.antigravityLegacySettings?.providerInstances).toEqual(old.providerInstances)
+})
+
+it("retires canonical extra accounts without enabling a disabled combined base", () => {
+  const plugins = [{ id:"antigravity", name:"Antigravity", iconUrl:"", iconFilePath:"", lines:[], primaryCandidates:[] }]
+  const old = {order:["antigravity", "antigravity:work"], disabled:["antigravity"],
+    providerInstances:{"antigravity:work":{baseProviderId:"antigravity",label:"Work"}}}
+  const normalized = normalizePluginSettings(old,plugins)
+  expect(normalized.order).toEqual(["antigravity"])
+  expect(normalized.disabled).toEqual(["antigravity"])
+  expect(normalized.providerInstances).toEqual({})
+  expect(normalized.antigravityLegacySettings?.providerInstances).toEqual(old.providerInstances)
+})
+
+it("persistently backs up old hidden CLI layout and never restores it after a newer canonical choice", async () => {
+  storeState.clear()
+  const plugins = [{id:"antigravity",name:"Antigravity",iconUrl:"",iconFilePath:"",lines:[],primaryCandidates:[]}]
+  const originalSettings = {order:["antigravity","antigravity-cli"],disabled:["antigravity"]}
+  const originalLayout = {providerOrder:["antigravity","antigravity-cli"],hiddenTrayProviderIds:["antigravity-cli"],
+    metricOrderByProvider:{"antigravity-cli":["antigravity-cli::Today"]},initialized:true}
+  storeState.set("plugins", originalSettings)
+  storeState.set("modernLayout", originalLayout)
+  const normalized = normalizePluginSettings(await loadPluginSettings(),plugins)
+  await savePluginSettings(normalized)
+  expect(normalizePluginSettings(await loadPluginSettings(),plugins).disabled).toEqual([])
+  const layout = await loadModernLayout()
+  expect(layout.hiddenTrayProviderIds).toEqual(["antigravity"])
+  expect(storeState.get("antigravityLegacyModernLayout")).toEqual(originalLayout)
+  expect((await loadPluginSettings()).antigravityLegacySettings?.order).toEqual(originalSettings.order)
+  await savePluginSettings({...normalized,disabled:["antigravity"]})
+  await saveModernLayout({...layout,hiddenTrayProviderIds:[]})
+  expect((await loadModernLayout()).hiddenTrayProviderIds).toEqual([])
+  expect(storeState.get("antigravityLegacyModernLayout")).toEqual(originalLayout)
+  expect(normalizePluginSettings(await loadPluginSettings(),plugins).disabled).toEqual(["antigravity"])
+})
+
+it.each(["antigravity:work", "antigravity-cli:work"])("extra-only legacy settings %s never activate the base", id => {
+  const plugins = [{id:"antigravity",name:"Antigravity",iconUrl:"",iconFilePath:"",lines:[],primaryCandidates:[]}]
+  const old = {order:[id],disabled:[],providerInstances:{[id]:{baseProviderId:id.split(":")[0],label:"Work"}}}
+  const migrated = normalizePluginSettings(old,plugins)
+  expect(migrated.order).toEqual(["antigravity"])
+  expect(migrated.disabled).toEqual(["antigravity"])
+  expect(migrated.providerInstances).toEqual({})
+  expect(migrated.antigravityLegacySettings?.providerInstances).toEqual(old.providerInstances)
 })

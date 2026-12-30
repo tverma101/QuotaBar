@@ -73,16 +73,16 @@ Codex CLI supports multiple credential storage modes:
 
 For `keyring`/`auto`, Codex may not keep `auth.json` on disk. If keyring save succeeds, Codex removes the fallback `auth.json`.
 
-OpenUsage Codex plugin auth lookup order:
+On Windows, recent Codex versions with `keyring`/`auto` keep the login in an encrypted file, `CODEX_HOME/secrets/codex_auth.age`. QuotaBar cannot read it. The card says so and suggests `cli_auth_credentials_store = "file"` followed by `codex login`.
+
+For the main card, QuotaBar looks for a local Codex sign-in in this order.
 
 1. `CODEX_HOME/auth.json` (when `CODEX_HOME` is set)
 2. `~/.config/codex/auth.json`
 3. `~/.codex/auth.json`
-4. macOS keychain service `Codex Auth` (fallback)
+4. The `Codex Auth` entry from the operating system credential store
 
-If file-based OAuth credentials are missing, invalid, or fail with an auth/session error during refresh or usage lookup, OpenUsage tries the macOS keychain fallback. Non-auth usage failures, such as server errors or invalid responses, are shown directly.
-
-Keychain fallback is available on macOS only.
+On Windows, QuotaBar uses the Credential Manager entry for the selected `CODEX_HOME` or the default `~/.codex` folder. It looks up that one home when a file is missing or a file sign-in has expired. Refreshes use the same entry. Additional accounts use their own saved credentials. Server errors and invalid responses are shown directly.
 
 Expected auth payload shape (file or keychain JSON value):
 
@@ -121,3 +121,5 @@ Response returns new `access_token`, and optionally new `refresh_token` and `id_
 ## Spend (log scan)
 
 Native Rust scanner reads `~/.codex/sessions` (and `archived_sessions`). Symlinked Codex homes are resolved (`canonicalize`); duplicate session files under the same home (including archived copies of the same relative path) are deduped. Pi coding-agent daily usage is merged into Codex spend tiles when present. `codex-auto-review` stays that slug and is priced as GPT-5.6 Luna from 2026-07-09; `gpt-reserve` stays that slug and is priced at Luna rates.
+
+Codex output tokens include reasoning tokens. QuotaBar counts them once in both tokens and estimated spend.

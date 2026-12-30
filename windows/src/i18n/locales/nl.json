@@ -85,6 +85,14 @@
       }
     }
   },
+  "appUpdate": {
+    "check": "Controleren op updates",
+    "install": "Nu bijwerken",
+    "checking": "Controleren op updates…",
+    "current": "QuotaBar is bijgewerkt.",
+    "ready": "Versie {{version}} is klaar voor installatie.",
+    "checkFailed": "Controleren op updates is mislukt. Probeer het opnieuw."
+  },
   "footer": {
     "downloadingUpdate": "Update downloaden {{progress}}%",
     "downloadingUpdatePending": "Update downloaden…",

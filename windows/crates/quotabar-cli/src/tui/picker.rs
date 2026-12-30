@@ -25,8 +25,9 @@ use crate::tui::theme::{Theme, ThemePreset};
 fn restore_picker_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
     let t = terminal.backend_mut();
     let _ = execute!(t, LeaveAlternateScreen, Show);
-    disable_raw_mode().context("disable_raw_mode picker")?;
-    Ok(())
+    let result = disable_raw_mode().context("disable_raw_mode picker");
+    crate::panic_hook::set_interactive(false);
+    result
 }
 
 /// Arrow keys move, Enter toggles `[x]` on a provider row; last row is **Continue** (Enter to confirm).
@@ -36,6 +37,7 @@ pub fn run_provider_picker(
     candidate_indices: &[usize],
     shutdown: &Arc<AtomicBool>,
     config: &CliConfig,
+    combined_enabled: bool,
 ) -> Result<Vec<usize>> {
     let len_plugins = candidate_indices.len();
     if len_plugins == 0 {
@@ -43,7 +45,9 @@ pub fn run_provider_picker(
     }
 
     let continue_row = len_plugins; // cursor index for "Continue"
-    let mut selected: Vec<bool> = vec![true; len_plugins];
+    let mut selected: Vec<bool> = candidate_indices.iter().map(|&idx|
+        plugins[idx].manifest.id != "antigravity" || combined_enabled
+    ).collect();
     let mut cursor: usize = 0;
     // First visible provider index when the list is taller than the terminal.
     let mut scroll_top: usize = 0;
@@ -51,9 +55,22 @@ pub fn run_provider_picker(
 
     enable_raw_mode().context("enable_raw_mode picker")?;
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen, Hide).context("enter alt screen picker")?;
+    if let Err(error) = execute!(out, EnterAlternateScreen, Hide) {
+        let _ = disable_raw_mode();
+        return Err(anyhow::anyhow!("Could not enter alternate screen: {error}"));
+    }
+    crate::panic_hook::set_interactive(true);
     let backend = CrosstermBackend::new(out);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = match Terminal::new(backend) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            crate::panic_hook::set_interactive(false);
+            crate::panic_hook::restore_terminal();
+            return Err(anyhow::anyhow!(
+                "Could not create the provider picker terminal: {error}"
+            ));
+        }
+    };
     let theme = Theme::from_preset(ThemePreset::parse(&config.theme));
 
     let run_result = (|| -> Result<Vec<usize>> {

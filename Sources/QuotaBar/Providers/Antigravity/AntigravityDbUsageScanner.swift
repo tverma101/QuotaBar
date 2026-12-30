@@ -25,6 +25,7 @@ actor AntigravityDbUsageScanner {
     private let oversizedBlobReporter: UsageLogReadFailureReporter
     private let projectOversized: @Sendable (String, Int, Int) throws -> [UInt8]?
     private let checkpointURL: URL?
+    private let retryDelay: Duration
     private var scanCache: [String: CachedDatabase] = [:]
     private var checkpointFolds: [String: CachedCheckpointFold] = [:]
     private var sqliteSupportsSHA3Aggregate: Bool?
@@ -46,11 +47,13 @@ actor AntigravityDbUsageScanner {
         checkpointURL: URL? = nil,
         readFailureWarning: UsageLogReadFailureReporter.Warning? = nil,
         oversizedBlobWarning: UsageLogReadFailureReporter.Warning? = nil,
+        retryDelay: Duration = .milliseconds(300),
         projectOversized: @escaping @Sendable (String, Int, Int) throws -> [UInt8]? = {
             try AntigravityAccountingProjection.read(path: $0, index: $1, expectedBytes: $2)
         }
     ) {
         self.sqlite = sqlite
+        self.retryDelay = retryDelay
         self.projectOversized = projectOversized
         self.checkpointURL = checkpointURL ?? (conversationDiscovery == nil && conversationsDirectory == nil
             && conversationsDirectories == nil ? AntigravityHistoryCheckpoint.defaultURL : nil)
@@ -822,7 +825,11 @@ actor AntigravityDbUsageScanner {
                 // mid-commit, a lock held, a generation changed under the read). Retrying inside
                 // the same transaction window failed every time; a short yield lets the writer's
                 // commit land before the read is attempted again.
-                try await Task.sleep(nanoseconds: 300_000_000)
+                if retryDelay > .zero {
+                    try await Task.sleep(for: retryDelay)
+                } else {
+                    try Task.checkCancellation()
+                }
             }
         }
     }

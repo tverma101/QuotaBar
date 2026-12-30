@@ -5,7 +5,7 @@ import XCTest
 final class UsageHistoryClassificationTests: XCTestCase {
     func testEverySpendProviderHasOneExplicitHistoryClassification() {
         let descriptorSets = [
-            AntigravityProvider(quotaAccess: .ownerBuild).widgetDescriptors,
+            RustAntigravityProvider().widgetDescriptors,
             ClaudeProvider().widgetDescriptors,
             CodexProvider().widgetDescriptors,
             CursorProvider().widgetDescriptors,

@@ -97,8 +97,12 @@
       const token = sanitizeAuth({
         accessToken: credential.accessToken || null,
         refreshToken: credential.refreshToken || null,
+        expiresAt: credential.expiresAt || null,
       })
       return token ? { path: null, token } : null
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "kiro") {
+      throw "Save a Kiro refresh token for this account."
     }
     const parsed = readJsonFile(ctx, TOKEN_PATH, "auth token")
     if (!parsed || typeof parsed !== "object") return null
@@ -106,6 +110,14 @@
     return token && (token.refreshToken || token.accessToken) ? { path: TOKEN_PATH, token } : null
   }
   function saveAuthState(ctx, authState) {
+    if (authState.path === null) {
+      if (!ctx.util.writeProviderCredential?.({
+        accessToken: authState.token.accessToken,
+        refreshToken: authState.token.refreshToken,
+        expiresAt: ctx.util.parseDateMs(authState.token.expiresAt),
+      })) ctx.host.log.warn("failed to persist refreshed Kiro account credentials")
+      return
+    }
     try {
       ctx.host.fs.writeText(authState.path, JSON.stringify(authState.token, null, 2))
       return true
@@ -117,6 +129,7 @@
   function loadProfileArn(ctx, authState) {
     const fromToken = authState && authState.token && authState.token.profileArn
     if (typeof fromToken === "string" && fromToken) return fromToken
+    if (authState.path === null) return null
     const parsed = readJsonFile(ctx, kiroPaths(ctx).profilePath, "profile")
     return parsed && typeof parsed.arn === "string" && parsed.arn.trim() ? parsed.arn.trim() : null
   }
@@ -300,33 +313,27 @@
     return authState.token.accessToken
   }
   function fetchLiveState(ctx, authState, nowMs) {
-    const profileArn = loadProfileArn(ctx, authState)
-    if (!profileArn) return null
-    const url =
-      "https://q." +
-      regionFromArn(profileArn) +
-      ".amazonaws.com/getUsageLimits?origin=" +
-      encodeURIComponent("AI_EDITOR") +
-      "&profileArn=" +
-      encodeURIComponent(profileArn) +
-      "&resourceType=" +
-      encodeURIComponent("AGENTIC_REQUEST")
-
     let accessToken = authState.token && authState.token.accessToken
-    if (!accessToken || needsRefresh(ctx, authState, nowMs)) {
+    if (!loadProfileArn(ctx, authState) && authState.path !== null) return null
+    if (authState.path === null || !accessToken || needsRefresh(ctx, authState, nowMs)) {
       const refreshed = refreshAccessToken(ctx, authState, nowMs)
       if (refreshed) accessToken = refreshed
     }
     if (!accessToken) throw SESSION_HINT
 
     const resp = ctx.util.retryOnceOnAuth({
-      request: (tokenOverride) =>
-        ctx.util.request({
+      request: (tokenOverride) => {
+        const profileArn = loadProfileArn(ctx, authState)
+        if (!profileArn) throw DATA_HINT
+        const url = "https://q." + regionFromArn(profileArn) + ".amazonaws.com/getUsageLimits?origin=AI_EDITOR"
+          + "&profileArn=" + encodeURIComponent(profileArn) + "&resourceType=AGENTIC_REQUEST"
+        return ctx.util.request({
           method: "GET",
           url,
           headers: buildUsageHeaders(ctx, authState, tokenOverride || accessToken),
           timeoutMs: 15000,
-        }),
+        })
+      },
       refresh: () => refreshAccessToken(ctx, authState, nowMs),
     })
 
@@ -405,9 +412,10 @@
   function probe(ctx) {
     const nowMs = ctx.util.parseDateMs(ctx.nowIso) || Date.now()
     const authState = loadAuthState(ctx)
-    if (!authState || !authState.token || !authState.token.refreshToken) throw LOGIN_HINT
-    const localState = normalizeCachedState(ctx)
-    const loggedState = loadLoggedState(ctx)
+    if (authState?.path === null && !authState.token.refreshToken) throw "Save a Kiro refresh token for this account."
+    if (!authState || !authState.token.refreshToken) throw LOGIN_HINT
+    const localState = authState.path ? normalizeCachedState(ctx) : null
+    const loggedState = authState.path ? loadLoggedState(ctx) : null
     let liveState = null
     let liveError = null
     if (shouldTryLive(localState, loggedState, nowMs)) {

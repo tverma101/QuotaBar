@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 pub const CACHE_FILE_NAME: &str = "usage-api-cache.json";
-const DEFAULT_ENABLED: &[&str] = &["claude", "codex", "cursor", "freebuff"];
+const DEFAULT_ENABLED: &[&str] = &["claude", "codex", "cursor"];
 const FRESHNESS: TimeDelta = TimeDelta::minutes(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +85,9 @@ pub struct ProviderInstance {
     pub label: String,
 }
 
+/// Last complete copy of `settings.json`, written by the desktop app after each save.
+pub const SETTINGS_BACKUP_FILE_NAME: &str = "settings.json.bak";
+
 impl PluginSelection {
     pub fn read(dir: &Path) -> io::Result<Self> {
         #[derive(Deserialize)]
@@ -96,7 +99,13 @@ impl PluginSelection {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(err) => return Err(err),
         };
-        let settings: Settings = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        // The app rewrites settings in place, so this read can catch a half-written file.
+        let settings: Settings = serde_json::from_slice(&bytes).or_else(|error| {
+            std::fs::read(dir.join(SETTINGS_BACKUP_FILE_NAME))
+                .ok()
+                .and_then(|backup| serde_json::from_slice(&backup).ok())
+                .ok_or_else(|| io::Error::other(error))
+        })?;
         Ok(settings.plugins.unwrap_or_default())
     }
 
@@ -108,19 +117,35 @@ impl PluginSelection {
 
     pub fn matching_ids(&self, known_ids: &[String], requested: Option<&str>) -> Vec<String> {
         let known: HashSet<_> = known_ids.iter().map(String::as_str).collect();
+        let mut order = self.order.clone();
+        let mut disabled = self.disabled.clone();
+        let requested = requested.map(|id| if id == "antigravity-cli" { "antigravity" } else { id });
+        if known.contains("antigravity") && !known.contains("antigravity-cli") && order.iter().any(|id| id == "antigravity-cli") {
+            // CLI/API may be first to read the old settings; mirror the desktop migration
+            // without writing settings or enabling an absent/default-disabled provider.
+            let enabled = ["antigravity", "antigravity-cli"].iter().any(|id| {
+                order.iter().any(|stored| stored.as_str() == *id) && !disabled.contains(*id)
+            });
+            for id in &mut order {
+                if id == "antigravity-cli" { *id = "antigravity".into(); }
+            }
+            if enabled { disabled.remove("antigravity"); }
+            else { disabled.insert("antigravity".into()); }
+        }
         let mut seen = HashSet::new();
-        self.order
+        order
             .iter()
             .chain(known_ids)
             .chain(self.provider_instances.keys())
             .filter(|id| known.contains(self.base_id(id)) && seen.insert(id.as_str()))
+            .filter(|id| self.base_id(id) != "antigravity" || id.as_str() == "antigravity")
             .filter(|id| {
                 let base = self.base_id(id);
                 match requested {
                     Some(request) => request == id.as_str() || request == base,
                     None => {
-                        !self.disabled.contains(id.as_str())
-                            && (self.order.contains(id) || DEFAULT_ENABLED.contains(&base))
+                        !disabled.contains(id.as_str())
+                            && (order.contains(id) || DEFAULT_ENABLED.contains(&base))
                     }
                 }
             })
@@ -129,10 +154,76 @@ impl PluginSelection {
     }
 }
 
+/// Only the combined Antigravity provider is affected by this compatibility rule.
+/// Ordinary CLI requests keep their existing explicit manual/opt-in behavior.
+pub fn combined_antigravity_scan_allowed(app_data: &Path, provider: &str, explicit: bool) -> bool {
+    if provider != "antigravity" { return true; }
+    if explicit { return true; }
+    PluginSelection::read(app_data).is_ok_and(|selection| {
+        selection.matching_ids(&["antigravity".to_string()], None).iter().any(|id| id == "antigravity")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::limits_export::limits_from_snapshots;
+
+    #[test]
+    fn legacy_antigravity_selection_preserves_explicit_visibility_and_alias() {
+        let known = ["antigravity".to_string()];
+        for (order, disabled, expected) in [
+            (vec!["antigravity-cli"], vec![], true),
+            (vec!["antigravity", "antigravity-cli"], vec![], true),
+            (vec!["antigravity", "antigravity-cli"], vec!["antigravity"], true),
+            (vec!["antigravity", "antigravity-cli"], vec!["antigravity", "antigravity-cli"], false),
+            (vec!["antigravity"], vec!["antigravity"], false),
+            (vec![], vec![], false),
+        ] {
+            let selection = PluginSelection {
+                order: order.into_iter().map(str::to_string).collect(),
+                disabled: disabled.into_iter().map(str::to_string).collect(),
+                ..Default::default()
+            };
+            assert_eq!(selection.matching_ids(&known, None), if expected { vec!["antigravity"] } else { vec![] });
+            assert_eq!(selection.matching_ids(&known, Some("antigravity-cli")), ["antigravity"]);
+        }
+    }
+
+    #[test]
+    fn combined_scan_admission_distinguishes_explicit_manual_from_automatic() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        assert!(!combined_antigravity_scan_allowed(dir.path(), "antigravity", false));
+        assert!(combined_antigravity_scan_allowed(dir.path(), "antigravity", true));
+        std::fs::write(&settings, r#"{"plugins":{"order":["antigravity-cli"],"disabled":[]}}"#).unwrap();
+        assert!(combined_antigravity_scan_allowed(dir.path(), "antigravity", false));
+        std::fs::write(&settings, r#"{"plugins":{"order":["antigravity"],"disabled":["antigravity"]}}"#).unwrap();
+        assert!(!combined_antigravity_scan_allowed(dir.path(), "antigravity", false));
+        assert!(combined_antigravity_scan_allowed(dir.path(), "antigravity", true));
+        std::fs::write(&settings, "malformed").unwrap();
+        assert!(!combined_antigravity_scan_allowed(dir.path(), "antigravity", false));
+        assert!(combined_antigravity_scan_allowed(dir.path(), "claude", false));
+    }
+
+    #[test]
+    fn an_enabled_retired_extra_never_enables_the_disabled_combined_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        let known = ["antigravity".to_string()];
+        for (disabled, expected) in [
+            ("antigravity", false), ("antigravity:work", true),
+        ] {
+            std::fs::write(&settings, serde_json::json!({"plugins":{
+                "order":["antigravity","antigravity:work"],"disabled":[disabled],
+                "providerInstances":{"antigravity:work":{"baseProviderId":"antigravity","label":"Work"}}
+            }}).to_string()).unwrap();
+            assert_eq!(combined_antigravity_scan_allowed(dir.path(), "antigravity", false), expected);
+            let selection = PluginSelection::read(dir.path()).unwrap();
+            assert!(selection.matching_ids(&known, Some("antigravity:work")).is_empty());
+            assert_eq!(selection.matching_ids(&known, Some("antigravity")), ["antigravity"]);
+        }
+    }
 
     #[test]
     fn app_and_cli_expire_the_same_snapshot_at_five_minutes() {
@@ -162,9 +253,12 @@ mod tests {
             "providerInstances": { "codex:work": { "baseProviderId": "codex", "label": "Work" } }
         })).unwrap();
         let known = ["codex", "freebuff", "cursor", "devin"].map(str::to_string);
-        assert_eq!(settings.matching_ids(&known, None), ["codex", "freebuff", "cursor"]);
+        assert_eq!(settings.matching_ids(&known, None), ["codex", "cursor"]);
         assert_eq!(settings.matching_ids(&known, Some("codex")), ["codex:work", "codex"]);
         assert_eq!(settings.matching_ids(&known, Some("codex:work")), ["codex:work"]);
         assert!(settings.matching_ids(&known, Some("unavailable")).is_empty());
+
+        let saved = PluginSelection { order: vec!["freebuff".into()], ..Default::default() };
+        assert_eq!(saved.matching_ids(&known, None), ["freebuff", "codex", "cursor"]);
     }
 }

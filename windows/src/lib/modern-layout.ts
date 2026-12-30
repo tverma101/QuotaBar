@@ -40,7 +40,7 @@ export const DEFAULT_PLACED_METRIC_IDS: string[] = [
   metricId("codex", "Weekly"),
   metricId("devin", "Weekly quota"),
   metricId("devin", "Daily quota"),
-  metricId("grok", "Credits used"),
+  metricId("grok", "Weekly limit"),
   metricId("cursor", "Credits"),
   metricId("cursor", "Total usage"),
   metricId("cursor", "Cursor Models"),
@@ -114,6 +114,67 @@ export function normalizeModernLayout(raw: unknown): ModernLayoutState {
     hiddenTrayProviderIds: strArray(o.hiddenTrayProviderIds),
     suppressCodexTray: o.suppressCodexTray === true,
     initialized: o.initialized === true,
+  }
+}
+
+/** Convert the retired base CLI card's placement to the combined provider. The caller
+ * retains the original layout separately; never reassign an additional account's metrics. */
+export function migrateCombinedAntigravityLayout(state: ModernLayoutState, preferLegacy = false): ModernLayoutState {
+  const legacy = "antigravity-cli", canonical = "antigravity"
+  const id = (value: string) => value === legacy ? canonical : value
+  const retiredExtra = (value: string) => value.startsWith(`${legacy}:`) || value.startsWith(`${canonical}:`)
+  const isLegacy = (value: string) => value === legacy || retiredExtra(value)
+  const retiredMetric = (value: string) => retiredExtra(parseMetricId(value)?.pluginId ?? "")
+  const metric = (value: string) => {
+    const parsed = parseMetricId(value)
+    return parsed?.pluginId === legacy ? metricId(canonical, parsed.lineLabel) : value
+  }
+  const unique = (values: string[]) => [...new Set(values)]
+  const hasLegacy = state.providerOrder.some(isLegacy) || isLegacy(state.trayFocusProviderId ?? "")
+    || state.hiddenTrayProviderIds?.some(isLegacy) || Object.keys(state.metricOrderByProvider).some(isLegacy)
+    || [...state.placedMetricIds, ...state.pinnedMetricIds, ...Object.keys(state.onDemandOverrides)]
+       .some(value => isLegacy(parseMetricId(value)?.pluginId ?? ""))
+  if (!hasLegacy) return state
+  const metricOrderByProvider = { ...state.metricOrderByProvider }
+  for (const providerId of Object.keys(metricOrderByProvider)) {
+    if (retiredExtra(providerId)) delete metricOrderByProvider[providerId]
+  }
+  if (metricOrderByProvider[legacy]) {
+    const appMetrics = metricOrderByProvider[canonical] ?? []
+    const cliMetrics = metricOrderByProvider[legacy].map(metric)
+    metricOrderByProvider[canonical] = unique(preferLegacy ? [...cliMetrics, ...appMetrics] : [...appMetrics, ...cliMetrics])
+    delete metricOrderByProvider[legacy]
+  }
+  const onDemandOverrides: Record<string, boolean> = {}
+  for (const [key, value] of Object.entries(state.onDemandOverrides)) {
+    if (retiredMetric(key)) continue
+    const mapped = metric(key)
+    if (!(mapped in onDemandOverrides) || (preferLegacy ? key !== mapped : key === mapped)) onDemandOverrides[mapped] = value
+  }
+  const pinnedMetricIds: string[] = []
+  const activePins = state.pinnedMetricIds.filter(value => !retiredMetric(value)
+    && (!preferLegacy || parseMetricId(value)?.pluginId !== canonical))
+  for (const pinned of unique(activePins.map(metric))) {
+    if (canPinMetric(pinnedMetricIds, pinned)) pinnedMetricIds.push(pinned)
+  }
+  const hidden = (state.hiddenTrayProviderIds ?? []).filter(value => !retiredExtra(value))
+  // An explicit existing app choice wins if both cards were placed; otherwise
+  // carry the CLI choice over. In either case, the original layout is retained.
+  const hiddenTrayProviderIds = preferLegacy
+    ? unique([...hidden.filter(value => value !== legacy && value !== canonical), ...(hidden.includes(legacy) ? [canonical] : [])])
+    : state.providerOrder.includes(canonical)
+      ? hidden.filter(value => value !== legacy)
+      : unique(hidden.map(id))
+  return {
+    ...state,
+    placedMetricIds: unique(state.placedMetricIds.filter(value => !retiredMetric(value)).map(metric)),
+    providerOrder: unique(state.providerOrder.filter(value => !retiredExtra(value)
+      && (!preferLegacy || value !== canonical || !state.providerOrder.includes(legacy))).map(id)),
+    metricOrderByProvider,
+    pinnedMetricIds,
+    trayFocusProviderId: state.trayFocusProviderId && !retiredExtra(state.trayFocusProviderId) ? id(state.trayFocusProviderId) : null,
+    onDemandOverrides,
+    hiddenTrayProviderIds,
   }
 }
 

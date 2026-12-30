@@ -36,6 +36,7 @@ struct ProviderHeaderInfo: Equatable {
 final class WidgetDataStore {
     @ObservationIgnored private var currencyPrecisions: [String: Int] = [:]
     private let registry: WidgetRegistry
+    private let presentedProviders: [Provider]
     private let providersByID: [String: ProviderRuntime]
 
     /// The display name of a registered provider, used by presentation-layer account pooling
@@ -94,6 +95,8 @@ final class WidgetDataStore {
     private let pinnedMetricIDs: @MainActor () -> Set<String>
     /// Clock for the failure-backoff window. Injected so tests can advance time deterministically.
     private let now: () -> Date
+    /// Calendar used for spend windows; injected independently of the system calendar in tests.
+    private let spendCalendar: () -> Calendar
     /// Monotonic clock for refresh durations, kept separate from wall time so a clock adjustment cannot
     /// produce a negative or wildly inflated provider timing. Tests inject exact ticks.
     private let monotonicNow: () -> TimeInterval
@@ -171,6 +174,9 @@ final class WidgetDataStore {
     private let retiredSourceHistory: [RetainedProviderHistory]
     /// Usage saved for Grok Build accounts other than the one on the card. It changes on a sign-in switch.
     private var otherGrokBuildHistory: [RetainedProviderHistory] = []
+    @ObservationIgnored private var grokBuildLocalHistory: GrokBuildLocalHistory?
+    @ObservationIgnored private var grokBuildLocalHistoryData: Data?
+    @ObservationIgnored private var grokBuildLocalAttemptAt: Date?
     var retainedHistory: [RetainedProviderHistory] { retiredSourceHistory + otherGrokBuildHistory }
     /// The legacy storage key also carries the reversible visibility preference for registered
     /// providers while they're turned off. It never removes a saved snapshot.
@@ -212,14 +218,19 @@ final class WidgetDataStore {
     private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
         let id = GrokBuildAccountHistory.providerID
         let others = otherGrokBuildHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
-        guard let latest = others.map(\.refreshedAt).max(), let provider = registry.provider(id: id) else { return values }
+        // The machine-wide ledger cannot be attributed to a particular login. An excluded
+        // account must never come back through that ledger, even after another sign-in switch.
+        let accountExcluded = excludedRetainedHistoryIDs.contains { ProviderAccountID.family(of: $0) == id }
+        let local = accountExcluded ? nil : grokBuildLocalHistory
+        guard let latest = (others.map(\.refreshedAt) + [local?.refreshedAt].compactMap { $0 }).max(),
+              let provider = registry.provider(id: id) else { return values }
         let card = values[id] ?? ProviderSnapshot(
             providerID: id, displayName: provider.displayName, lines: [], refreshedAt: latest
         )
         let renderDate = now()
-        let usage = UsageHistoryAggregator.combinedCardHistory(
-            [card.usageHistory].compactMap { $0 } + others.map(\.usage), now: renderDate
-        )
+        let saved = [card.usageHistory].compactMap { $0 } + others.map(\.usage)
+        let usage = local?.filling(saved, now: renderDate)
+            ?? UsageHistoryAggregator.combinedCardHistory(saved, now: renderDate)
         var result = values
         if let descriptor = registry.historyDescriptorsByProvider[id] {
             result[id] = UsageHistorySnapshotRenderer.render(
@@ -228,6 +239,10 @@ final class WidgetDataStore {
         } else {
             result[id] = card
             result[id]?.usageHistory = usage
+        }
+        if let local, let current = result[id] {
+            let refreshedAt = [current.historyRefreshedAt, local.refreshedAt].compactMap { $0 }.max()
+            result[id]?.historyRefreshedAt = refreshedAt
         }
         return result
     }
@@ -238,9 +253,56 @@ final class WidgetDataStore {
         guard registry.provider(id: id) != nil else { return }
         let shownIdentity = localSnapshots[id]?.usageHistory == nil ? nil : providerIdentityKeys[id]
         let histories = cache.otherGrokBuildHistories(shownIdentityKey: shownIdentity)
+        let localData = cache.grokBuildLocalHistoryData()
+        if localData != grokBuildLocalHistoryData {
+            grokBuildLocalHistoryData = localData
+            grokBuildLocalHistory = localData.flatMap(ProviderSnapshotCache.decodeGrokBuildLocalHistory)
+            historyPresentationRevision &+= 1
+        }
         guard histories != otherGrokBuildHistory else { return }
         otherGrokBuildHistory = histories
         historyPresentationRevision &+= 1
+    }
+
+    /// When Grok Build's local usage was last read, while its export is unavailable.
+    var grokBuildFallback: (isNeeded: Bool, readAt: Date?, exportUnavailable: Bool) {
+        let id = GrokBuildAccountHistory.providerID
+        let unavailable = providerErrors[id] != nil || localSnapshots[id]?.historyWarning != nil
+        let readAt = [grokBuildLocalHistory?.refreshedAt, grokBuildLocalAttemptAt].compactMap { $0 }.max()
+        // A supplemental local ledger alongside a healthy export is normal. Treating it as a
+        // failed export would force another full refresh on every cooldown.
+        let waiting = grokBuildLocalHistory.map { $0.awaitingExport ?? true } ?? false
+        return (unavailable || waiting, readAt, unavailable)
+    }
+
+    /// New local Grok Build usage should not wait out the backoff from its failed sign-in.
+    func allowGrokBuildFallbackRefresh() {
+        guard grokBuildFallback.isNeeded else { return }
+        failureRetryAfter[FailureBackoffKey(providerID: GrokBuildAccountHistory.providerID, domain: .accounting)] = nil
+    }
+
+    /// Keep local usage out of the current account's snapshot, including after sign-in recovers.
+    private func updateGrokBuildLocalHistory(from snapshot: ProviderSnapshot, local: ProviderUsageHistory?) {
+        if !ProviderRefreshContext.scope.skipsLocalAccounting { grokBuildLocalAttemptAt = snapshot.refreshedAt }
+        let exported = snapshot.usageHistory != nil && snapshot.historyWarning == nil && Self.errorMessage(in: snapshot) == nil
+        let next: GrokBuildLocalHistory
+        if let local {
+            next = .recording(
+                local, over: grokBuildLocalHistory, refreshedAt: snapshot.refreshedAt,
+                now: now(), awaitingExport: !exported
+            )
+        } else if exported, var prior = grokBuildLocalHistory, prior.awaitingExport != false {
+            prior.awaitingExport = false
+            next = prior
+        } else {
+            return
+        }
+        guard next != grokBuildLocalHistory else { return }
+        grokBuildLocalHistoryData = cache.storeGrokBuildLocalHistory(next)
+        grokBuildLocalHistory = next
+        historyPresentationRevision &+= 1
+        invalidateMergedHistoryCache()
+        rebuildRenderedSnapshots(changedProviderID: GrokBuildAccountHistory.providerID)
     }
 
     func historyAccountIdentity(for providerID: String) -> String? {
@@ -288,16 +350,21 @@ final class WidgetDataStore {
         let line: MetricLine?
     }
     @ObservationIgnored private var spendWindowCache: [String: SpendWindowCacheEntry] = [:]
-    /// Single-entry reuse for `claudeDashboardHistorySnapshot`: the host section asks for the
-    /// combined snapshot on every body pass, and merging the lifetime histories plus rendering
-    /// the spend tiles is pure in its inputs, so identical inputs must not recompute it. The
-    /// key is the inputs themselves — the base (host) snapshot, the additional source IDs in
-    /// order, each source's actual history in merge order, and the calendar day the lifetime
-    /// window and spend tiles are computed against — so an account rotation, a removed or
-    /// disabled source, a new history fold, or day rollover all miss and recompute, while
-    /// unrelated re-renders hit. There is one combined host card (the share-card path asks for
-    /// the same host), so one entry suffices.
-    private struct ClaudeCombinedHistoryCacheEntry {
+    enum DashboardHistoryGroup: Hashable {
+        case claude
+        case codex
+
+        var sourceNote: String {
+            switch self {
+            case .claude: "From the Claude sources shown on this card"
+            case .codex: "From the Codex accounts shown on this card"
+            }
+        }
+    }
+
+    /// One merged snapshot per combined card. Changes to membership, histories, or the day
+    /// invalidate the entry. Scrolling and sharing reuse it while the inputs match.
+    private struct CombinedDashboardHistoryCacheEntry {
         let base: ProviderSnapshot
         let additionalProviderIDs: [String]
         let histories: [ProviderUsageHistory]
@@ -305,10 +372,10 @@ final class WidgetDataStore {
         let day: Date
         let snapshot: ProviderSnapshot
     }
-    @ObservationIgnored private var claudeCombinedHistoryCache: ClaudeCombinedHistoryCacheEntry?
-    /// How many times the combined Claude dashboard snapshot was actually recomputed.
+    @ObservationIgnored private var combinedDashboardHistoryCache: [DashboardHistoryGroup: CombinedDashboardHistoryCacheEntry] = [:]
+    /// How many times a combined dashboard snapshot was recomputed.
     /// Deterministic test hook for the cache-hit contract above.
-    @ObservationIgnored private(set) var claudeCombinedHistoryComputeCountForTesting = 0
+    @ObservationIgnored private(set) var combinedDashboardHistoryComputeCountForTesting = 0
     /// Each provider's history descriptor, keyed by provider ID — the classifying metadata the
     /// Usage History screen reuses (e.g. `estimatedCost`, which drives the lifetime hero's
     /// "(Est.)" mark).
@@ -339,9 +406,22 @@ final class WidgetDataStore {
     /// so per-call use multiplies an IOKit syscall by provider × render. Falls back to the live
     /// computation when no rebuild has run yet.
     @ObservationIgnored private var renderedStalenessThreshold: TimeInterval?
-    /// The local day the rendered snapshots were built under. Lets the periodic VM Box check
-    /// rebuild on day rollover even when the drop itself did not change.
+    /// The local day the rendered snapshots were built under. Lets the periodic presentation check
+    /// rebuild on day rollover even when the cached accounting itself did not change.
     @ObservationIgnored private var renderedDayKey: String?
+
+    /// Global inputs the widget map was last resolved from. A provider-scoped refresh patches
+    /// only that provider's widgets (plus live session countdowns) while these match; a layout,
+    /// display-setting, or spend-calendar change forces the full widget rebuild on the next publish.
+    private struct DerivedBuildInputs: Equatable {
+        let placedDescriptorIDs: [String]
+        let meterStyle: WidgetDisplayMode
+        let resetDisplayMode: ResetDisplayMode
+        let alwaysShowPacing: Bool
+        let spendPeriods: SpendPeriodSettings
+        let spendCalendar: Calendar
+    }
+    @ObservationIgnored private var derivedBuildInputs: DerivedBuildInputs?
     /// Running batches keyed by their complete execution policy, so a second caller asking for the same
     /// thing joins it instead of starting its own set of per-provider tasks. Manual action identity is
     /// part of the key: a new Refresh Now must not join work whose Keychain prompt budget it superseded.
@@ -473,9 +553,7 @@ final class WidgetDataStore {
     /// Wired by `ICloudUsageSyncStore`; debounced there so a concurrent provider batch produces one file.
     @ObservationIgnored var onLocalHistoryChanged: (@MainActor () -> Void)?
     @ObservationIgnored private var peerHistoryDocuments: [UsageHistoryDocument] = []
-    @ObservationIgnored private var vmBoxHistory: VMBoxUsageHistory?
-    @ObservationIgnored private var vmBoxHistoryTask: Task<Void, Never>?
-    @ObservationIgnored private var lastVMBoxHistory = VMBoxUsageHistory.Result()
+    @ObservationIgnored private var periodicRenderTask: Task<Void, Never>?
     /// The merged daily fold is reused across quota-only refreshes. Its value arrays are shared with
     /// rendered snapshots through copy-on-write, while history, peer, enablement, and day changes
     /// explicitly invalidate it.
@@ -530,8 +608,8 @@ final class WidgetDataStore {
     /// soft limit often, and dropping those caches frees little while forcing every timing file to be
     /// read again; only a request from macOS clears them.
     func unloadProviderCachesForMemoryPressure(keepingTiming: Bool = false) async {
-        // The combined Claude dashboard snapshot is recomputable from the live snapshots.
-        claudeCombinedHistoryCache = nil
+        // Combined dashboard history is recomputable from the live snapshots.
+        combinedDashboardHistoryCache.removeAll()
         // Providers served by the Rust engine keep their recomputable local-accounting caches there.
         // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
         // response without depending on which Swift wrapper the catalog constructed.
@@ -553,6 +631,7 @@ final class WidgetDataStore {
         pinnedMetricIDs: (@MainActor () -> Set<String>)? = nil,
         hiddenMenuBarProviderIDs: (@MainActor () -> Set<String>)? = nil,
         now: @escaping () -> Date = Date.init,
+        spendCalendar: @escaping () -> Calendar = { .current },
         monotonicNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         slowProviderRefreshThreshold: TimeInterval = WidgetDataStore.defaultSlowProviderRefreshThreshold,
         providerRefreshTimeout: TimeInterval = WidgetDataStore.defaultProviderRefreshTimeout,
@@ -561,12 +640,14 @@ final class WidgetDataStore {
         postNotification: (@MainActor (String, String, String, String) async -> Bool)? = nil,
         providerIdentityKeys: [String: String] = [:],
         savedAccountRecords: [ProviderAccountRecord] = [],
-        vmBoxHistoryDirectory: URL? = nil,
+        backendOnlyProviderIDs: Set<String> = [],
         foldBatch: EngineFoldBatchClient? = nil
     ) {
         precondition(slowProviderRefreshThreshold >= 0)
         precondition(providerRefreshTimeout > 0)
         self.registry = registry
+        let presentedProviders = registry.providers.filter { !backendOnlyProviderIDs.contains($0.id) }
+        self.presentedProviders = presentedProviders
         self.providersByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
         self.cache = cache
         self.defaults = defaults
@@ -579,6 +660,7 @@ final class WidgetDataStore {
         self.pinnedMetricIDs = pinnedMetricIDs ?? { [] }
         self.hiddenMenuBarProviderIDs = hiddenMenuBarProviderIDs ?? { [] }
         self.now = now
+        self.spendCalendar = spendCalendar
         self.monotonicNow = monotonicNow
         self.slowProviderRefreshThreshold = slowProviderRefreshThreshold
         self.providerRefreshTimeout = providerRefreshTimeout
@@ -590,7 +672,6 @@ final class WidgetDataStore {
             }
         self.providerIdentityKeys = providerIdentityKeys
         self.excludedRetainedHistoryIDs = Set(defaults.stringArray(forKey: Self.excludedRetainedHistoryKey) ?? [])
-        self.vmBoxHistory = vmBoxHistoryDirectory.map(VMBoxUsageHistory.init(directory:))
         self.foldBatch = foldBatch ?? .shared
         self.meterStyle = defaults.enumValue(forKey: Self.meterStyleKey, default: .remaining)
         self.resetDisplayMode = defaults.enumValue(forKey: Self.resetDisplayModeKey, default: .relative)
@@ -608,12 +689,13 @@ final class WidgetDataStore {
         let retentionDate = now()
         let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
         cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
-        let registeredIDs = registry.providers.map(\.id)
+        // Backend-only accounts can keep their saved usage after their quota cards go away.
+        let presentedIDs = presentedProviders.map(\.id)
         self.retiredSourceHistory = cache.retainedHistories(
-            registeredIDs: Set(registeredIDs), accountRecords: savedAccountRecords,
+            presentedIDs: Set(presentedIDs), accountRecords: savedAccountRecords,
             liveIdentityKeys: providerIdentityKeys
         )
-        var loaded = cache.loadSnapshots(providerIDs: registeredIDs)
+        var loaded = cache.loadSnapshots(providerIDs: presentedIDs)
         for cardID in Array(loaded.keys) where cache.hasStaleAccountStamp(
             providerID: cardID,
             currentIdentityKey: providerIdentityKeys[cardID]
@@ -632,21 +714,24 @@ final class WidgetDataStore {
         self.snapshots = Self.removingExpiredZCodePromotions(
             from: addingOtherGrokBuildUsage(to: loaded), through: retentionDate
         )
-        if vmBoxHistory != nil {
-            _ = refreshVMBoxIfChanged(now: now())
-            rebuildRenderedSnapshots()
-            vmBoxHistoryTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                    guard let self else { return }
-                    self.vmBoxPeriodicCheck()
-                }
+    }
+
+    /// The app owns this presentation timer; the one-shot CLI and tests do not need an idle task.
+    /// Its initial render publishes the derived maps, then only time-sensitive changes rebuild.
+    func startPeriodicRenderRefresh() {
+        guard periodicRenderTask == nil else { return }
+        rebuildRenderedSnapshots()
+        periodicRenderTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard let self else { return }
+                self.refreshTimeSensitiveRendering()
             }
         }
     }
 
     deinit {
-        vmBoxHistoryTask?.cancel()
+        periodicRenderTask?.cancel()
     }
 
     /// The first launch with accounting admission control can infer a recent pass from local
@@ -1614,7 +1699,7 @@ final class WidgetDataStore {
                         invalidateMergedHistoryCache()
                     }
                     localSnapshots[providerID] = cached
-                    rebuildRenderedSnapshots()
+                    rebuildRenderedSnapshots(changedProviderID: providerID)
                 }
                 return .cacheHit
             }
@@ -1745,8 +1830,22 @@ final class WidgetDataStore {
                 await ProviderRefreshDeadline.snapshot(from: provider, timeout: providerRefreshTimeout)
             }
         }
-        guard isCurrentProviderRequest(providerID: providerID, generation: requestGeneration) else {
-            AppLog.debug(.refresh, "superseded provider request (\(providerID)); discarding stale result")
+        // The large snapshot fragment can be prepared off the actor without touching any cache
+        // state. All ownership/identity decisions, the final merge/write, freshness mark and
+        // in-memory publication remain one uninterrupted actor turn after this suspension.
+        let localFallbackHistory = fetchedSnapshot?.localFallbackHistory
+        fetchedSnapshot?.localFallbackHistory = nil
+        var prepared: ProviderSnapshotJSON.PreparedFragment? = nil
+        if let candidate = fetchedSnapshot, candidate.usageHistory != nil,
+           Self.errorMessage(in: candidate) == nil, candidate.errorCategory != .cancelled,
+           !Task.isCancelled, isProviderEnabled(providerID),
+           isCurrentProviderRequest(providerID: providerID, generation: requestGeneration) {
+            prepared = await cache.prepareSnapshotOffMain(candidate, retainingHistoryThrough: now())
+        }
+        guard !Task.isCancelled, isProviderEnabled(providerID),
+              isCurrentProviderRequest(providerID: providerID, generation: requestGeneration)
+        else {
+            AppLog.debug(.refresh, "cancelled, disabled, or superseded provider request (\(providerID)); discarding stale result")
             return .skipped
         }
         if let cacheRefreshOrder,
@@ -1847,6 +1946,9 @@ final class WidgetDataStore {
                 .refresh,
                 "\(providerID) slow refresh (\(durationMs)ms, threshold=\(Int(slowProviderRefreshThreshold * 1000))ms)"
             )
+        }
+        if providerID == GrokBuildAccountHistory.providerID {
+            updateGrokBuildLocalHistory(from: snapshot, local: localFallbackHistory)
         }
         if let message = Self.errorMessage(in: snapshot) {
             // Failed refresh: surface the error but keep the last good snapshot on screen rather than
@@ -1958,7 +2060,8 @@ final class WidgetDataStore {
             historyDescriptor: registry.historyDescriptorsByProvider[providerID],
             historySourceIDs: historySourceIDs(for: providerID),
             panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true,
-            now: now()
+            now: now(),
+            prepared: prepared
         )
         var persistedToBlob = true
         var historyChanged = false
@@ -1978,7 +2081,7 @@ final class WidgetDataStore {
                 localHistoryRevision &+= 1
                 invalidateMergedHistoryCache()
             }
-            rebuildRenderedSnapshots()
+            rebuildRenderedSnapshots(changedProviderID: providerID)
             if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
             return .skipped
         case .unavailable:
@@ -2001,7 +2104,7 @@ final class WidgetDataStore {
                 invalidateMergedHistoryCache()
             }
         }
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         if !persistedToBlob {
             recordProviderFailure("Refreshed usage couldn't be saved. Previous values are still shown.",
@@ -2110,7 +2213,7 @@ final class WidgetDataStore {
                 localHistoryRevision &+= 1
                 invalidateMergedHistoryCache()
             }
-            rebuildRenderedSnapshots()
+            rebuildRenderedSnapshots(changedProviderID: providerID)
             if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
             return false
         case .unavailable:
@@ -2130,7 +2233,7 @@ final class WidgetDataStore {
                 invalidateMergedHistoryCache()
             }
         }
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         return true
     }
@@ -2273,7 +2376,6 @@ final class WidgetDataStore {
     /// available to direct API reads, but disabled providers stop receiving peer contributions.
     func providerEnablementDidChange(changedProviderIDs: Set<String> = []) {
         invalidateMergedHistoryCache()
-        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
         let disabledProviderIDs = changedProviderIDs.filter { !isProviderEnabled($0) }
         let enabledProviderIDs = changedProviderIDs.filter { isProviderEnabled($0) }
@@ -2330,7 +2432,6 @@ final class WidgetDataStore {
         peerHistoryDocuments = UsageHistoryDocument.newestByDevice(documents)
             .filter { $0.deviceID != ownDeviceID }
         invalidateMergedHistoryCache()
-        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
     }
 
@@ -2338,7 +2439,6 @@ final class WidgetDataStore {
         guard !peerHistoryDocuments.isEmpty else { return }
         peerHistoryDocuments = []
         invalidateMergedHistoryCache()
-        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
     }
 
@@ -2386,54 +2486,16 @@ final class WidgetDataStore {
         )
     }
 
-    /// Recomputes `snapshots` from `localSnapshots` and the peer set, **assigning only when the result
-    /// actually differs**.
-    ///
-    /// Assigning unconditionally is what made the dashboard feel like it was thrashing. The cache-hit path
-    /// already compared before rebuilding, but the *success* path did not — so every successful provider
-    /// refresh replaced the whole array even when the provider returned byte-identical data. In SwiftUI that
-    /// invalidates the views holding it, which is why tapping a token-usage row opened its detail popover
-    /// and the popover immediately closed itself: opening the panel fires a forced refresh, the refresh
-    /// reassigned `snapshots`, and the popover the user had just opened was torn down and rebuilt. It
-    /// looked like constant refreshing, and it re-triggered on every retry.
-    ///
-    /// The guard makes the whole family idempotent — one place, so every caller benefits and none can
-    /// forget it. `ProviderSnapshot` is `Equatable`, so the comparison is cheap relative to the work this
-    /// function has just done.
-    /// Reloads the VM Box accounting drop and retains the result the renderer uses. Returns whether
-    /// it changed, so the periodic check can skip the merge/render pass while the drop is untouched —
-    /// `rebuildRenderedSnapshots` itself no longer pays the directory scan on every provider publish.
-    @discardableResult
-    private func refreshVMBoxIfChanged(now: Date) -> Bool {
-        guard let vmBoxHistory else { return false }
-        var providerIDs = Set(registry.providers.map(\.id))
-        if defaults.object(forKey: VMBoxUsageHistory.includeOpenCodePreference) as? Bool == false {
-            providerIDs.remove("opencode")
-        }
-        let vmBox = vmBoxHistory.load(
-            identityKeys: providerIdentityKeys,
-            providerIDs: providerIDs,
-            now: now
-        )
-        guard vmBox != lastVMBoxHistory else { return false }
-        lastVMBoxHistory = vmBox
-        invalidateMergedHistoryCache()
-        return true
-    }
-
-    /// The periodic VM Box check. Rebuilds only when something the render depends on moved: the
-    /// drop's contents, the local day (spend/history windows re-window), or a lapsed ZCode promo row.
-    /// The common case — an untouched drop mid-day — costs one directory scan instead of a full
-    /// merge + render + dictionary compare.
-    private func vmBoxPeriodicCheck() {
+    /// Rebuild only when a local-day window changes or a visible promotion expires.
+    /// The normal idle check needs no directory scan and no provider refresh.
+    func refreshTimeSensitiveRendering() {
         let checkDate = now()
-        let vmBoxChanged = refreshVMBoxIfChanged(now: checkDate)
         let dayRolled = renderedDayKey != nil
             && renderedDayKey != DailyUsageAccumulator.dayKey(from: checkDate)
         let promoExpired = snapshots != Self.removingExpiredZCodePromotions(
             from: snapshots, through: checkDate
         )
-        if vmBoxChanged || dayRolled || promoExpired {
+        if dayRolled || promoExpired {
             rebuildRenderedSnapshots()
         }
     }
@@ -2458,19 +2520,31 @@ final class WidgetDataStore {
         return visible
     }
 
-    private func rebuildRenderedSnapshots() {
+    /// Recomputes `snapshots` from `localSnapshots` and the peer set, **assigning only when the result
+    /// actually differs**.
+    ///
+    /// Assigning unconditionally is what made the dashboard feel like it was thrashing. The cache-hit path
+    /// already compared before rebuilding, but the *success* path did not — so every successful provider
+    /// refresh replaced the whole array even when the provider returned byte-identical data. In SwiftUI that
+    /// invalidates the views holding it, which is why tapping a token-usage row opened its detail popover
+    /// and the popover immediately closed itself: opening the panel fires a forced refresh, the refresh
+    /// reassigned `snapshots`, and the popover the user had just opened was torn down and rebuilt. It
+    /// looked like constant refreshing, and it re-triggered on every retry.
+    ///
+    /// The guard makes the whole family idempotent — one place, so every caller benefits and none can
+    /// forget it. `ProviderSnapshot` is `Equatable`, so the comparison is cheap relative to the work this
+    /// function has just done.
+    private func rebuildRenderedSnapshots(changedProviderID: String? = nil) {
         let renderDate = now()
         updateOtherGrokBuildHistory()
         let policySnapshots = addingOtherGrokBuildUsage(to: applyingBuildQuotaPolicy(to: localSnapshots))
-        let vmBox = lastVMBoxHistory
-        let peerDocuments = UsageHistoryDocument.newestByDevice(peerHistoryDocuments + vmBox.documents)
+        let peerDocuments = peerHistoryDocuments
         guard !peerDocuments.isEmpty else {
             let rendered = Self.removingExpiredZCodePromotions(
-                from: applyingVMBoxWarnings(vmBox.warnings, to: applyingVMBoxZCodeTotal(vmBox.documents, to: policySnapshots)),
+                from: policySnapshots,
                 through: renderDate
             )
-            if snapshots != rendered { snapshots = rendered }
-            rebuildDerivedViewState(now: renderDate)
+            publishRenderedSnapshots(rendered, renderDate: renderDate, changedProviderID: changedProviderID)
             return
         }
         let renderDayKey = DailyUsageAccumulator.dayKey(from: renderDate)
@@ -2514,20 +2588,67 @@ final class WidgetDataStore {
                 now: renderDate
             )
         }
-        rendered = applyingVMBoxZCodeTotal(vmBox.documents, to: rendered)
-        rendered = applyingVMBoxWarnings(vmBox.warnings, to: rendered)
         rendered = Self.removingExpiredZCodePromotions(from: rendered, through: renderDate)
-        if snapshots != rendered { snapshots = rendered }
-        rebuildDerivedViewState(now: renderDate)
+        publishRenderedSnapshots(rendered, renderDate: renderDate, changedProviderID: changedProviderID)
+    }
+
+    /// Publishes a rendered snapshot map and the derived view state. A provider-scoped refresh
+    /// that is the only snapshot change on the same local day patches that provider's widgets
+    /// plus time-sensitive session countdowns, instead of resolving every provider's descriptors again.
+    private func publishRenderedSnapshots(
+        _ rendered: [String: ProviderSnapshot],
+        renderDate: Date,
+        changedProviderID: String?
+    ) {
+        let changedIDs = Self.changedProviderIDs(from: renderedSnapshots, to: rendered)
+        if !changedIDs.isEmpty { snapshots = rendered }
+        let incrementalID: String?
+        if let changedProviderID,
+           changedIDs == [changedProviderID],
+           let renderedDayKey,
+           renderedDayKey == DailyUsageAccumulator.dayKey(from: renderDate)
+        {
+            incrementalID = changedProviderID
+        } else {
+            incrementalID = nil
+        }
+        rebuildDerivedViewState(now: renderDate, changedProviderID: incrementalID)
+    }
+
+    private static func changedProviderIDs(
+        from previous: [String: ProviderSnapshot],
+        to current: [String: ProviderSnapshot]
+    ) -> Set<String> {
+        var changed = Set<String>()
+        for (providerID, snapshot) in current where previous[providerID] != snapshot {
+            changed.insert(providerID)
+        }
+        for providerID in previous.keys where current[providerID] == nil {
+            changed.insert(providerID)
+        }
+        return changed
     }
 
     /// Rebuilds the published view-state maps (`providerHeaderInfo`, `widgetDataByDescriptorID`,
     /// `totalSpendByPeriod`) from the freshly rendered `snapshots`. Runs once per rebuild so views
     /// read memoized values instead of re-deriving them per render; each map is reassigned only when
-    /// it actually changed, matching the `snapshots` write policy above.
-    private func rebuildDerivedViewState(now renderDate: Date) {
+    /// it actually changed, matching the `snapshots` write policy above. When `changedProviderID` is
+    /// set and the global inputs are unchanged, only that provider's widget entries and time-sensitive
+    /// session countdowns need resolving; headers, totals, and input changes still rebuild the full state.
+    private func rebuildDerivedViewState(now renderDate: Date, changedProviderID: String? = nil) {
         renderedStalenessThreshold = Self.stalenessThreshold
         renderedDayKey = DailyUsageAccumulator.dayKey(from: renderDate)
+        let placed = placedDescriptors()
+        let inputs = DerivedBuildInputs(
+            placedDescriptorIDs: placed.map(\.id),
+            meterStyle: meterStyle,
+            resetDisplayMode: resetDisplayMode,
+            alwaysShowPacing: alwaysShowPacing,
+            spendPeriods: spendPeriods,
+            spendCalendar: spendCalendar()
+        )
+        let canPatchWidgets = changedProviderID != nil && derivedBuildInputs == inputs
+        derivedBuildInputs = inputs
 
         var headers: [String: ProviderHeaderInfo] = [:]
         headers.reserveCapacity(snapshots.count)
@@ -2541,14 +2662,18 @@ final class WidgetDataStore {
         // map must stay a superset in both setting states: consumers look rows up by descriptor id,
         // and toggling Show Turned-Off Providers must not leave a dormant card reading "No data"
         // until the next refresh. Extra dormant entries never leak into the menu bar or share cards.
-        var resolved: [String: WidgetData] = [:]
-        for descriptor in placedDescriptors() where snapshots[descriptor.providerID] != nil {
-            resolved[descriptor.id] = data(for: descriptor)
+        if let changedProviderID, canPatchWidgets {
+            updateWidgetData(for: changedProviderID, placedDescriptors: placed)
+        } else {
+            var resolved: [String: WidgetData] = [:]
+            for descriptor in placed where snapshots[descriptor.providerID] != nil {
+                resolved[descriptor.id] = data(for: descriptor)
+            }
+            if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
         }
-        if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
-        let spendProviders = registry.providers.filter {
+        let spendProviders = presentedProviders.filter {
             spendCapableIDs.contains($0.id)
                 && ProviderUsageVisibility.includesProvider(
                     $0.id, showsDisabledProviderUsage: showsDisabledProviderUsage(),
@@ -2567,6 +2692,29 @@ final class WidgetDataStore {
             )
         }
         if totalSpendByPeriod != totals { totalSpendByPeriod = totals }
+    }
+
+    /// Patches the widget map for one changed provider and any session countdowns, whose resolved
+    /// expiries can change even when their provider's snapshot stays byte-identical.
+    private func updateWidgetData(for providerID: String, placedDescriptors: [WidgetDescriptor]) {
+        let placedIDs = Set(placedDescriptors.map(\.id))
+        var resolved = widgetDataByDescriptorID
+        var changed = false
+        for descriptor in registry.descriptors {
+            if descriptor.providerID != providerID {
+                guard case .sessionCountdowns = descriptor.sample.trayStyle else { continue }
+            }
+            if snapshots[descriptor.providerID] != nil, placedIDs.contains(descriptor.id) {
+                let value = data(for: descriptor)
+                if resolved[descriptor.id] != value {
+                    resolved[descriptor.id] = value
+                    changed = true
+                }
+            } else if resolved.removeValue(forKey: descriptor.id) != nil {
+                changed = true
+            }
+        }
+        if changed { widgetDataByDescriptorID = resolved }
     }
 
     /// Drops a cached Z.ai promotional row once its expiry has passed — or when an older build
@@ -2592,41 +2740,6 @@ final class WidgetDataStore {
         return result
     }
 
-
-    private func applyingVMBoxWarnings(_ warnings: [String: String], to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
-        var result = values
-        for (id, warning) in warnings where isProviderEnabled(id) {
-            guard var snapshot = result[id] else { continue }
-            snapshot.historyWarning = [snapshot.historyWarning, warning].compactMap { $0 }.joined(separator: " · ")
-            result[id] = snapshot
-        }
-        return result
-    }
-
-    /// Older installations expose ZCode's cumulative Tokens tile rather than daily history.
-    /// Preserve that existing metric and its layout settings; newer daily-history catalogs use
-    /// the normal merger above. Neither path changes Z.ai Coding Plan quota meters.
-    private func applyingVMBoxZCodeTotal(_ documents: [UsageHistoryDocument], to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
-        guard registry.historyDescriptorsByProvider["zai"] == nil,
-              registry.descriptors.contains(where: { $0.id == "zai.zcodeTokens" }),
-              isProviderEnabled("zai")
-        else { return values }
-        let remote = documents.compactMap { $0.providers["zai"] }.flatMap(\.series.daily)
-            .reduce(0.0) { $0 + Double($1.totalTokens) }
-        guard remote > 0, remote.isFinite else { return values }
-        var result = values
-        var snapshot = result["zai"] ?? ProviderSnapshot(providerID: "zai", displayName: "Z.ai", lines: [], refreshedAt: .distantPast)
-        var local = 0.0
-        for line in snapshot.lines {
-            if case let .values(label, numbers, _, _, _, _) = line, label == "ZCode Tokens" {
-                local += numbers.filter { $0.kind == .count }.reduce(0) { $0 + $1.number }
-            }
-        }
-        snapshot.lines.removeAll { $0.label == "ZCode Tokens" }
-        snapshot.lines.append(.values(label: "ZCode Tokens", values: [MetricValue(number: local + remote, kind: .count, label: "tokens")]))
-        result["zai"] = snapshot
-        return result
-    }
 
     private func invalidateMergedHistoryCache() {
         mergedHistoryCache = nil
@@ -2723,12 +2836,12 @@ final class WidgetDataStore {
             if let persistedSnapshot { localSnapshots[providerID] = persistedSnapshot }
         case .superseded(let newerSnapshot):
             localSnapshots[providerID] = newerSnapshot
-            rebuildRenderedSnapshots()
+            rebuildRenderedSnapshots(changedProviderID: providerID)
             return false
         case .unavailable:
             break
         }
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         return true
     }
 
@@ -2773,7 +2886,7 @@ final class WidgetDataStore {
             invalidateMergedHistoryCache()
         }
         AppLog.info(.cache, "account identity changed during refresh; cleared prior snapshot for \(providerID)")
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         return true
     }
@@ -2824,8 +2937,8 @@ final class WidgetDataStore {
         return data.hasData ? data : nil
     }
 
-    func claudeDashboardHistorySnapshot(
-        host: ProviderSnapshot?, additionalProviderIDs: [String]
+    func combinedDashboardHistorySnapshot(
+        for group: DashboardHistoryGroup, host: ProviderSnapshot?, additionalProviderIDs: [String]
     ) -> ProviderSnapshot? {
         guard !additionalProviderIDs.isEmpty else { return nil }
         let sources = additionalProviderIDs.compactMap { dashboardSnapshot(for: $0).value }
@@ -2837,7 +2950,7 @@ final class WidgetDataStore {
         let histories = [host?.usageHistory].compactMap { $0 } + extra
         let calendar = Calendar.current
         let day = calendar.startOfDay(for: date)
-        if let cached = claudeCombinedHistoryCache,
+        if let cached = combinedDashboardHistoryCache[group],
            cached.base == base,
            cached.additionalProviderIDs == additionalProviderIDs,
            cached.histories == histories,
@@ -2849,11 +2962,11 @@ final class WidgetDataStore {
         let snapshot = UsageHistorySnapshotRenderer.render(
             local: base, history: history,
             descriptor: .init(scope: .machineLocal, estimatedCost: true,
-                              sourceNote: "From the Claude sources shown on this card"),
+                              sourceNote: group.sourceNote),
             now: date, combined: false
         )
-        claudeCombinedHistoryComputeCountForTesting += 1
-        claudeCombinedHistoryCache = ClaudeCombinedHistoryCacheEntry(
+        combinedDashboardHistoryComputeCountForTesting += 1
+        combinedDashboardHistoryCache[group] = CombinedDashboardHistoryCacheEntry(
             base: base,
             additionalProviderIDs: additionalProviderIDs,
             histories: histories,
@@ -2971,7 +3084,7 @@ final class WidgetDataStore {
         selection: SpendPeriodSettings.Selection, snapshot: ProviderSnapshot?
     ) -> (day: Date, calendar: Calendar)? {
         guard let snapshot, snapshot.usageHistory != nil else { return nil }
-        let calendar = Calendar.current
+        let calendar = spendCalendar()
         let window = (day: calendar.startOfDay(for: now()), calendar: calendar)
         let stamp = snapshot.historyRefreshedAt ?? snapshot.refreshedAt
         // A turned-off provider never refreshes, so its saved history is always re-windowed; the
@@ -3122,8 +3235,7 @@ final class WidgetDataStore {
             // Optional expiry instants (Codex rate-limit-reset credits): surfaced in the row's hover
             // tooltip (see `expiryTooltip`), with the row re-rendering on the clock tick so they stay live.
             data.expiriesAt = expiriesAt
-            // Unknown-model names (Cursor spend tiles): drive the label warning triangle whose hover lists
-            // the models this period used that the pricing manifest can't price, so the cost is incomplete.
+            // Retain pricing coverage details for the value tooltip when there is no breakdown.
             data.unknownModels = unknownModels
             data.modelBreakdown = modelBreakdown
             // A tile whose selection finds no value (e.g. a cost-only tile on a day the scanner couldn't

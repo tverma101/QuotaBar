@@ -17,6 +17,7 @@ import { usePlatform } from "@/hooks/app/use-platform"
 import { useTrayRestartBridge } from "@/hooks/app/use-tray-restart-bridge"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+import { SettingsSaveNotice } from "@/components/app/settings-save-notice"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import { useMotionPointer } from "@/hooks/app/use-motion-pointer"
 import { MotionField } from "@/components/motion-field"
@@ -215,9 +216,13 @@ export function AppShell({
                   settingsPlugins={settingsPlugins}
                   compactSettings={compactPopover}
                   selectedPlugin={selectedPlugin}
+                  updateStatus={updateStatus}
+                  onUpdateCheck={onUpdateCheck}
+                  onUpdateInstall={onUpdateInstall}
                 />
               </ClassicScrollArea>
             </div>
+            <SettingsSaveNotice />
             <PanelFooter
               version={appVersion}
               autoUpdateNextAt={autoUpdateNextAt}

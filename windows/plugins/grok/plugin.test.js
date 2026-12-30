@@ -57,6 +57,21 @@ describe("grok plugin", () => {
     delete globalThis.__openusage_plugin
   })
 
+  it("retains local usage once even when quota is unavailable", async () => {
+    const ctx = makeCtx()
+    const daily = [{ date: "2026-12-01", totalTokens: 800, models: { "grok-test": { totalTokens: 800 } } }]
+    ctx.host.grokLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily } })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledExactlyOnceWith({ displayName: "Grok", daily })
+    ctx.account = { instanceId: "grok:other", baseProviderId: "grok", label: "Other" }
+    ctx.util.readProviderCredential = () => ({ accessToken: "fixture-other-account" })
+    mockGrokApi(ctx)
+    plugin.probe(ctx)
+    expect(ctx.host.grokLogs.queryDaily).toHaveBeenCalledTimes(1)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledTimes(1)
+  })
+
   it("throws when auth file is missing", async () => {
     const ctx = makeCtx()
     const plugin = await loadPlugin()
@@ -480,12 +495,137 @@ describe("grok plugin", () => {
     }))
   }
 
+  it.each([null, {}, { accessToken: "  ", refreshToken: " " }])("does not borrow machine auth or logs for extra account with %j", async (credential) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "grok:work", baseProviderId: "grok" }
+    ctx.util.readProviderCredential = vi.fn(() => credential)
+    writeAuth(ctx)
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.fs.readText = vi.fn(ctx.host.fs.readText)
+    mockGrokApi(ctx)
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Grok credentials for this account")
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.grokLogs.queryDaily).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+  })
+
+  it("keeps local tokens when the limits request fails", async () => {
+    const ctx = makeCtx()
+    writeAuth(ctx)
+    ctx.host.http.request.mockReturnValue({ status: 500, bodyText: "" })
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find((l) => l.label === "Today")).toBeTruthy()
+    expect(result.warning).toBeTruthy()
+  })
+
+  it("saves the main account's local days to history", async () => {
+    const ctx = makeCtx()
+    writeAuth(ctx)
+    mockGrokApi(ctx)
+    const daily = [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }]
+    mockGrokLogs(ctx, daily)
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith({ displayName: "Grok", daily })
+  })
+
+  it("fetches only the extra account's saved quota, not unscoped local history", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "grok:work", baseProviderId: "grok" }
+    ctx.util.readProviderCredential = vi.fn(() => ({ accessToken: "  fixture-saved-key  " }))
+    writeAuth(ctx)
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    mockGrokApi(ctx)
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find(l => l.label === "Weekly limit")).toBeTruthy()
+    expect(result.lines.every(l => !["Today", "Yesterday", "Last 30 Days", "Usage Trend"].includes(l.label))).toBe(true)
+    expect(ctx.host.http.request.mock.calls.every(([req]) => req.headers.Authorization === "Bearer fixture-saved-key")).toBe(true)
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.grokLogs.queryDaily).not.toHaveBeenCalled()
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+  })
+
+  it("refreshes a refresh-only extra account without touching machine auth or history", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "grok:work", baseProviderId: "grok" }
+    ctx.util.readProviderCredential = vi.fn(() => ({ refreshToken: "fixture-saved-refresh" }))
+    ctx.util.writeProviderCredential = vi.fn(() => true)
+    writeAuth(ctx)
+    ctx.host.fs.writeText.mockClear()
+    mockGrokApi(ctx)
+    const fallback = ctx.host.http.request.getMockImplementation()
+    ctx.host.http.request.mockImplementation(req => req.url === REFRESH_URL
+      ? { status: 200, bodyText: JSON.stringify({ access_token: "fixture-rotated", expires_in: 3600 }) }
+      : fallback(req))
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.plan).toBe("SuperGrok Heavy")
+    expect(ctx.host.http.request.mock.calls.filter(([req]) => req.url !== REFRESH_URL)
+      .every(([req]) => req.headers.Authorization === "Bearer fixture-rotated")).toBe(true)
+    expect(ctx.util.writeProviderCredential).toHaveBeenCalledWith(expect.objectContaining({ accessToken: "fixture-rotated", refreshToken: "fixture-saved-refresh" }))
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+    expect(ctx.host.grokLogs.queryDaily).not.toHaveBeenCalled()
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+  })
+
+  it("does not fall back to machine history after a saved extra refresh fails", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "grok:work", baseProviderId: "grok" }
+    ctx.util.readProviderCredential = vi.fn(() => ({ refreshToken: "fixture-refused-refresh" }))
+    writeAuth(ctx)
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    ctx.host.http.request.mockReturnValue({ status: 401, bodyText: "{}" })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Grok saved account auth expired. Update this account's credentials in Settings.")
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
+    expect(ctx.host.http.request.mock.calls[0][0].url).toBe(REFRESH_URL)
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.grokLogs.queryDaily).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 403])("reports rejected saved account %s without borrowing CLI login or history", async (status) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "grok:work", baseProviderId: "grok" }
+    ctx.util.readProviderCredential = vi.fn(() => ({ accessToken: "fixture-saved-key" }))
+    writeAuth(ctx)
+    ctx.host.fs.exists = vi.fn(ctx.host.fs.exists)
+    ctx.host.http.request.mockReturnValue({ status, bodyText: "" })
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Grok saved account auth expired. Update this account's credentials in Settings.")
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.grokLogs.queryDaily).not.toHaveBeenCalled()
+  })
+
+  it("does not imply extra team accounts have local machine spend", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "grok:work", baseProviderId: "grok" }
+    ctx.util.readProviderCredential = vi.fn(() => ({ accessToken: "fixture-saved-key" }))
+    mockGrokLogs(ctx, [{ date: localDayKey(new Date()), totalTokens: 1000, totalCost: 1 }])
+    ctx.host.http.request.mockImplementation(req => req.url === BILLING_URL
+      ? { status: 412, bodyText: JSON.stringify({ error: "No personal team." }) }
+      : { status: 200, bodyText: JSON.stringify({ subscription_tier_display: "Team" }) })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.plan).toBe("Team")
+    expect(result.warning).toBe("Team accounts have no personal quota.")
+    expect(result.lines).toEqual([])
+    expect(ctx.host.grokLogs.queryDaily).not.toHaveBeenCalled()
+  })
+
   it("appends Today, Yesterday, Last 30 Days, and Usage Trend after pay as you go", async () => {
     const todayKey = localDayKey(new Date())
     const yesterday = new Date()
     yesterday.setDate(yesterday.getDate() - 1)
     const yesterdayKey = localDayKey(yesterday)
     const ctx = makeCtx()
+    ctx.account = { instanceId: "grok", baseProviderId: "grok" }
     writeAuth(ctx)
     mockGrokApi(ctx)
     mockGrokLogs(ctx, [
@@ -558,6 +698,7 @@ describe("grok plugin", () => {
   it("shows local spend when auth is missing", async () => {
     const todayKey = localDayKey(new Date())
     const ctx = makeCtx()
+    ctx.account = { instanceId: "grok", baseProviderId: "grok" }
     mockGrokLogs(ctx, [
       { date: todayKey, totalTokens: 2000, totalCost: 2 },
     ])
@@ -567,6 +708,8 @@ describe("grok plugin", () => {
     expect(result.plan).toBe(null)
     expect(result.lines.find((l) => l.label === "Today").value).toContain("2K tokens")
     expect(result.lines.find((l) => l.label === "Weekly limit")).toBeUndefined()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(ctx.host.grokLogs.queryDaily).toHaveBeenCalledTimes(1)
   })
 
   it("still throws login error when there is no auth and no local spend", async () => {

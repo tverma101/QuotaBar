@@ -1,6 +1,7 @@
 import { useMemo } from "react"
 import { timelineDayKey } from "@/lib/history-token-timeline"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
+import { getEffectiveIntlLocale } from "@/lib/locale-format"
 import {
   UsageInteractiveChart,
   formatTokenValue,
@@ -16,10 +17,10 @@ const CHART_STROKES = [
 
 function sourceLabel(source: string): string {
   if (source === "cursor_transcripts") return "estimated from agent transcripts"
-  if (source === "cursor_billing") return "from billing export"
+  if (source === "cursor_billing_csv") return "from recorded billing CSV"
+  if (source === "cursor_events") return "estimated at API rates, not billed"
+  if (source === "cursor_billing") return "legacy usage export (cost unverified)"
   if (source === "local_logs" || source === "ccusage") return "from local CLI logs"
-  if (source === "vmbox") return "includes VM Box usage"
-  if (source === "vmbox_stale") return "includes last known VM Box usage"
   return source
 }
 
@@ -45,6 +46,7 @@ type UsageDailyChartProps = {
 }
 
 export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyChartProps) {
+  const locale = getEffectiveIntlLocale()
   const series = useMemo((): InteractiveChartSeries[] => {
     const map = buildSeriesMap(rows, instanceFilter)
     const entries = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
@@ -54,17 +56,17 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
       color: CHART_STROKES[idx % CHART_STROKES.length],
       points: pts.map((r) => ({
         key: r.dayKey,
-        label: formatDayLabel(r.dayKey),
+        label: formatDayLabel(r.dayKey, locale),
         value: r.totalTokens ?? 0,
         detail: [
           sourceLabel(r.source),
-          r.costUsd != null ? `~$${r.costUsd.toFixed(2)}` : null,
+          r.costUsd != null ? `${isEstimatedUsageCost(r) ? "~" : ""}$${r.costUsd.toFixed(2)}` : null,
         ]
           .filter(Boolean)
           .join(" · "),
       })),
     }))
-  }, [rows, instanceFilter])
+  }, [rows, instanceFilter, locale])
 
   return (
     <UsageInteractiveChart
@@ -79,7 +81,7 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
   )
 }
 
-function formatDayLabel(dayKey: string): string {
+function formatDayLabel(dayKey: string, locale: string): string {
   const today = timelineDayKey(new Date())
   if (dayKey === today) return `Today (${dayKey})`
   const yesterday = new Date()
@@ -88,7 +90,7 @@ function formatDayLabel(dayKey: string): string {
   if (dayKey === yesterdayKey) return `Yesterday (${dayKey})`
   const [y, m, d] = dayKey.split("-").map(Number)
   if (!y || !m || !d) return dayKey
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+  return new Date(y, m - 1, d).toLocaleDateString(locale, {
     month: "short",
     day: "numeric",
     year: y !== new Date().getFullYear() ? "numeric" : undefined,

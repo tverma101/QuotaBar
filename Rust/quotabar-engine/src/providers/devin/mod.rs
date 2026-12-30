@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod client;
+pub mod history_source;
 pub mod mapper;
 pub mod native_pricing;
 mod session_logs;

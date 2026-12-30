@@ -5,6 +5,10 @@
 //! through the C ABI in `Rust/quotabar-core` and renders the `ProviderSnapshot` JSON it returns.
 //! Windows consumes the Hermes gateway scanner directly from its plugin backend.
 
+// Retain the legacy feature name only as a fail-closed migration guard.
+#[cfg(feature = "google-private-access")]
+compile_error!("Private Google access is unavailable in this public repository.");
+
 pub mod accounting;
 pub mod context;
 pub mod cpu_budget;
@@ -22,6 +26,8 @@ pub mod scan;
 pub mod sqlite;
 pub mod sqlite_sha3;
 pub mod time;
+#[cfg(windows)]
+pub mod windows_environment;
 
 pub use engine::Engine;
 

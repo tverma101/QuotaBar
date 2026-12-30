@@ -71,6 +71,24 @@ describe("cursor plugin", () => {
     expect(result.lines.some((line) => line.label === "Requests")).toBe(true)
   })
 
+  it("shows usage saved on this computer when the sign-in is unavailable", async () => {
+    const ctx = makeCtx()
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "cursor-safe-storage:v1:AAAA" }]))
+    const d = new Date()
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+    const daily = [{ date: today, totalTokens: 4000, inputTokens: 3000, outputTokens: 1000, costUsd: 1.5 }]
+    ctx.host.cursorLogs.queryDaily = vi.fn((opts) =>
+      opts.saved ? { status: "ok", data: { daily } } : { status: "no_data", data: { daily: [] } })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+
+    expect(result.warning).toContain("Showing local usage only.")
+    expect(result.lines.find((line) => line.label === "Today").value).toBe("$1.50 · 4k tokens")
+    expect(result.lines.find((line) => line.label === "Activity trend").points[0].valueLabel).toBe("4k tok")
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "local_logs", daily }))
+  })
+
   it("throws when no token", async () => {
     const ctx = makeCtx()
     ctx.host.sqlite.query.mockReturnValue(JSON.stringify([]))
@@ -2451,6 +2469,49 @@ describe("cursor plugin", () => {
     expect(chart.points[0].value).toBe(4000)
   })
 
+  it.each([
+    ["cursor", false], ["cursor-nightly", false],
+    ["cursor", true], ["cursor-nightly", true],
+  ])("keeps machine transcript activity on base %s only (extra=%s)", async (provider, extra) => {
+    try {
+      const ctx = makeCtx()
+      ctx.account = { instanceId: extra ? provider + ":work" : provider, baseProviderId: provider, label: extra ? "Work" : "" }
+      const token = makeJwt({ exp: 9999999999, sub: "fixture-account" })
+      ctx.host.credentials = { get: vi.fn(() => JSON.stringify({ accessToken: token })) }
+      ctx.host.http.request.mockReturnValue({
+        status: 200, bodyText: JSON.stringify({ enabled: true, planUsage: { totalPercentUsed: 42 } }),
+      })
+      const transcript = { date: "2026-05-20", totalTokens: 4000, estimated: true }
+      ctx.host.cursorLogs.queryDaily = vi.fn(() => ({ status: "ok", data: { daily: [transcript] } }))
+      const today = new Date()
+      const date = `${today.getFullYear()}${String(today.getMonth()+1).padStart(2,"0")}${String(today.getDate()).padStart(2,"0")}`
+      const billing = { date, totalTokens: 100, inputTokens: 70, outputTokens: 30, costUsd: 1.5 }
+      ctx.host.cursorUsageExport.queryDaily = vi.fn(() => ({ status: "ok", data: { daily: [billing], source: "csv" } }))
+      ctx.host.cursorUsageExport.queryMtd = vi.fn(() => ({ status: "ok", data: { totalTokens: 100, costUsd: 1.5, source: "csv" } }))
+      let plugin
+      if (provider === "cursor-nightly") {
+        await import("../cursor-nightly/plugin.js")
+        plugin = globalThis.__openusage_plugin
+      } else plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      const payloads = ctx.host.usageDaily.ingest.mock.calls.map(([payload]) => payload)
+      expect(result.lines.find(line => line.label === "Total usage")).toBeTruthy()
+      expect(ctx.host.cursorUsageExport.queryDaily).toHaveBeenCalledTimes(1)
+      expect(ctx.host.cursorUsageExport.queryMtd).toHaveBeenCalledTimes(1)
+      expect(result.lines.find(line => line.label === "MTD usage")).toBeTruthy()
+      expect(payloads.filter(row => row.source === "cursor_billing_csv")).toEqual([expect.objectContaining({ daily: [billing] })])
+      if (extra) {
+        expect(ctx.host.cursorLogs.queryDaily).not.toHaveBeenCalled()
+        expect(payloads.some(row => row.source === "cursor_transcripts")).toBe(false)
+        expect(result.lines.find(line => line.label === "Activity trend")).toBeUndefined()
+      } else {
+        expect(ctx.host.cursorLogs.queryDaily).toHaveBeenCalledTimes(1)
+        expect(payloads.filter(row => row.source === "cursor_transcripts")).toEqual([expect.objectContaining({ daily: [transcript] })])
+        expect(result.lines.find(line => line.label === "Activity trend")).toBeTruthy()
+      }
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
   it("attaches MTD usage line from cursorUsageExport", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ exp: 9999999999 })
@@ -2564,6 +2625,20 @@ describe("cursor plugin", () => {
       expect(byLabel.Today.subtitle).toBe("On-demand usage billed by Grok Build")
     })
 
+    it("counts exactly 30 calendar days of spend including today", async () => {
+      const ctx = makeCtx()
+      const rows = threeDays()
+      rows.push({ ...rows[0], date: ymd(-29), costUsd: 1 })
+      rows.push({ ...rows[0], date: ymd(-30), costUsd: 100 })
+      rows.push({ ...rows[0], date: ymd(1), costUsd: 200 })
+      setupProbe(ctx, rows, "csv")
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+
+      expect(result.lines.find(line => line.label === "Last 30 Days").value).toBe("$24.75")
+    })
+
     it("labels events-sourced cost as an estimate, so it is not mistaken for a charge", async () => {
       const ctx = makeCtx()
       setupProbe(ctx, threeDays(), "events")
@@ -2644,15 +2719,41 @@ describe("cursor plugin", () => {
       expect(result.lines.some((l) => l.label === "Last 30 Days")).toBe(false)
     })
 
-    it("still ingests into usageDaily for the activity chart alongside the new cost lines", async () => {
+    it.each([
+      ["csv", "cursor_billing_csv"],
+      ["events", "cursor_events"],
+      [undefined, "cursor_billing"],
+    ])("persists the daily export's %s provenance", async (source, retainedSource) => {
       const ctx = makeCtx()
-      setupProbe(ctx, [{ date: ymd(0), totalTokens: 100, inputTokens: 90, outputTokens: 10, costUsd: 1.5 }])
+      const daily = [{ date: ymd(0), totalTokens: 100, inputTokens: 90, outputTokens: 10, costUsd: 1.5 }]
+      setupProbe(ctx, daily, source)
 
       const plugin = await loadPlugin()
       plugin.probe(ctx)
 
       expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(
+        expect.objectContaining({ source: retainedSource, daily })
+      )
+    })
+
+    it("keeps primary usage and skips billing history ingestion on an export integer-range error", async () => {
+      const ctx = makeCtx()
+      setupProbe(ctx, [], "csv")
+      ctx.host.cursorUsageExport.queryDaily = vi.fn(() => ({
+        status: "error",
+        message: "Cursor CSV token count exceeds the supported integer range",
+      }))
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+
+      expect(result.lines.find((line) => line.label === "Total usage")?.used).toBe(10)
+      expect(result.lines.some((line) => line.label === "Today")).toBe(false)
+      expect(result.lines.some((line) => line.label === "Last 30 Days")).toBe(false)
+      expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalledWith(
         expect.objectContaining({ source: "cursor_billing" })
+      )
+      expect(ctx.host.log.warn).toHaveBeenCalledWith(
+        expect.stringContaining("usage export daily query failed: status=error")
       )
     })
 
@@ -3003,6 +3104,161 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
       delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__
     }
   })
+
+  async function loadNightlyPlugin() {
+    await import("../cursor-nightly/plugin.js")
+    return globalThis.__openusage_plugin
+  }
+
+  function nightlyCtx() {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "cursor-nightly", baseProviderId: "cursor-nightly" }
+    ctx.host.cursorPaths = { resolveStateDb: vi.fn(() => null) }
+    ctx.host.fs.firstExistingAppSupport = vi.fn(() => null)
+    mockApi(ctx)
+    return ctx
+  }
+
+  it("does not read Stable DB when Nightly has no resolved installation", async () => {
+    try {
+      const ctx = nightlyCtx()
+      const token = makeJwt({ exp: 9999999999, sub: "fixture-stable-db" })
+      ctx.host.sqlite.query.mockImplementation((path, sql) =>
+        path.includes("/Cursor/") && sql.includes("accessToken") ? JSON.stringify([{ value: token }]) : "[]"
+      )
+      const plugin = await loadNightlyPlugin()
+      expect(() => plugin.probe(ctx)).toThrow("Not logged in")
+      expect(ctx.host.sqlite.query.mock.calls.every(([path]) => !path.includes("/Cursor/"))).toBe(true)
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it("does not use the shared Stable CLI keychain when Nightly is missing", async () => {
+    try {
+      const ctx = nightlyCtx()
+      ctx.host.keychain.readGenericPassword.mockImplementation(service =>
+        service === "cursor-access-token" ? makeJwt({ exp: 9999999999, sub: "fixture-stable-cli" }) : null
+      )
+      const plugin = await loadNightlyPlugin()
+      expect(() => plugin.probe(ctx)).toThrow("Not logged in")
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it("keeps readable Nightly DB credentials even when Stable CLI has another account", async () => {
+    try {
+      const ctx = nightlyCtx()
+      const path = "C:/fixture/Cursor Nightly/User/globalStorage/state.vscdb"
+      const nightly = makeJwt({ exp: 9999999999, sub: "fixture-nightly" })
+      ctx.host.cursorPaths.resolveStateDb.mockReturnValue(path)
+      ctx.host.sqlite.query.mockImplementation((db, sql) => {
+        if (db !== path) throw new Error("Unexpected DB")
+        if (sql.includes("accessToken")) return JSON.stringify([{ value: nightly }])
+        if (sql.includes("stripeMembershipType")) return JSON.stringify([{ value: "free" }])
+        return "[]"
+      })
+      ctx.host.keychain.readGenericPassword.mockImplementation(service =>
+        service === "cursor-access-token" ? makeJwt({ exp: 9999999999, sub: "fixture-stable-cli" }) : null
+      )
+      ;(await loadNightlyPlugin()).probe(ctx)
+      const sent = ctx.host.http.request.mock.calls.map(bearerOf).filter(Boolean)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.every(header => header === "Bearer " + nightly)).toBe(true)
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it("honors an explicit Nightly account credential without touching machine auth", async () => {
+    try {
+      const ctx = nightlyCtx()
+      const explicit = makeJwt({ exp: 9999999999, sub: "fixture-explicit" })
+      ctx.host.credentials = { get: vi.fn(() => JSON.stringify({ accessToken: explicit })) }
+      ;(await loadNightlyPlugin()).probe(ctx)
+      const sent = ctx.host.http.request.mock.calls.map(bearerOf).filter(Boolean)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.every(header => header === "Bearer " + explicit)).toBe(true)
+      expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it.each(["cursor", "cursor-nightly"])("does not discover machine credentials for a missing saved %s account", async (provider) => {
+    try {
+      const ctx = provider === "cursor-nightly" ? nightlyCtx() : makeCtx()
+      ctx.account = { instanceId: provider + ":work", baseProviderId: provider }
+      ctx.host.credentials = { get: vi.fn(() => null) }
+      ctx.host.cursorPaths = { resolveStateDb: vi.fn(() => "C:/fixture/base/state.vscdb") }
+      ctx.host.fs.firstExistingAppSupport = vi.fn(() => "C:/fixture/base/auth.json")
+      ctx.host.sqlite.query.mockImplementation((db, sql) => sql.includes("accessToken")
+        ? JSON.stringify([{ value: makeJwt({ exp: 9999999999, sub: "fixture-base" }) }]) : "[]")
+      ctx.host.keychain.readGenericPassword.mockReturnValue("fixture-base-cli-key")
+      mockApi(ctx)
+      const plugin = await (provider === "cursor-nightly" ? loadNightlyPlugin() : loadPlugin())
+      expect(() => plugin.probe(ctx)).toThrow(/No saved .*credential for this account/)
+      expect(ctx.host.cursorPaths.resolveStateDb).not.toHaveBeenCalled()
+      expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+      expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  it.each(["cursor", "cursor-nightly"])("preserves a valid saved %s extra account without machine discovery", async (provider) => {
+    try {
+      const ctx = provider === "cursor-nightly" ? nightlyCtx() : makeCtx()
+      ctx.account = { instanceId: provider + ":work", baseProviderId: provider }
+      const explicit = makeJwt({ exp: 9999999999, sub: "fixture-explicit" })
+      ctx.host.credentials = { get: vi.fn(() => JSON.stringify({ accessToken: explicit })) }
+      ctx.host.fs.firstExistingAppSupport = vi.fn()
+      mockApi(ctx)
+      const plugin = await (provider === "cursor-nightly" ? loadNightlyPlugin() : loadPlugin())
+      plugin.probe(ctx)
+      const sent = ctx.host.http.request.mock.calls.map(bearerOf).filter(Boolean)
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.every(header => header === "Bearer " + explicit)).toBe(true)
+      expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+      expect(ctx.host.fs.firstExistingAppSupport).not.toHaveBeenCalled()
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+  })
+
+  for (const provider of ["cursor", "cursor-nightly"]) {
+    it.each([
+      ["refresh authentication", null, {status: 401, bodyText: "{}"}, null, "Token expired"],
+      ["refresh logout", null, {status: 401, bodyText: '{"shouldLogout":true}'}, null, "Session expired"],
+      ["refresh body logout", null, {status: 200, bodyText: '{"shouldLogout":true}'}, null, "Session expired"],
+      ["refresh unavailable", null, {status: 500, bodyText: "{}"}, null, "Not logged in"],
+      ["usage authentication", "access", null, {status: 401, bodyText: "{}"}, "Token expired"],
+      ["Connect fallback", "access", null, {status: 400, bodyText: "{}"}, "Cursor Connect API rejected usage"],
+      ["usage summary fallback", "access", null, {status: 400, bodyText: '{"message":"Usage summary is not enabled"}'}, "Usage summary is not enabled"],
+    ])(`${provider} %s failure directs users to their own installation`, async (label, auth, refreshResponse, usageResponse, expected) => {
+      try {
+        const ctx = provider === "cursor-nightly" ? nightlyCtx() : makeCtx()
+        ctx.account = { instanceId: provider, baseProviderId: provider }
+        const credential = auth === "access"
+          ? { accessToken: makeJwt({ exp: 9999999999, sub: "fixture-authenticated" }) }
+          : { refreshToken: "fixture-refresh" }
+        ctx.host.credentials = { get: vi.fn(() => JSON.stringify(credential)) }
+        ctx.host.http.request.mockImplementation(opts => {
+          if (String(opts.url).includes("/oauth/token")) return refreshResponse || { status: 500, bodyText: "{}" }
+          if (String(opts.url).includes("GetCurrentPeriodUsage")) return usageResponse || { status: 500, bodyText: "{}" }
+          return { status: 200, bodyText: "{}" }
+        })
+        const plugin = await (provider === "cursor-nightly" ? loadNightlyPlugin() : loadPlugin())
+        let message = ""
+        try { plugin.probe(ctx) } catch (error) { message = String(error) }
+        expect(message).toContain(expected)
+        if (provider === "cursor-nightly") {
+          expect(message).toContain("Sign in to Grok Build Nightly.")
+          expect(message).not.toContain("agent login")
+        } else {
+          expect(message).toContain("agent login")
+          expect(message).not.toContain("Grok Build Nightly")
+        }
+      } finally { delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ }
+    })
+  }
 
   it("keeps preferring readable state.vscdb tokens over the CLI file", async () => {
     const ctx = makeCtx()

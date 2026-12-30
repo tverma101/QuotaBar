@@ -7,25 +7,21 @@
 //!
 //! Public QuotaBar builds therefore read only the Antigravity token history already on local disk.
 //! The plugin host enforces that here, below the plugins, so a plugin bug cannot reach Google.
-//! A private owner build opts back in by compiling with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1`.
+//! The public repository never enables access through build-time environment variables.
 
-/// Whether this binary may read Google credentials or query Antigravity's live quota sources.
-pub const PRIVATE_GOOGLE_ACCESS: bool = is_one(option_env!("QUOTABAR_GOOGLE_PRIVATE_ACCESS"));
-
-const fn is_one(value: Option<&str>) -> bool {
-    match value {
-        Some(value) => matches!(value.as_bytes(), [b'1']),
-        None => false,
-    }
-}
+pub const PRIVATE_GOOGLE_ACCESS: bool = false;
 
 /// Error text a plugin sees when the host refuses a Google-restricted operation.
 pub const BLOCKED_MESSAGE: &str =
     "Blocked in public QuotaBar builds to follow Google's Antigravity and Gemini terms";
 
 /// Plugins whose live-limit sources go through Antigravity's login or local language server.
+/// Account instances use `<base-provider>:<label>`, so check the base provider ID too.
 pub fn is_antigravity_plugin(plugin_id: &str) -> bool {
-    plugin_id == "antigravity" || plugin_id.starts_with("antigravity-")
+    let base = plugin_id
+        .split_once(':')
+        .map_or(plugin_id, |(base, _)| base);
+    base == "antigravity" || base.starts_with("antigravity-")
 }
 
 /// Plugins that have no function without Google-restricted access, so public builds do not ship them.
@@ -44,25 +40,22 @@ pub fn is_restricted_google_url(url: &str) -> bool {
 
 /// Cookie hosts that would carry a Google account session.
 pub fn is_google_cookie_host(host: &str) -> bool {
-    let host = host.trim_start_matches('.').to_ascii_lowercase();
+    let host = host.trim_matches('.').to_ascii_lowercase();
     host == "google.com" || host.ends_with(".google.com")
 }
 
-/// Public builds block the operation; owner builds allow it.
+/// Block restricted operations in every public-repository build.
 pub fn blocks(restricted: bool) -> bool {
     restricted && !PRIVATE_GOOGLE_ACCESS
 }
 
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, rest)| rest)?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit_once('@').map(|(_, host)| host).unwrap_or(authority);
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().map(|h| h.trim_start_matches('['))?
-    } else {
-        host_port.split(':').next()?
-    };
-    Some(host.trim_end_matches('.').to_ascii_lowercase())
+    // Use the same URL parser as the HTTP client so backslashes, tabs, missing
+    // slashes, and other parser normalizations cannot hide a restricted host.
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    parsed
+        .host_str()
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -71,7 +64,7 @@ mod tests {
 
     #[test]
     fn public_build_is_the_default() {
-        // Tests are compiled without QUOTABAR_GOOGLE_PRIVATE_ACCESS, like every public build.
+        // Even a legacy owner build environment cannot enable this flag.
         assert!(!PRIVATE_GOOGLE_ACCESS);
         assert!(blocks(true));
         assert!(!blocks(false));
@@ -85,6 +78,9 @@ mod tests {
             "https://oauth2.googleapis.com/token",
             "https://GEMINI.google.com/_/BardChatUi/data/batchexecute",
             "https://user@cloudcode-pa.googleapis.com:443/x",
+            "https:cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+            "https://cloudcode-pa.googleapis.com\\@example.com/v1",
+            "https://cloudcode-pa.googleapis.com\t/v1",
         ] {
             assert!(is_restricted_google_url(url), "{url}");
         }
@@ -93,6 +89,7 @@ mod tests {
             "https://api.github.com/repos/x/y",
             "http://127.0.0.1:4242/x",
             "https://notgemini.google.com.example.com/",
+            "https://evil.example\\@cloudcode-pa.googleapis.com/",
             "not a url",
         ] {
             assert!(!is_restricted_google_url(url), "{url}");
@@ -102,11 +99,16 @@ mod tests {
     #[test]
     fn google_cookie_hosts_and_plugins() {
         assert!(is_google_cookie_host(".google.com"));
+        assert!(is_google_cookie_host("google.com."));
         assert!(is_google_cookie_host("gemini.google.com"));
         assert!(!is_google_cookie_host("cursor.com"));
         assert!(!is_google_cookie_host("notgoogle.com"));
         assert!(is_antigravity_plugin("antigravity"));
         assert!(is_antigravity_plugin("antigravity-cli"));
+        assert!(is_antigravity_plugin("antigravity:work"));
+        assert!(is_antigravity_plugin("antigravity-cli:work"));
         assert!(!is_antigravity_plugin("claude"));
+        assert!(!is_antigravity_plugin("claude:antigravity"));
+        assert!(!is_antigravity_plugin("not-antigravity"));
     }
 }

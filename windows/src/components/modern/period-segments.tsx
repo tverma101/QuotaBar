@@ -5,13 +5,15 @@ export function PeriodSegments<T extends string>({
   options,
   selected,
   labels,
+  ariaLabels,
   compact,
   className,
   onSelect,
 }: {
   options: readonly T[]
   selected: T
-  labels?: Record<T, string>
+  labels?: Partial<Record<T, string>>
+  ariaLabels?: Partial<Record<T, string>>
   compact?: boolean
   className?: string
   onSelect: (option: T) => void
@@ -23,8 +25,9 @@ export function PeriodSegments<T extends string>({
           key={option}
           type="button"
           aria-pressed={option === selected}
+          aria-label={ariaLabels?.[option]}
           className={cn(
-            "flex-1 rounded-full px-2 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "min-w-0 flex-1 truncate rounded-full px-1.5 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
             compact ? "py-[3px]" : "py-[5px]",
             option === selected
               ? "bg-segment-selected font-semibold text-foreground ring-1 ring-hairline shadow-[0_1px_3px_rgba(0,0,0,0.18)]"

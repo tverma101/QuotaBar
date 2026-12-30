@@ -26,6 +26,10 @@ const VB_W = 480
 const VB_H = 160
 const PAD_X = 20
 const PAD_Y = 16
+const INNER_W = VB_W - PAD_X * 2
+const INNER_H = VB_H - PAD_Y * 2
+
+type HoverTarget = { seriesId: string; key: string; x: number }
 
 type UsageInteractiveChartProps = {
   series: InteractiveChartSeries[]
@@ -98,44 +102,42 @@ function pointX(
   count: number,
   domain: { min: number; max: number } | null
 ): number {
-  const innerW = VB_W - PAD_X * 2
   if (domain && p.at != null && Number.isFinite(p.at)) {
     const span = Math.max(1, domain.max - domain.min)
     const ratio = Math.max(0, Math.min(1, (p.at - domain.min) / span))
-    return PAD_X + ratio * innerW
+    return PAD_X + ratio * INNER_W
   }
   if (count <= 1) return PAD_X
-  return PAD_X + (index / (count - 1)) * innerW
+  return PAD_X + (index / (count - 1)) * INNER_W
 }
 
 function findNearestHover(
   series: InteractiveChartSeries[],
   svgX: number,
   domain: { min: number; max: number } | null
-): { seriesId: string; index: number; x: number } | null {
-  let best: { seriesId: string; index: number; x: number; dist: number } | null = null
+): HoverTarget | null {
+  let best: (HoverTarget & { dist: number }) | null = null
   for (const s of series) {
     const count = s.points.length
     for (let i = 0; i < count; i++) {
-      const p = s.points[i]
+      const p = s.points[i]!
       const x = pointX(p, i, count, domain)
       const dist = Math.abs(svgX - x)
       if (!best || dist < best.dist) {
-        best = { seriesId: s.id, index: i, x, dist }
+        best = { seriesId: s.id, key: p.key, x, dist }
       }
     }
   }
-  return best ? { seriesId: best.seriesId, index: best.index, x: best.x } : null
+  return best ? { seriesId: best.seriesId, key: best.key, x: best.x } : null
 }
 
 function findNearestBarHover(
   series: InteractiveChartSeries[],
   svgX: number,
   keys: string[],
-): { seriesId: string; index: number; x: number } | null {
+): HoverTarget | null {
   if (keys.length === 0 || series.length === 0) return null
-  const innerW = VB_W - PAD_X * 2
-  const slotW = keys.length <= 1 ? innerW : innerW / keys.length
+  const slotW = keys.length <= 1 ? INNER_W : INNER_W / keys.length
 
   let bestSlot = 0
   let bestDist = Number.POSITIVE_INFINITY
@@ -148,11 +150,10 @@ function findNearestBarHover(
     }
   }
 
-  const key = keys[bestSlot]
+  const key = keys[bestSlot]!
   const x = PAD_X + (bestSlot + 0.5) * slotW
   for (const s of series) {
-    const index = s.points.findIndex((p) => p.key === key)
-    if (index >= 0) return { seriesId: s.id, index, x }
+    if (s.points.some((p) => p.key === key)) return { seriesId: s.id, key, x }
   }
   return null
 }
@@ -163,10 +164,6 @@ function barChartDayKeys(series: InteractiveChartSeries[]): string[] {
     for (const p of s.points) keys.add(p.key)
   }
   return [...keys].sort()
-}
-
-function pointIndexForKey(series: InteractiveChartSeries, key: string): number {
-  return series.points.findIndex((p) => p.key === key)
 }
 
 export function UsageInteractiveChart({
@@ -181,7 +178,7 @@ export function UsageInteractiveChart({
   rangeOptions = DEFAULT_RANGE_OPTIONS,
 }: UsageInteractiveChartProps) {
   const [range, setRange] = useState<ChartRangeKey>(defaultRange)
-  const [hover, setHover] = useState<{ seriesId: string; index: number; x: number } | null>(null)
+  const [hover, setHover] = useState<HoverTarget | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
 
   const filteredSeries = useMemo(
@@ -206,6 +203,38 @@ export function UsageInteractiveChart({
     () => (mode === "bar" ? barChartDayKeys(filteredSeries) : []),
     [filteredSeries, mode],
   )
+  // Point positions and polyline strings only change with the data, range, and
+  // size — recomputing them in render made every hover move re-layout the chart.
+  const lineGeometry = useMemo(() => {
+    const geometry = new Map<string, { poly: string; points: { x: number; y: number }[] }>()
+    if (mode !== "line") return geometry
+    for (const s of filteredSeries) {
+      const pts = s.points
+      const points = pts.map((p, i) => ({
+        x: pointX(p, i, pts.length, domain),
+        y: VB_H - PAD_Y - (p.value / maxY) * INNER_H,
+      }))
+      geometry.set(s.id, {
+        poly: points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" "),
+        points,
+      })
+    }
+    return geometry
+  }, [filteredSeries, domain, maxY, mode])
+  const barDayIndex = useMemo(
+    () => new Map(barDayKeys.map((key, index) => [key, index])),
+    [barDayKeys],
+  )
+  const pointIndexBySeries = useMemo(() => {
+    const bySeries = new Map<string, Map<string, number>>()
+    if (mode !== "bar") return bySeries
+    for (const s of filteredSeries) {
+      const indexByKey = new Map<string, number>()
+      s.points.forEach((point, index) => indexByKey.set(point.key, index))
+      bySeries.set(s.id, indexByKey)
+    }
+    return bySeries
+  }, [filteredSeries, mode])
 
   const onPointer = useCallback(
     (clientX: number) => {
@@ -216,7 +245,11 @@ export function UsageInteractiveChart({
         mode === "bar"
           ? findNearestBarHover(filteredSeries, svgX, barDayKeys)
           : findNearestHover(filteredSeries, svgX, domain)
-      if (hit) setHover({ seriesId: hit.seriesId, index: hit.index, x: hit.x })
+      if (!hit) return
+      // Moving inside the same bar or nearest point should not re-render the chart.
+      setHover((previous) =>
+        previous && previous.seriesId === hit.seriesId && previous.key === hit.key ? previous : hit
+      )
     },
     [filteredSeries, domain, mode, barDayKeys],
   )
@@ -256,14 +289,9 @@ export function UsageInteractiveChart({
     )
   }
 
-  const innerW = VB_W - PAD_X * 2
-  const innerH = VB_H - PAD_Y * 2
-
-  const active =
-    hover &&
-    filteredSeries
-      .find((s) => s.id === hover.seriesId)
-      ?.points[hover.index]
+  const active = hover
+    ? filteredSeries.find((s) => s.id === hover.seriesId)?.points.find((p) => p.key === hover.key)
+    : undefined
 
   return (
     <div className={cn("rounded-md border border-border bg-muted/20 p-3 space-y-2", className)}>
@@ -329,18 +357,13 @@ export function UsageInteractiveChart({
           {yFormat(0)}
         </text>
 
-        {filteredSeries.map((s) => {
+        {filteredSeries.map((s, seriesIndex) => {
           const pts = s.points
           if (pts.length === 0) return null
 
           if (mode === "line") {
-            const poly = pts
-              .map((p, i) => {
-                const x = pointX(p, i, pts.length, domain)
-                const y = VB_H - PAD_Y - (p.value / maxY) * innerH
-                return `${x.toFixed(1)},${y.toFixed(1)}`
-              })
-              .join(" ")
+            const geometry = lineGeometry.get(s.id)
+            if (!geometry) return null
             return (
               <g key={s.id}>
                 <polyline
@@ -349,17 +372,16 @@ export function UsageInteractiveChart({
                   strokeWidth={2.5}
                   strokeLinejoin="round"
                   strokeLinecap="round"
-                  points={poly}
+                  points={geometry.poly}
                 />
                 {pts.map((p, i) => {
-                  const x = pointX(p, i, pts.length, domain)
-                  const y = VB_H - PAD_Y - (p.value / maxY) * innerH
-                  const activePoint = hover?.seriesId === s.id && hover.index === i
+                  const point = geometry.points[i]!
+                  const activePoint = hover?.seriesId === s.id && hover.key === p.key
                   return (
                     <circle
                       key={`${s.id}-${i}-${p.key}`}
-                      cx={x}
-                      cy={y}
+                      cx={point.x}
+                      cy={point.y}
                       r={activePoint ? 5 : 3}
                       fill={s.color}
                       opacity={activePoint ? 1 : 0.85}
@@ -372,15 +394,16 @@ export function UsageInteractiveChart({
 
           const slotCount = barDayKeys.length
           const singleDaySlot = slotCount === 1
-          const slotW = singleDaySlot ? innerW : innerW / Math.max(1, slotCount)
+          const slotW = singleDaySlot ? INNER_W : INNER_W / Math.max(1, slotCount)
           const gap = singleDaySlot ? 0 : Math.min(3, slotW * 0.2)
           const seriesCount = filteredSeries.length
-          const seriesIndex = filteredSeries.findIndex((row) => row.id === s.id)
+          const indexByKey = pointIndexBySeries.get(s.id)
+          if (!indexByKey) return null
 
           let slotInnerW: number
           let barInnerW: number
           if (singleDaySlot) {
-            const groupW = Math.min(innerW * 0.72, Math.max(48, seriesCount * 28))
+            const groupW = Math.min(INNER_W * 0.72, Math.max(48, seriesCount * 28))
             barInnerW = Math.max(4, (groupW - Math.max(0, seriesCount - 1) * 2) / seriesCount)
             slotInnerW = groupW
           } else {
@@ -391,19 +414,19 @@ export function UsageInteractiveChart({
           return (
             <g key={s.id}>
               {barDayKeys.map((dayKey) => {
-                const i = pointIndexForKey(s, dayKey)
-                if (i < 0) return null
-                const p = s.points[i]
+                const i = indexByKey.get(dayKey)
+                if (i == null) return null
+                const p = s.points[i]!
                 const val = p.value
-                const h = val > 0 ? Math.max(2, (val / maxY) * innerH) : 1
-                const slotIndex = barDayKeys.indexOf(dayKey)
+                const h = val > 0 ? Math.max(2, (val / maxY) * INNER_H) : 1
+                const slotIndex = barDayIndex.get(dayKey)!
                 const slotX = singleDaySlot
-                  ? PAD_X + (innerW - slotInnerW) / 2
+                  ? PAD_X + (INNER_W - slotInnerW) / 2
                   : PAD_X + slotIndex * slotW + gap / 2
                 const groupPad = singleDaySlot ? 0 : Math.max(0, (slotInnerW - barInnerW * seriesCount) / 2)
                 const x = slotX + groupPad + seriesIndex * (barInnerW + (singleDaySlot ? 2 : 1))
                 const y = VB_H - PAD_Y - h
-                const activeBar = hover?.seriesId === s.id && hover.index === i
+                const activeBar = hover?.seriesId === s.id && hover.key === dayKey
                 return (
                   <rect
                     key={`${s.id}-${dayKey}`}
@@ -421,7 +444,7 @@ export function UsageInteractiveChart({
           )
         })}
 
-        {hover ? (
+        {hover && active ? (
           <line
             x1={hover.x}
             y1={PAD_Y}

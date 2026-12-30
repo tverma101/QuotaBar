@@ -28,7 +28,7 @@ static HISTORY_IDENTITIES: LazyLock<Mutex<HistoryIdentities>> = LazyLock::new(Mu
 static HISTORY_IDENTITY_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Read this process's latest verified Claude and Codex identities for an application data directory.
-/// Keys are Windows provider instance IDs; values use the macOS VM Box receipt identity format.
+/// Keys are Windows provider instance IDs; values are canonical provider account identities.
 /// Missing, failed, in-flight, or replaced logins have no entry. No names or credentials are exported.
 pub fn verified_history_identities(app_data_dir: &Path) -> io::Result<BTreeMap<String, String>> {
     let identities = HISTORY_IDENTITIES
@@ -297,13 +297,17 @@ pub fn get_account(app_data_dir: &Path, instance_id: &str) -> io::Result<Option<
     Ok(load_store(app_data_dir)?.accounts.get(instance_id).cloned())
 }
 
-pub fn upsert_account(app_data_dir: &Path, mut account: ProviderAccount) -> io::Result<()> {
+fn normalize_account(account: &mut ProviderAccount) {
     account.instance_id = account.instance_id.trim().to_string();
     account.base_provider_id = account.base_provider_id.trim().to_string();
     account.label = account.label.trim().to_string();
-    account.credential.access_token = account.credential.access_token.and_then(normalize_secret);
-    account.credential.refresh_token = account.credential.refresh_token.and_then(normalize_secret);
-    account.credential.session_key = account.credential.session_key.and_then(normalize_secret);
+    account.credential.access_token = account.credential.access_token.take().and_then(normalize_secret);
+    account.credential.refresh_token = account.credential.refresh_token.take().and_then(normalize_secret);
+    account.credential.session_key = account.credential.session_key.take().and_then(normalize_secret);
+}
+
+pub fn upsert_account(app_data_dir: &Path, mut account: ProviderAccount) -> io::Result<()> {
+    normalize_account(&mut account);
 
     let _mutation = STORE_MUTATION
         .lock()
@@ -318,6 +322,75 @@ pub fn upsert_account(app_data_dir: &Path, mut account: ProviderAccount) -> io::
 
     forget_history_identity(app_data_dir, &instance_id);
     Ok(())
+}
+
+/// Distinguish adding an account from editing an existing row: a late edit must
+/// not silently recreate a deleted account, nor should Add replace an existing login.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountSaveMode {
+    Create,
+    Update,
+    Base,
+}
+
+/// Resolve existing credentials and Codex home metadata inside the same lock
+/// used for OAuth rotation, registration and deletion. A blank credential in a
+/// rename deliberately retains the latest stored value, not a stale snapshot.
+pub fn save_account(
+    app_data_dir: &Path,
+    mut account: ProviderAccount,
+    mode: AccountSaveMode,
+) -> io::Result<ProviderAccount> {
+    normalize_account(&mut account);
+    if account.instance_id.is_empty() || account.base_provider_id.is_empty() || account.label.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "provider account requires instanceId, baseProviderId, and label",
+        ));
+    }
+    if matches!(mode, AccountSaveMode::Base) != (account.instance_id == account.base_provider_id) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid account save mode"));
+    }
+
+    let _mutation = STORE_MUTATION
+        .lock()
+        .map_err(|_| io::Error::other("provider account store unavailable"))?;
+    let path = store_path(app_data_dir);
+    let _lock = lock_store(&path)?;
+    let mut store = load_store_locked(&path)?;
+
+    let existing = store.accounts.get(&account.instance_id);
+    match (mode, existing) {
+        (AccountSaveMode::Create, Some(_)) => {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "provider account already exists"));
+        }
+        (AccountSaveMode::Update, None) => {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "provider account no longer exists"));
+        }
+        _ => {}
+    }
+
+    // Only registration may attach a Codex home. UI saves can retain, but
+    // cannot create, redirect or replace an existing home's login.
+    account.codex_home = None;
+    if let Some(existing) = existing {
+        if existing.base_provider_id != account.base_provider_id {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "provider account belongs to another provider"));
+        }
+        account.codex_home = existing.codex_home.clone();
+        if !account.credential.is_empty() && account.codex_home.is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Manage this account's login in its Codex home."));
+        }
+        if account.credential.is_empty() {
+            account.credential = existing.credential.clone();
+        }
+    }
+
+    store.accounts.insert(account.instance_id.clone(), account.clone());
+    save_store_locked(&path, &store)?;
+    forget_history_identity(app_data_dir, &account.instance_id);
+    Ok(account)
 }
 
 pub fn delete_account(app_data_dir: &Path, instance_id: &str) -> io::Result<()> {
@@ -367,6 +440,10 @@ fn normalize_secret(value: String) -> Option<String> {
         Some(trimmed)
     }
 }
+
+#[cfg(test)]
+#[path = "provider_accounts_save_tests.rs"]
+mod save_tests;
 
 #[cfg(test)]
 mod tests {

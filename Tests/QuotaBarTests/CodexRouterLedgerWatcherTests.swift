@@ -11,7 +11,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         let watcher = CodexRouterLedgerWatcher(
             ledgerPaths: { [ledger.path] },
             center: center,
-            debounceNanoseconds: 50_000_000
+            debounceNanoseconds: 20_000_000
         )
         watcher.start()
         defer { watcher.stop() }
@@ -40,11 +40,12 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
 
         let center = NotificationCenter()
         let name = CodexRouterLedgerWatcher.didChangeNotification
+        let minimumInterval: TimeInterval = 0.15
         let watcher = CodexRouterLedgerWatcher(
             ledgerPaths: { [ledger.path] },
             center: center,
-            debounceNanoseconds: 50_000_000,
-            wakeGate: BackgroundRefreshGate(minimumInterval: 0.5)
+            debounceNanoseconds: 20_000_000,
+            wakeGate: BackgroundRefreshGate(minimumInterval: minimumInterval)
         )
         watcher.start()
         defer { watcher.stop() }
@@ -53,32 +54,30 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
             return
         }
 
+        let firstAppendAt: Date
         do {
             let first = expectation(description: "first ledger wake")
             let observer = center.addObserver(forName: name, object: nil, queue: nil) { _ in
                 first.fulfill()
             }
             defer { center.removeObserver(observer) }
+            firstAppendAt = Date()
             try append(line: #"{"at":"2026-09-24T12:00:00Z"}"#, to: ledger)
             await fulfillment(of: [first], timeout: TestLimit.hang)
         }
 
         let trailing = expectation(description: "one trailing wake arrives after the gate")
         let trailingObserver = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+            // The gate's first acceptance is after the write. Check when the next wake
+            // actually fires so a delay resuming the test cannot move the observation window.
+            XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(firstAppendAt), minimumInterval)
             trailing.fulfill()
         }
         defer { center.removeObserver(trailingObserver) }
 
-        let suppressed = expectation(description: "burst inside the gate posts no immediate wake")
-        suppressed.isInverted = true
-        let suppressionObserver = center.addObserver(forName: name, object: nil, queue: nil) { _ in
-            suppressed.fulfill()
-        }
         try append(line: #"{"at":"2026-09-24T12:00:01Z"}"#, to: ledger)
         try append(line: #"{"at":"2026-09-24T12:00:02Z"}"#, to: ledger)
         try append(line: #"{"at":"2026-09-24T12:00:03Z"}"#, to: ledger)
-        await fulfillment(of: [suppressed], timeout: 0.25)
-        center.removeObserver(suppressionObserver)
 
         await fulfillment(of: [trailing], timeout: TestLimit.hang)
     }

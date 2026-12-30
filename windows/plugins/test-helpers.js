@@ -1,5 +1,6 @@
 import crypto from "node:crypto"
 import { vi } from "vitest"
+import usageLine from "../crates/quotabar-core/src/plugin_engine/usage_line.cjs"
 
 export const makeCtx = () => {
   const files = new Map()
@@ -11,8 +12,8 @@ export const makeCtx = () => {
       platform: "darwin",
       appDataDir: "/tmp/openusage-test",
       pluginDataDir: "/tmp/openusage-test/plugin",
-      // Plugin tests exercise the owner build's full behavior; public-build tests set this to false.
-      googlePrivateAccess: true,
+      // The public host always reports false. Negative tests may inject a stale flag.
+      googlePrivateAccess: false,
     },
     host: {
       fs: {
@@ -149,10 +150,12 @@ export const makeCtx = () => {
   }
 
   ctx.line = {
+    usage: usageLine,
     text: (opts) => {
       const line = { type: "text", label: opts.label, value: opts.value }
       if (opts.color) line.color = opts.color
       if (opts.subtitle) line.subtitle = opts.subtitle
+      if (opts.usage) line.usage = opts.usage
       if (opts.modelBreakdown) line.modelBreakdown = opts.modelBreakdown
       if (opts.statusDot) line.statusDot = opts.statusDot
       if (opts.expiryTooltip) line.expiryTooltip = opts.expiryTooltip
@@ -432,4 +435,16 @@ function mergeInto(target, source) {
 export const makePluginTestContext = (overrides = {}) => {
   const ctx = makeCtx()
   return mergeInto(ctx, overrides)
+}
+
+/** The host's in-memory history memo, with a stamp the test controls. */
+export function withHistoryMemo(ctx) {
+  const entries = new Map()
+  const memo = { stamp: "one" }
+  Object.assign(ctx.host.sqlite, {
+    stamp: () => memo.stamp,
+    memoGet: (key, stamp) => entries.get(key)?.stamp === stamp ? entries.get(key).value : "",
+    memoSet: (key, stamp, value) => entries.set(key, { stamp, value }),
+  })
+  return memo
 }

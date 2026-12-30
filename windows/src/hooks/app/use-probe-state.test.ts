@@ -68,4 +68,24 @@ describe("useProbeState", () => {
 
     expect(result.current.manualRefreshIdsRef.current.has("codex")).toBe(false)
   })
+
+  it("keeps the last limits and tokens that a partial refresh could not update", () => {
+    const { result } = renderHook(() => useProbeState({}))
+    const base = { providerId: "codex", displayName: "Codex", iconUrl: "" }
+    const limit = { type: "progress" as const, label: "Weekly", used: 10, limit: 100, format: { kind: "percent" as const } }
+    const today = { type: "text" as const, label: "Today", value: "5 tokens" }
+    const labels = () => result.current.pluginStates.codex?.data?.lines.map((line) => line.label)
+
+    act(() => result.current.handleProbeResult({ ...base, plan: "Pro", lines: [limit, today] }))
+    act(() => result.current.handleProbeResult({ ...base, lines: [today], warning: "Check your connection." }))
+    expect(labels()).toEqual(["Weekly", "Today"])
+    expect(result.current.pluginStates.codex?.data?.plan).toBe("Pro")
+
+    const warning = "Still reading your local history. Tokens will appear in a moment."
+    act(() => result.current.handleProbeResult({ ...base, lines: [limit], warning }))
+    expect(labels()).toEqual(["Weekly", "Today"])
+
+    act(() => result.current.handleProbeResult({ ...base, lines: [limit] }))
+    expect(labels()).toEqual(["Weekly"])
+  })
 })

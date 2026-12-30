@@ -33,13 +33,14 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
 - iCloud Sync is inert: its container must be registered in the owner's Apple Developer team first.
   Do not treat the Settings section as a working feature.
 - **Public builds follow Google's Antigravity and Gemini terms.** They read local Antigravity
-  conversation history, plus limits from one official command: the user's own installed
+  conversation history. The macOS engine may consult one official command: the user's own installed
   `agy usage --json`, run as-is (no copied credentials, no custom home, launched only when local
-  Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
+  Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). The
+  public presentation policy currently hides quota meters. Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
   refreshes Google tokens, probes Antigravity's language server, wraps other `agy` commands, reads
-  Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
-  `QUOTABAR_GOOGLE_PRIVATE_ACCESS` (`GoogleTermsPolicy` / `AntigravityQuotaAccess` on macOS,
-  `google_terms.rs` on Windows), which release builds refuse. See `docs/providers/antigravity.md`.
+  Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Private Google
+  access is unavailable in this repository; build and plugin host gates must stay fail-closed.
+  See `docs/providers/antigravity.md`.
 
 ## Architecture
 
@@ -54,7 +55,7 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
 
 Conventions for the per-provider modules under `Sources/QuotaBar/Providers/<Name>/`.
 
-- **Structure:** one folder per provider with an auth store (reads credentials already on the user's machine), a usage client (calls the provider API), and a mapper (normalizes to `MetricLine`), conforming to `ProviderRuntime` — `refresh()` plus `hasLocalCredentials()`, a silent local-only setup probe that must never change provider enablement. Opening Customize may check these probes and mark matching setups; provider activation remains manual except the owner-selected defaults (Claude, Codex, Cursor, and Freebuff). Mirror the same local credential sources and usability filters that `refresh()` starts with, reusing the auth-store loaders instead of adding a second credential-reading path. See `docs/development/adding-a-provider.md` and `docs/provider-enablement.md`.
+- **Structure:** one folder per provider with an auth store (reads credentials already on the user's machine), a usage client (calls the provider API), and a mapper (normalizes to `MetricLine`), conforming to `ProviderRuntime` — `refresh()` plus `hasLocalCredentials()`, a silent local-only setup probe that must never change provider enablement. Opening Customize may check these probes and mark matching setups; provider activation remains manual except the owner-selected defaults (Claude, Codex, and Cursor). Mirror the same local credential sources and usability filters that `refresh()` starts with, reusing the auth-store loaders instead of adding a second credential-reading path. See `docs/development/adding-a-provider.md` and `docs/provider-enablement.md`.
 - **Model pricing:** all spend imputation (Claude, Codex, Cursor, Grok) uses the shared engine in `Sources/QuotaBar/Pricing/` (see `docs/pricing.md`). OpenRouter supplies automatically discovered exact-route estimate rates across providers after curated supplement entries; prices are estimates, not provider billing. Keep the supplement for provider aliases, Cursor-native models, verified overrides/cache rates, and models public catalogues cannot price. QuotaBar reads that supplement from **upstream's** public URL. The bundled LiteLLM/models.dev snapshots regenerate with `script/update_pricing_snapshots.sh`.
 - **Default order:** Claude, Codex, Cursor first (the established providers, in that order), then every other provider alphabetically by display name (Antigravity, Devin, Grok, …). The order is the array order in `AppContainer`, which seeds `LayoutStore`'s default provider order (and `resetToDefault`). A new provider slots into the alphabetical tail.
 - **Metric placement defaults:** when adding or changing a metric, confirm its four defaults with the owner before choosing — never pick silently:
