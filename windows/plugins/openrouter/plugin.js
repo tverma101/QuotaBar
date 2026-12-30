@@ -25,13 +25,18 @@
 
   function loadApiKeyFromConfig(ctx) {
     const paths = new Set();
-    if (ctx.app?.platform === "windows") {
-      for (const path of CONFIG_PATHS) {
-        const resolved = ctx.host.fs.firstExistingAppSupport(path.slice("~/.config/".length));
-        if (resolved) paths.add(resolved);
+    for (const path of CONFIG_PATHS) {
+      if (ctx.app?.platform === "windows" &&
+          typeof ctx.host.fs.firstExistingAppSupport === "function") {
+        try {
+          const resolved = ctx.host.fs.firstExistingAppSupport(path.slice("~/.config/".length));
+          if (resolved) paths.add(resolved);
+        } catch {
+          ctx.host.log.warn("OpenRouter configuration location could not be resolved");
+        }
       }
+      paths.add(path);
     }
-    for (const path of CONFIG_PATHS) paths.add(path);
     for (const path of paths) {
       try {
         if (!ctx.host.fs.exists(path)) continue;
@@ -51,7 +56,7 @@
         } else {
           return trimmed;
         }
-      } catch (e) {
+      } catch {
         ctx.host.log.warn("OpenRouter configuration could not be read");
       }
     }
@@ -74,7 +79,7 @@
   }
 
   function loadApiKey(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey();
+    const providerKey = readString(ctx.util.providerApiKey && ctx.util.providerApiKey());
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account");
       return providerKey;

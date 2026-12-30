@@ -3204,6 +3204,20 @@ fn run_fireworks_billing_export_timeout(
     }
 }
 
+// Child diagnostics can include credentials or account data. Report only the
+// exit code and leave the existing generic provider failure status intact.
+fn report_fireworks_export_failure(
+    output: &std::process::Output,
+    warn: impl FnOnce(&str),
+) -> &'static str {
+    let message = match output.status.code() {
+        Some(code) => format!("firectl billing export failed (exit code {code})"),
+        None => "firectl billing export failed (no exit code)".to_string(),
+    };
+    warn(&message);
+    "runner_failed"
+}
+
 fn run_fireworks_billing_export(
     opts: &FireworksBillingExportOpts,
     plugin_id: &str,
@@ -3296,13 +3310,10 @@ fn run_fireworks_billing_export(
             }
         }
         Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            log::warn!(
-                "[plugin:{}] firectl billing export failed: {}",
-                plugin_id,
-                stderr.lines().next().unwrap_or("unknown error").trim()
-            );
-            serde_json::json!({ "status": "runner_failed" })
+            let status = report_fireworks_export_failure(&output, |message| {
+                log::warn!("[plugin:{}] {}", plugin_id, message);
+            });
+            serde_json::json!({ "status": status })
         }
         Err(status) => serde_json::json!({ "status": status }),
     }
@@ -4633,6 +4644,41 @@ abc
         );
         drop(workspace);
         assert!(!path.exists());
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn fireworks_export_failure_logs_exit_code_without_child_payload() {
+        #[cfg(unix)]
+        let output = Command::new("sh")
+            .args([
+                "-c",
+                "echo fixture-stdout-secret; echo fixture-stderr-secret >&2; exit 23",
+            ])
+            .output()
+            .unwrap();
+        #[cfg(windows)]
+        let output = Command::new("cmd.exe")
+            .args([
+                "/D",
+                "/C",
+                "echo fixture-stdout-secret && echo fixture-stderr-secret 1>&2 && exit /b 23",
+            ])
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(23));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("fixture-stdout-secret"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("fixture-stderr-secret"));
+
+        let mut diagnostic = String::new();
+        let status = report_fireworks_export_failure(&output, |message| {
+            diagnostic.push_str(message);
+        });
+        assert_eq!(status, "runner_failed");
+        assert_eq!(diagnostic, "firectl billing export failed (exit code 23)");
+        assert!(!diagnostic.contains("fixture-stdout-secret"));
+        assert!(!diagnostic.contains("fixture-stderr-secret"));
     }
 
     #[test]
