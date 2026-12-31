@@ -344,7 +344,8 @@ actor PiUsageScanner {
                 cost: apiEstimate,
                 tokens: entry.reportedTotalTokens
             )
-            accumulator.add(day: day, tokens: entry.reportedTotalTokens, cost: cost, model: modelName)
+            accumulator.add(day: day, tokens: entry.reportedTotalTokens, cost: cost, model: modelName,
+                            at: entry.timestamp)
         }
         return accumulator.build()
     }

@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<Value, String> {
+    if let Some(result) = crate::customization::dispatch(method, params.clone()) {
+        return result;
+    }
     match method {
         "configure" => {
             let p: ConfigureParams = from_params(params)?;

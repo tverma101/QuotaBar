@@ -133,4 +133,26 @@ describe("portable customization profiles", () => {
     await expect(chooseProfile()).rejects.toThrow("under 256 KB")
     expect(io.commit).not.toHaveBeenCalled()
   })
+
+  it("counts macOS-only onDemandOnEnable and explicitlyEnabled metric flags in skipped", async () => {
+    useFixture({
+      schema: fixture.schema,
+      providers: [
+        {
+          id: "claude",
+          enabled: true,
+          menuBarVisible: true,
+          metrics: [
+            { id: "claude.weekly", visible: true, onDemand: true, pinned: false, explicitlyEnabled: true },
+            { id: "claude.session", visible: false, onDemand: false, pinned: false, onDemandOnEnable: true },
+          ],
+        },
+      ],
+    })
+    await expect(chooseProfile()).resolves.toMatchObject({
+      providers: 1,
+      metrics: 2,
+      skipped: 2,
+    })
+  })
 })

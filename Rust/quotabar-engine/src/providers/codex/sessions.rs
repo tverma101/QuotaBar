@@ -6,7 +6,9 @@
 use super::archive_owners::retain_account_files;
 use super::event::Event;
 use super::rollout_parse::CodexLineParser;
-use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan, RowOptions};
+use crate::accounting::{
+    day_key, DailyUsageAccumulator, DayZone, LogUsageScan, RowOptions, SAVED_TOTALS_LAYOUT,
+};
 use crate::context::CancelToken;
 use crate::model::ModelUsageEntry;
 use crate::pricing::{ModelPricing, ModelRates, TokenBreakdown};
@@ -70,6 +72,7 @@ fn native_fold_fingerprint(
     zone: &str,
 ) -> [u8; 16] {
     let mut hasher = Sha256::new();
+    hasher.update(SAVED_TOTALS_LAYOUT);
     hasher.update(file_fingerprint);
     hasher.update((days_back as u64).to_le_bytes());
     hasher.update((pricing_token.len() as u64).to_le_bytes());
@@ -715,6 +718,14 @@ pub fn aggregate(events: &[Event], since: f64, pricing: &ModelPricing) -> LogUsa
             if event.total > 0 {
                 accumulator.add_unknown_model(&day, model);
             }
+            accumulator.place_in_hour(
+                &day,
+                event.timestamp,
+                DayZone::Local,
+                event.total,
+                None,
+                true,
+            );
             accumulator.add_with(
                 &day,
                 event.total,
@@ -752,6 +763,14 @@ pub fn aggregate(events: &[Event], since: f64, pricing: &ModelPricing) -> LogUsa
         } else {
             None
         };
+        accumulator.place_in_hour(
+            &day,
+            event.timestamp,
+            DayZone::Local,
+            event.total,
+            event_cost,
+            true,
+        );
         accumulator.add_with(
             &day,
             event.total,

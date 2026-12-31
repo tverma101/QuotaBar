@@ -109,9 +109,8 @@ pub fn usage_history_db_path(app_data_dir: &Path) -> PathBuf {
 }
 
 fn read_settings_json(app_data_dir: &Path) -> Option<serde_json::Value> {
-    let path = app_data_dir.join("settings.json");
-    let data = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&data).ok()
+    let bytes = crate::usage_snapshot::read_valid_settings_bytes(app_data_dir).ok()??;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Reads Tauri `settings.json` in app data (same file as the desktop settings store).

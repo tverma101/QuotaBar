@@ -30,7 +30,7 @@ extension LayoutStore {
     func applyProviderOrder(_ order: [String]) {
         recordingUndoStep {
             guard order != orderedProviderIDs() else { return }
-            providerOrder = order
+            providerOrder = LayoutOrdering.mergingPreservedIDs(into: order, previous: providerOrder)
             persistProviderOrder()
             syncPlacedOrder()
         }

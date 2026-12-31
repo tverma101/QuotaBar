@@ -7,6 +7,7 @@ struct HeaderView: View {
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverTransparencyStore.self) private var transparency
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(CodexAccountPool.settingKey) private var combinesCodexAccounts = true
     /// The current screen. The footer is fixed chrome keyed off `layout.screen` (it no longer slides
     /// per-page), so this control shows only when that's `.dashboard` and swaps in place on a switch.
     let screen: PopoverScreen
@@ -80,26 +81,22 @@ struct HeaderView: View {
         .keyboardShortcut("q") // ⌘Q — unowned elsewhere, so safe to register on the item.
     }
 
-    /// The footer's "Share Screenshot" submenu: one entry per provider currently showing on the
-    /// dashboard, so a screenshot is reachable without right-clicking a card. With
-    /// `showsDisabledProviderUsage` on that includes turned-off providers which still have a
-    /// last-known snapshot to render. Each entry runs the same render path as the per-provider
-    /// right-click "Share Screenshot": a branded PNG of that provider's card copied to the clipboard. The
-    /// menu renders in its own `NSMenu`-backed window, so firing an item doesn't close the popover the way
-    /// a navigation toggle would — the share card reads the same live stores the dashboard does.
+    /// The footer's "Share Screenshot" submenu: one entry per provider card currently showing on the
+    /// dashboard, so a screenshot is reachable without right-clicking a card. Pooled Codex accounts
+    /// and folded Claude history-only sources share their host entry, matching the cards on screen.
     @ViewBuilder
     private var shareScreenshotMenu: some View {
-        let groups = shareGroups
+        let cards = shareCards
         Menu {
-            if groups.isEmpty {
+            if cards.isEmpty {
                 Button("No Metrics to Share") {}
                     .disabled(true)
             } else {
-                ForEach(groups) { group in
+                ForEach(cards) { card in
                     Button {
-                        shareCard(group)
+                        shareCard(card)
                     } label: {
-                        AccountNameText(text: group.provider.displayName, font: .system(size: 13), interactiveReveal: false)
+                        AccountNameText(text: card.displayProvider.displayName, font: .system(size: 13), interactiveReveal: false)
                     }
                 }
             }
@@ -108,29 +105,44 @@ struct HeaderView: View {
         }
     }
 
-    /// The groups the dashboard is showing right now: enabled providers, plus turned-off providers
-    /// with a last-known snapshot while `showsDisabledProviderUsage` is on.
-    private var shareGroups: [ProviderGroup] {
-        ProviderUsageVisibility.dashboardGroups(
-            layout.displayGroups,
-            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
-            excludedSavedUsageIDs: dataStore.excludedRetainedHistoryIDs,
+    /// The cards the dashboard is showing right now, after pooling combined Codex accounts and
+    /// folding Claude history-only sources into their host.
+    private var shareCards: [ProviderUsageVisibility.DashboardCard] {
+        ProviderUsageVisibility.dashboardCards(
+            from: layout.displayGroups,
+            combinesCodexAccounts: combinesCodexAccounts,
             isProviderEnabled: layout.isProviderEnabled,
-            hasSnapshot: { dataStore.snapshots[$0] != nil }
+            isClaudeHistoryOnly: { dataStore.isClaudeHistoryOnly(providerID: $0) },
+            hasVisibleHistoryRow: { group in
+                group.hasVisibleRow { widget in
+                    guard let descriptor = layout.descriptor(for: widget) else { return false }
+                    return descriptor.isSpendTile || descriptor.historyResource != nil
+                }
+            }
         )
     }
 
     /// Renders the provider's branded share card and copies the PNG to the clipboard — the same action as
-    /// the dashboard's per-provider right-click "Share Screenshot". The appearance comes from the
-    /// popover's own `colorScheme`: the footer lives in the popover panel, whose appearance is
-    /// `AppearanceSetting.current` (explicit for Light/Dark, the menu bar for System), so the export
-    /// matches the card on screen instead of guessing from `NSApp.effectiveAppearance`.
-    private func shareCard(_ group: ProviderGroup) {
+    /// the dashboard's per-provider right-click "Share Screenshot".
+    private func shareCard(_ card: ProviderUsageVisibility.DashboardCard) {
+        let host = dataStore.dashboardSnapshot(for: card.group.id).value
+        let history: ProviderSnapshot? = if !card.codexPoolIDs.isEmpty {
+            dataStore.combinedDashboardHistorySnapshot(
+                for: .codex, host: host, additionalProviderIDs: Array(card.codexPoolIDs.dropFirst())
+            )
+        } else {
+            dataStore.combinedDashboardHistorySnapshot(
+                for: .claude, host: host, additionalProviderIDs: card.additionalClaudeHistoryIDs
+            )
+        }
         ShareCardRenderer.share(
-            group: group,
+            group: card.group,
             dataStore: dataStore,
             layout: layout,
-            appearance: colorScheme
+            appearance: colorScheme,
+            history: history,
+            displayProvider: card.displayProvider,
+            planOverride: card.codexPoolIDs.isEmpty ? nil : .some(nil)
         )
     }
 }

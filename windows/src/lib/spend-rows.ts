@@ -1,4 +1,4 @@
-import { formatCompactMoney } from "@/lib/locale-format"
+import { formatCompactMoney, formatShortMoney } from "@/lib/locale-format"
 import type { TotalSpendMetric } from "@/lib/total-spend"
 import { formatCompactTokens } from "@/lib/usage-history-summary"
 
@@ -15,9 +15,9 @@ export type SpendRow = {
   accounts?: SpendRow[]
 }
 
-export function formatSpendAmount(amount: SpendAmount, metric: TotalSpendMetric): string {
+export function formatSpendAmount(amount: SpendAmount, metric: TotalSpendMetric, short = false): string {
   if (!amount) return "—"
-  const value = metric === "cost" ? formatCompactMoney(amount.value) : formatCompactTokens(amount.value, amount.lowerBound === true)
+  const value = metric === "cost" ? (short ? formatShortMoney : formatCompactMoney)(amount.value) : formatCompactTokens(amount.value, amount.lowerBound === true)
   if (amount.uncertain) return `~${value}`
   return `${amount.lowerBound ? "≥" : ""}${metric === "cost" && amount.estimated ? "≈" : ""}${value}`
 }

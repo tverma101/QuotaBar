@@ -6,6 +6,7 @@ pub mod accumulator;
 mod collate;
 pub mod day;
 mod format;
+mod hours;
 mod merge;
 pub mod presentation;
 pub mod scan;
@@ -18,6 +19,7 @@ pub use collate::localized_standard_compare;
 pub(crate) use day::format_day;
 pub use day::{day_key, day_key_from_usage_date, day_key_in, DayZone, UsageHistoryWindow};
 pub use format::format_count_row;
+pub(crate) use hours::SAVED_TOTALS_LAYOUT;
 pub use merge::{codex_cross_source_model_identity, default_model_identity};
 pub use scan::LogUsageScan;
 pub use spend_periods::{SpendPeriod, SpendPeriodSettings};
@@ -60,6 +62,7 @@ impl DailyUsageEntry {
             has_unexplained_incomplete_cost: None,
             token_count_saturated: total_tokens == i64::MAX,
             reported_cost: None,
+            hours: None,
         }
     }
 }

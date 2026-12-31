@@ -1,0 +1,9 @@
+{
+  "name": "reordering enabled provider subset preserves disabled and dormant positions in place",
+  "method": "customizationReorderSubset",
+  "input": {
+    "fullOrder": ["zai", "claude", "factory", "codex", "devin"],
+    "reorderedSubset": ["codex", "claude"]
+  },
+  "expected": ["zai", "codex", "factory", "claude", "devin"]
+}

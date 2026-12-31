@@ -130,7 +130,7 @@ The global shortcut, iCloud Sync, and Codex auto reset can be changed in the app
 |---|---|---|
 | Screen when opening the panel from the menu bar or global shortcut | `popover-opening-screen` | `dashboard`, `history`, `token-speed` |
 | Selected Total Spend period | `spend-period-slot` | `first`, `middle`, `last` |
-| Usage Trend bars | `usage-trend-unit` | `tokens`, `daily-cost` |
+| Metric that spend figures and trends lead with | `spend-focus` | `tokens`, `api-cost` |
 | Header chart in Usage History | `history-chart-range` | `30-days`, `90-days`, `all-time` |
 | Number of model rows before expanding a card | `history-model-limit`, `token-speed-model-limit` | `3`, `4`, `5`, `10`, `20` |
 | Full model identifiers in History and spend details | `show-full-model-ids` | `on`, `off` |

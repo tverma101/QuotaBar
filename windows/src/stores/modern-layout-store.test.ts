@@ -117,12 +117,36 @@ describe("modern-layout-store descriptor sync", () => {
     expect(useModernLayoutStore.getState().trayFocusProviderId).toBe("cursor")
   })
 
-  it("still writes when a pinned metric disappears", () => {
+  it("preserves dormant pins when a live metric disappears and still prunes retired metrics", () => {
+    const retired = metricId("antigravity", "Gemini Flash")
+    useModernLayoutStore.setState({ pinnedMetricIds: [claudeSession, retired] })
     useModernLayoutStore.getState().syncDescriptors(descriptors)
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([claudeSession])
+    expect(saveModernLayout).toHaveBeenCalledTimes(1)
+
     vi.mocked(saveModernLayout).mockClear()
     useModernLayoutStore.getState().syncDescriptors(descriptors.filter((d) => d.id !== claudeSession))
+    expect(saveModernLayout).not.toHaveBeenCalled()
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([claudeSession])
+  })
+
+  it("trims over-cap persisted pins to 2 per provider and persists card expansion", () => {
+    const extra = metricId("claude", "Sonnet")
+    useModernLayoutStore.getState().setFromPersisted({
+      ...EMPTY_MODERN_LAYOUT,
+      initialized: true,
+      pinnedMetricIds: [claudeSession, claudeWeekly, extra, cursorCredits],
+    })
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([claudeSession, claudeWeekly, cursorCredits])
+
+    vi.mocked(saveModernLayout).mockClear()
+    useModernLayoutStore.getState().toggleProviderExpanded("claude")
+    expect(useModernLayoutStore.getState().expandedProviderIds).toEqual(["claude"])
     expect(saveModernLayout).toHaveBeenCalledTimes(1)
-    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([])
+
+    useModernLayoutStore.getState().toggleProviderExpanded("claude")
+    expect(useModernLayoutStore.getState().expandedProviderIds).toEqual([])
+    expect(saveModernLayout).toHaveBeenCalledTimes(2)
   })
 
   it("logs a failed background layout save", async () => {

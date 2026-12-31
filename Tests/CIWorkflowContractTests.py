@@ -322,6 +322,8 @@ class CINeedsWindowsClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
             for path in (
                 "windows/app.txt",
                 "Rust/quotabar-engine/Cargo.lock",
+                "fixtures/customization/cases/01-merge-dormant-order.json",
+                "Sources/QuotaBar/Resources/portable_layout.json",
                 "Sources/QuotaBar/Resources/pricing_litellm_snapshot.json",
                 "Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json",
                 "Sources/QuotaBar/Resources/pricing_supplement.json",

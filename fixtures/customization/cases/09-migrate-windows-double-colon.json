@@ -1,0 +1,64 @@
+{
+  "name": "identity migration supports Windows double-colon metric IDs and legacy aliases",
+  "method": "customizationMigrateIdentities",
+  "input": {
+    "state": {
+      "visibleMetricIds": ["antigravity-cli::Gemini Pro", "antigravity-cli::Today"],
+      "providerOrder": ["claude", "antigravity-cli"],
+      "metricOrderByProvider": {
+        "antigravity-cli": ["antigravity-cli::Gemini Pro", "antigravity-cli::Today"]
+      },
+      "pinnedMetricIds": ["antigravity-cli::Gemini Pro"],
+      "onDemandOverrides": {
+        "antigravity-cli::Today": true
+      },
+      "hiddenMenuBarProviderIds": ["antigravity-cli"],
+      "trayFocusProviderId": "antigravity-cli"
+    },
+    "transitions": [
+      { "from": "antigravity-cli", "to": "antigravity", "kind": "move" }
+    ],
+    "metricSeparator": "doubleColon",
+    "maxPinsPerProvider": 2
+  },
+  "expected": {
+    "state": {
+      "visibleMetricIds": ["antigravity::Gemini Pro", "antigravity::Today"],
+      "providerOrder": ["claude", "antigravity"],
+      "metricOrderByProvider": {
+        "antigravity": ["antigravity::Gemini Pro", "antigravity::Today"]
+      },
+      "pinnedMetricIds": ["antigravity::Gemini Pro"],
+      "onDemandMetricIds": [],
+      "onDemandOverrides": {
+        "antigravity::Today": true
+      },
+      "expandOnEnableIds": [],
+      "expandedProviderIds": [],
+      "explicitlyEnabledMetricIds": [],
+      "hiddenMenuBarProviderIds": ["antigravity"],
+      "suppressCodexMenuBar": false,
+      "disabledProviderIds": [],
+      "trayFocusProviderId": "antigravity",
+      "costFocusedProviderIds": [],
+      "excludedRetainedHistoryIds": [],
+      "snoozeExcludedProviderIds": [],
+      "seededMarkers": {
+        "defaults": [],
+        "accountPins": [],
+        "accountLayouts": [],
+        "defaultPins": [],
+        "expandOnEnable": []
+      },
+      "platformExtras": {}
+    },
+    "changed": true,
+    "migratedIds": [
+      "antigravity-cli->antigravity",
+      "antigravity::Gemini Pro",
+      "antigravity::Today",
+      "metricOrder:antigravity-cli->antigravity",
+      "trayFocus:antigravity-cli->antigravity"
+    ]
+  }
+}

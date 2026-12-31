@@ -202,7 +202,8 @@ final class AppContainer {
         // Re-enabling a provider should fetch it promptly, so clear any leftover failure backoff before
         // the enablement wake refreshes. `weak` breaks the cycle (dataStore already captures enablement).
         enablement.onProviderEnabled = { [weak dataStore] id in dataStore?.clearFailureBackoff(for: id) }
-        enablement.onChange = { [weak dataStore, weak iCloudSync, weak enablement] changedProviderIDs in
+        enablement.onChange = { [weak layout, weak dataStore, weak iCloudSync, weak enablement] changedProviderIDs in
+            layout?.providerEnablementDidChange()
             dataStore?.providerEnablementDidChange(changedProviderIDs: changedProviderIDs)
             iCloudSync?.scheduleWrite()
             if !hasPreloadedOpenCodeAccountInventory,
@@ -487,6 +488,8 @@ final class AppContainer {
         // Registered Codex homes are account data, not a presentation setting. Keep them intact when
         // Reset All Settings runs; an account can only be removed through its explicit account action.
         dataStore.resetDisplaySettings()
+        dataStore.resetExcludedRetainedHistory()
+        CodexAccountLinkPolicy(defaults: .standard).resetAll()
         codexAutoReset.resetToDefaults()
         notificationSettings.resetToDefaults()
         snooze.resetToDefaults()
@@ -500,9 +503,10 @@ final class AppContainer {
         for key in [
             AppearanceSetting.key, TimeFormatSetting.key, DensitySetting.key, PanelStyleSetting.key, OffsetShadowColorSetting.key,
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
-            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, GenerationSpeedFocus.key,
+            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, TotalSpendSetting.breakdownKey,
+            CostFocusedCards.key, GenerationSpeedFocus.key,
             GenerationSpeedPeriodSettings.key, GenerationSpeedPeriodSettings.slotKey, GenerationSpeedPeriodSettings.legacyPeriodKey,
-            UsageTrendUnit.key, HistoryTimelineRange.key, PopoverOpeningScreen.key,
+            HistoryTimelineRange.key, PopoverOpeningScreen.key,
             UsagePresentationSettings.fullModelIDsKey, UsagePresentationSettings.historyModelLimitKey,
             UsagePresentationSettings.speedModelLimitKey,
             AccountNamePrivacySetting.key, CodexAccountPoolSetting.key,

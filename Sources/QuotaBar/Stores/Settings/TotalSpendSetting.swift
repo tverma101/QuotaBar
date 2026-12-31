@@ -7,6 +7,11 @@ enum TotalSpendSetting {
     static let key = "showTotalSpend"
     /// The card's selected period (Today / Yesterday / 30 Days), persisted by `TotalSpendCard`.
     static let periodKey = "openusage.totalSpend.period"
-    /// The card's focused metric (API Cost / Tokens), persisted by `TotalSpendCard`.
+    /// Whether the card lists every provider by name (on) or keeps them on compact lines (off). The card's
+    /// arrow and Settings → Usage & Spend change the same choice.
+    static let breakdownKey = "showProviderBreakdown"
+    /// The metric the spend card and Usage History lead with (Tokens / API Cost). Provider cards each keep
+    /// their own choice; see `CostFocusedCards`.
     static let metricKey = "openusage.totalSpend.metric"
+    static let metricFallback = TotalSpendMetric.tokens
 }

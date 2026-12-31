@@ -38,6 +38,7 @@ import {
   releaseAutoUpdate,
   saveAlwaysUpdate,
   loadAutoUpdateInterval,
+  loadCostFocusedCards,
   loadDisplayMode,
   loadLocalModelNames,
   saveLocalModelNames,
@@ -49,6 +50,8 @@ import {
   loadTokenSpeedModelLimit,
   loadResetTimerDisplayMode,
   loadShowAccountIdentity,
+  loadShowProviderBreakdown,
+  loadShowTurnedOffUsage,
   loadStartHidden,
   loadHideFromScreenShare,
   loadStartOnLogin,
@@ -57,6 +60,7 @@ import {
   loadUsageAlertEnabled,
   loadUsageAlertSound,
   loadUsageAlertThreshold,
+  loadUsageHistoryRetentionDays,
   loadUILayout,
   migrateLegacyModernPlacement,
   migrateLegacyTraySettings,
@@ -68,12 +72,14 @@ import {
   resetAllUserPreferences,
   resolveOnboardingComplete,
   saveAutoUpdateInterval,
+  saveCostFocusedCards,
   saveDisplayMode,
   saveGlobalShortcut,
   saveMenubarIconStyle,
   saveModernLayout,
   savePreferMenubarWeeklyLimit,
   savePluginSettings,
+  saveShowProviderBreakdown,
   saveTokenSpeedModelLimit,
   saveReduceAnimations,
   saveResetTimerDisplayMode,
@@ -385,7 +391,7 @@ describe("settings", () => {
     await expect(loadPluginSettings()).resolves.toMatchObject({ order: settings.order })
   })
 
-  it("normalizes order + disabled against known plugins", () => {
+  it("normalizes order + disabled while preserving dormant plugins", () => {
     const plugins: PluginMeta[] = [
       { id: "a", name: "A", iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] },
       { id: "b", name: "B", iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] },
@@ -395,15 +401,15 @@ describe("settings", () => {
       plugins
     )
     expect(normalized).toEqual({
-      order: ["b", "a"],
-      disabled: ["a"],
-      trayLines: { "a": ["x"] },
+      order: ["b", "c", "a"],
+      disabled: ["c", "a"],
+      trayLines: { "a": ["x"], "c": ["y"] },
       providerInstances: {},
       providerLabels: {},
     })
   })
 
-  it("preserves saved order for multiple account instances", () => {
+  it("preserves saved order and dormant entries for multiple account instances", () => {
     const plugins: PluginMeta[] = [
       { id: "claude", name: "Claude", iconUrl: "icon", lines: [], primaryCandidates: ["Usage"] },
       { id: "cursor", name: "Cursor", iconUrl: "cursor-icon", lines: [], primaryCandidates: ["Requests"] },
@@ -425,12 +431,13 @@ describe("settings", () => {
       plugins
     )
 
-    expect(normalized.order).toEqual(["claude:personal", "cursor", "claude:work", "claude"])
-    expect(normalized.disabled).toEqual(["claude:personal"])
-    expect(normalized.trayLines).toEqual({ "claude:work": ["Usage"] })
+    expect(normalized.order).toEqual(["claude:personal", "cursor", "claude:work", "missing", "claude", "bad"])
+    expect(normalized.disabled).toEqual(["claude:personal", "missing", "bad"])
+    expect(normalized.trayLines).toEqual({ "claude:work": ["Usage"], missing: ["Usage"] })
     expect(normalized.providerInstances).toEqual({
       "claude:personal": { baseProviderId: "claude", label: "Personal" },
       "claude:work": { baseProviderId: "claude", label: "Work" },
+      "bad": { baseProviderId: "missing", label: "Bad" },
     })
     expect(getBaseProviderId("claude:work", normalized)).toBe("claude")
     expect(getProviderDisplayName("claude:work", normalized, plugins)).toBe("Claude (Work)")
@@ -442,7 +449,7 @@ describe("settings", () => {
     })
   })
 
-  it("uses providerLabels only for the base account display name", () => {
+  it("uses providerLabels only for base account display names while preserving dormant base labels", () => {
     const plugins: PluginMeta[] = [
       { id: "claude", name: "Claude", iconUrl: "icon", lines: [], primaryCandidates: [] },
     ]
@@ -459,7 +466,7 @@ describe("settings", () => {
       },
       plugins,
     )
-    expect(normalized.providerLabels).toEqual({ claude: "Work CIP" })
+    expect(normalized.providerLabels).toEqual({ claude: "Work CIP", missing: "Nope" })
     expect(getProviderDisplayName("claude", normalized, plugins)).toBe("Claude (Work CIP)")
     expect(getProviderInstanceMeta("claude", normalized, plugins)).toMatchObject({
       id: "claude",
@@ -753,8 +760,20 @@ describe("settings", () => {
     expect(arePluginSettingsEqual(e, f)).toBe(false)
   })
 
-  it("returns enabled plugin ids", () => {
+  it("returns enabled plugin ids and omits dormant unknown IDs when pluginsMeta is provided", () => {
     expect(getEnabledPluginIds({ order: ["a", "b"], disabled: ["b"] })).toEqual(["a"])
+    expect(
+      getEnabledPluginIds(
+        {
+          order: ["claude", "dormant-future", "codex:work", "disabled-one"],
+          disabled: ["disabled-one"],
+          providerInstances: {
+            "codex:work": { baseProviderId: "codex", label: "Work" },
+          },
+        },
+        [{ id: "claude" }, { id: "codex" }],
+      ),
+    ).toEqual(["claude", "codex:work"])
   })
 
   it("loads default auto-update interval when missing", async () => {
@@ -1212,10 +1231,14 @@ describe("settings", () => {
       await saveReduceAnimations(true)
       await saveStartHidden(true)
       await saveHideFromScreenShare(true)
+      await saveShowProviderBreakdown(true)
+      await saveCostFocusedCards(["claude"])
 
       await resetAllUserPreferences()
 
       await expect(loadHideFromScreenShare()).resolves.toBe(false)
+      await expect(loadShowProviderBreakdown()).resolves.toBe(false)
+      await expect(loadCostFocusedCards()).resolves.toEqual([])
 
       await expect(loadThemeMode()).resolves.toBe(DEFAULT_THEME_MODE)
       await expect(loadStartHidden()).resolves.toBe(DEFAULT_START_HIDDEN)
@@ -1224,11 +1247,34 @@ describe("settings", () => {
     })
   })
 
-  it("remembers removed account ids once so a reused label starts fresh", async () => {
+  it("validates showTurnedOffUsage and clamps usageHistoryRetentionDays safely", async () => {
+    storeState.set("showTurnedOffUsage", "not-a-bool")
+    await expect(loadShowTurnedOffUsage()).resolves.toBe(true)
+    storeState.set("showTurnedOffUsage", false)
+    await expect(loadShowTurnedOffUsage()).resolves.toBe(false)
+
+    storeState.set("usageHistoryRetentionDays", -5)
+    await expect(loadUsageHistoryRetentionDays()).resolves.toBe(90)
+    storeState.set("usageHistoryRetentionDays", 99999)
+    await expect(loadUsageHistoryRetentionDays()).resolves.toBe(90)
+    storeState.set("usageHistoryRetentionDays", 30.5)
+    await expect(loadUsageHistoryRetentionDays()).resolves.toBe(90)
+    storeState.set("usageHistoryRetentionDays", 0)
+    await expect(loadUsageHistoryRetentionDays()).resolves.toBe(0)
+    storeState.set("usageHistoryRetentionDays", 365)
+    await expect(loadUsageHistoryRetentionDays()).resolves.toBe(365)
+  })
+
+  it("remembers removed account ids once and serializes concurrent retirements", async () => {
     await expect(loadRetiredProviderInstanceIds()).resolves.toEqual([])
-    await retireProviderInstanceId("claude:work")
-    await retireProviderInstanceId("claude:work")
-    await expect(loadRetiredProviderInstanceIds()).resolves.toEqual(["claude:work"])
+    await Promise.all([
+      retireProviderInstanceId("claude:work"),
+      retireProviderInstanceId("claude:personal"),
+      retireProviderInstanceId("claude:work"),
+    ])
+    const retired = await loadRetiredProviderInstanceIds()
+    expect(retired).toHaveLength(2)
+    expect(new Set(retired)).toEqual(new Set(["claude:work", "claude:personal"]))
   })
 })
 

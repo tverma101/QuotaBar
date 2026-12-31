@@ -5,7 +5,7 @@
 //! own. Shared by Claude and Codex in Batch 3C.
 
 use super::claude::util::{expand_home, since_date, stable_fingerprint};
-use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan};
+use crate::accounting::{day_key, DailyUsageAccumulator, DayZone, LogUsageScan};
 use crate::context::CancelToken;
 use crate::host::{self, diagnostic_gate};
 use crate::model::ModelUsageEntry;
@@ -288,6 +288,14 @@ pub fn aggregate(
             accumulator.add_unknown_model(&day, model_name);
         }
         accumulator.record_api_estimate(&day, api_estimate, entry.reported_total_tokens);
+        accumulator.place_in_hour(
+            &day,
+            entry.timestamp,
+            DayZone::Local,
+            entry.reported_total_tokens,
+            cost,
+            true,
+        );
         accumulator.add(&day, entry.reported_total_tokens, cost, model_name);
     }
     accumulator.build()

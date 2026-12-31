@@ -1,6 +1,7 @@
+import { ChevronDown } from "lucide-react"
 import { cn } from "@/lib/utils"
 
-/** The rounded period switch at the top of a card or screen. */
+/** The period switch at the top of a card or screen. Its corners follow the panel style. */
 export function PeriodSegments<T extends string>({
   options,
   selected,
@@ -8,6 +9,8 @@ export function PeriodSegments<T extends string>({
   ariaLabels,
   compact,
   className,
+  fitLabels,
+  menuOpen,
   onSelect,
 }: {
   options: readonly T[]
@@ -16,26 +19,35 @@ export function PeriodSegments<T extends string>({
   ariaLabels?: Partial<Record<T, string>>
   compact?: boolean
   className?: string
+  /** Size each period to its label, for narrow cards. */
+  fitLabels?: boolean
+  /** Set when pressing the selected period opens a menu; says whether it is open. */
+  menuOpen?: boolean
   onSelect: (option: T) => void
 }) {
   return (
-    <div className={cn("flex rounded-full bg-segment p-[3px]", className)} role="group" aria-label="Period">
+    <div className={cn("modern-segments flex p-[2px]", className)} role="group" aria-label="Period">
       {options.map((option) => (
         <button
           key={option}
           type="button"
           aria-pressed={option === selected}
+          aria-haspopup={option === selected && menuOpen !== undefined ? "dialog" : undefined}
+          aria-expanded={option === selected ? menuOpen : undefined}
           aria-label={ariaLabels?.[option]}
           className={cn(
-            "min-w-0 flex-1 truncate rounded-full px-1.5 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            compact ? "py-[3px]" : "py-[5px]",
+            fitLabels ? "flex-auto px-[3px]" : "flex-1 px-1",
+            "modern-segment min-w-0 truncate text-[11.5px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            compact ? "h-[20px]" : "h-[22px]",
             option === selected
-              ? "bg-segment-selected font-semibold text-foreground ring-1 ring-hairline shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
-              : "font-medium text-muted-foreground hover:text-foreground",
+              ? "text-foreground"
+              : "text-muted-foreground hover:text-foreground",
           )}
           onClick={() => onSelect(option)}
         >
           {labels?.[option] ?? option}
+          {option === selected && menuOpen !== undefined
+            ? <ChevronDown className="ml-[2px] inline size-[10px]" strokeWidth={2.5} aria-hidden /> : null}
         </button>
       ))}
     </div>

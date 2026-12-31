@@ -1,10 +1,15 @@
 import { create } from "zustand"
 import { metricId, metricIdPrefix, parseMetricId } from "@/lib/metric-id"
 import {
+  isRetiredWindowsMetricId,
+  mergePreservedIds,
+} from "@/lib/customization-client"
+import {
   DEFAULT_PINNED_METRIC_IDS,
   EMPTY_MODERN_LAYOUT,
   MAX_PINS_PER_PROVIDER,
   canPinMetric,
+  normalizePinnedMetricIds,
   placedIdsFromPluginSettings,
   providerOrderFromPluginSettings,
   type ModernLayoutState,
@@ -28,6 +33,8 @@ type ModernLayoutStore = ModernLayoutState & {
   setTrayFocusProvider: (pluginId: string | null) => void
   setTrayProviderVisible: (pluginId: string, visible: boolean) => void
   setSuppressCodexTray: (suppress: boolean) => void
+  setProviderExpanded: (pluginId: string, expanded: boolean) => void
+  toggleProviderExpanded: (pluginId: string) => void
   setMetricOnDemand: (metricIdValue: string, onDemand: boolean) => void
   /** Customize detail drag: new row order plus each row's Always Visible / On Demand section. */
   setProviderArrangement: (pluginId: string, order: string[], onDemandById: Record<string, boolean>) => void
@@ -68,7 +75,13 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
   pinLimitNotice: null,
 
   setFromPersisted: (state) => {
-    set({ ...EMPTY_MODERN_LAYOUT, ...state, hydrated: true, pinLimitNotice: null })
+    const merged: ModernLayoutState = { ...EMPTY_MODERN_LAYOUT, ...state }
+    merged.pinnedMetricIds = normalizePinnedMetricIds(merged.pinnedMetricIds, {
+      metricOrderByProvider: merged.metricOrderByProvider,
+      onDemandOverrides: merged.onDemandOverrides,
+    })
+    merged.expandedProviderIds = [...new Set(merged.expandedProviderIds ?? [])]
+    set({ ...merged, hydrated: true, pinLimitNotice: null })
   },
 
   ensureInitialized: (descriptors, pluginSettings, seedPinnedFromTray = []) => {
@@ -86,6 +99,11 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     if (pinned.length === 0) {
       pinned = filterKnown(DEFAULT_PINNED_METRIC_IDS, descriptors)
     }
+    const metricOrderByProvider = defaultMetricOrderByProvider(descriptors)
+    pinned = normalizePinnedMetricIds(pinned, {
+      metricOrderByProvider,
+      onDemandOverrides: current.onDemandOverrides,
+    })
 
     const next: ModernLayoutState = {
       // Dashboard placement now comes from pluginSettings.trayLines. Keeping a
@@ -93,10 +111,11 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       // fire after the first probe and pin every current metric as explicit.
       placedMetricIds: [],
       providerOrder: providerOrderFromPluginSettings(pluginSettings, descriptors),
-      metricOrderByProvider: defaultMetricOrderByProvider(descriptors),
+      metricOrderByProvider,
       pinnedMetricIds: pinned,
       trayFocusProviderId: pinned.length > 0 ? (parseMetricId(pinned[0])?.pluginId ?? null) : null,
       onDemandOverrides: current.onDemandOverrides,
+      expandedProviderIds: current.expandedProviderIds ?? [],
       hiddenTrayProviderIds: current.hiddenTrayProviderIds,
       suppressCodexTray: current.suppressCodexTray,
       initialized: true,
@@ -139,6 +158,20 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     persistInBackground(get)
   },
 
+  setProviderExpanded: (pluginId, expanded) => {
+    const setIds = new Set(get().expandedProviderIds ?? [])
+    if (setIds.has(pluginId) === expanded) return
+    if (expanded) setIds.add(pluginId)
+    else setIds.delete(pluginId)
+    set({ expandedProviderIds: [...setIds] })
+    persistInBackground(get)
+  },
+
+  toggleProviderExpanded: (pluginId) => {
+    const expanded = (get().expandedProviderIds ?? []).includes(pluginId)
+    get().setProviderExpanded(pluginId, !expanded)
+  },
+
   setMetricOnDemand: (metricIdValue, onDemand) => {
     set((s) => ({ onDemandOverrides: { ...s.onDemandOverrides, [metricIdValue]: onDemand } }))
     persistInBackground(get)
@@ -160,9 +193,9 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       )
       const metricOrderByProvider = { ...s.metricOrderByProvider }
       delete metricOrderByProvider[pluginId]
-      const pinnedMetricIds = defaultPins === undefined ? s.pinnedMetricIds : [
+      const pinnedMetricIds = defaultPins === undefined ? s.pinnedMetricIds : normalizePinnedMetricIds([
         ...s.pinnedMetricIds.filter((id) => !id.startsWith(prefix)), ...defaultPins,
-      ]
+      ], { metricOrderByProvider, onDemandOverrides })
       return { onDemandOverrides, metricOrderByProvider, pinnedMetricIds, pinLimitNotice: null }
     })
     persistInBackground(get)
@@ -195,36 +228,52 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
   },
 
   setPinnedOrder: (order) => {
-    set({ pinnedMetricIds: order, pinLimitNotice: null })
+    const s = get()
+    const normalized = normalizePinnedMetricIds(order, {
+      metricOrderByProvider: s.metricOrderByProvider,
+      onDemandOverrides: s.onDemandOverrides,
+    })
+    set({ pinnedMetricIds: normalized, pinLimitNotice: null })
     persistInBackground(get)
   },
 
-  syncDescriptors: (descriptors, disabledIds = []) => {
+  syncDescriptors: (descriptors, _disabledIds = []) => {
     const current = get()
     if (!current.initialized) return
 
-    const known = new Set(descriptors.map((d) => d.id))
-    const disabled = new Set(disabledIds)
-    const keep = (id: string) => {
-      const provider = parseMetricId(id)?.pluginId
-      return known.has(id) || (provider !== undefined && disabled.has(provider))
+    const notRetired = (id: string) => {
+      const parsed = parseMetricId(id)
+      return parsed !== null && !isRetiredWindowsMetricId(parsed.pluginId, parsed.lineLabel)
     }
-    const pinned = current.pinnedMetricIds.filter(keep)
 
     const defaultOrder = defaultMetricOrderByProvider(descriptors)
     const metricOrderByProvider: Record<string, string[]> = { ...current.metricOrderByProvider }
     let orderChanged = false
     for (const [pluginId, ids] of Object.entries(defaultOrder)) {
-      const previous = metricOrderByProvider[pluginId]
-      const merged = [...(previous ?? []).filter(keep)]
-      for (const id of ids) {
-        if (!merged.includes(id)) merged.push(id)
-      }
-      if (!previous || !sameIds(previous, merged)) {
+      const previous = (metricOrderByProvider[pluginId] ?? []).filter(notRetired)
+      // Preserve dormant metrics in their saved relative slots while appending any newly
+      // discovered active metrics (matching macOS `mergePreservedIDs`).
+      const activeSet = new Set(ids)
+      const orderedActive = [
+        ...previous.filter((id) => activeSet.has(id)),
+        ...ids.filter((id) => !previous.includes(id)),
+      ]
+      const merged = mergePreservedIds(orderedActive, previous)
+      if (!metricOrderByProvider[pluginId] || !sameIds(metricOrderByProvider[pluginId], merged)) {
         metricOrderByProvider[pluginId] = merged
         orderChanged = true
       }
     }
+
+    // Never destructively drop pins for dormant/absent providers or transient missing metrics;
+    // only prune explicitly retired IDs and enforce the per-provider pin cap.
+    const pinned = normalizePinnedMetricIds(
+      current.pinnedMetricIds.filter(notRetired),
+      {
+        metricOrderByProvider,
+        onDemandOverrides: current.onDemandOverrides,
+      },
+    )
 
     // Runs after every provider result. When nothing about the layout changed, skip the state
     // update and the disk write: they would re-render the panel and rewrite the settings file
@@ -277,6 +326,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       pinnedMetricIds,
       trayFocusProviderId,
       onDemandOverrides,
+      expandedProviderIds,
       hiddenTrayProviderIds,
       suppressCodexTray,
       initialized,
@@ -288,6 +338,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       pinnedMetricIds,
       trayFocusProviderId,
       onDemandOverrides,
+      expandedProviderIds,
       hiddenTrayProviderIds,
       suppressCodexTray,
       initialized,

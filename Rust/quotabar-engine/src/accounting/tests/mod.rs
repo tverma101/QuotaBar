@@ -4,6 +4,7 @@
 
 mod accumulator;
 mod history;
+mod hours;
 mod spend_models;
 mod spend_tiles;
 mod trend;

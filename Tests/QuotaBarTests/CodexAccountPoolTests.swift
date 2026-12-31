@@ -80,4 +80,43 @@ final class CodexAccountPoolTests: XCTestCase {
         )
         XCTAssertEqual(filtered.map { $0.resetCredits?.resetCreditCount }, [0, nil, nil])
     }
+
+    func testPooledNoticesRespectAccountNamePrivacy() {
+        let ids = ["codex@first", "codex@second"]
+        let providers = [
+            Provider(id: ids[0], displayName: "Codex — alice@example.com", icon: .providerMark("codex")),
+            Provider(id: ids[1], displayName: "Codex — bob@example.com", icon: .providerMark("codex"))
+        ]
+        let suiteName = "CodexAccountPoolPrivacyTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: providers, descriptors: []),
+            providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", ttl: 600),
+            defaults: defaults
+        )
+        let displayNames = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.displayName) })
+
+        let masked = CodexAccountPool.accounts(
+            poolIDs: ids,
+            displayNames: displayNames,
+            dataStore: store,
+            isMetricEnabled: { _ in false },
+            maskAccountNames: true
+        )
+        XCTAssertEqual(masked[0].notice, "Account 1: no limits read yet.")
+        XCTAssertEqual(masked[1].notice, "Account 2: no limits read yet.")
+
+        let visible = CodexAccountPool.accounts(
+            poolIDs: ids,
+            displayNames: displayNames,
+            dataStore: store,
+            isMetricEnabled: { _ in false },
+            maskAccountNames: false
+        )
+        XCTAssertEqual(visible[0].notice, "alice@example.com: no limits read yet.")
+        XCTAssertEqual(visible[1].notice, "bob@example.com: no limits read yet.")
+    }
 }

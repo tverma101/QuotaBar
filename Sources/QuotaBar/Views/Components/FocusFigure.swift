@@ -32,10 +32,21 @@ struct FocusFigure: View {
     }
 }
 
+/// The mark that says a card's figures trade places when clicked.
+struct FocusSwapGlyph: View {
+    var body: some View {
+        Image(systemName: "arrow.up.arrow.down")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+    }
+}
+
 /// Makes a card's figures one button that trades their places, marked with a small swap glyph.
 struct FocusSwapButton<Figures: View>: View {
     let label: String
     let hint: String
+    /// Off when the figures place their own `FocusSwapGlyph`, so the large one can use the full width.
+    var showsGlyph = true
     let action: () -> Void
     @ViewBuilder let figures: Figures
 
@@ -43,11 +54,10 @@ struct FocusSwapButton<Figures: View>: View {
         Button(action: action) {
             HStack(alignment: .bottom, spacing: 8) {
                 figures
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, 3)
+                if showsGlyph {
+                    Spacer(minLength: 0)
+                    FocusSwapGlyph().padding(.bottom, 3)
+                }
             }
             .contentShape(Rectangle())
         }

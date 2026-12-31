@@ -11,8 +11,8 @@ struct ProviderAccountQuotaView: View {
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(accounts) { account in
-                    accountSection(account)
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
+                    accountSection(account, number: index + 1)
                 }
             }
             .padding(.top, 8)
@@ -27,10 +27,16 @@ struct ProviderAccountQuotaView: View {
         .accessibilityIdentifier("provider-account-quotas")
     }
 
-    private func accountSection(_ account: ProviderAccountQuota) -> some View {
+    private func accountSection(_ account: ProviderAccountQuota, number: Int) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                AccountNameText(text: account.name, font: .subheadline.weight(.semibold), layoutPriority: 1)
+                AccountNameText(
+                    text: account.name,
+                    font: .subheadline.weight(.semibold),
+                    layoutPriority: 1,
+                    masksEntireText: account.name != "Account \(number)",
+                    maskedAccessibilityLabel: "Account \(number)"
+                )
                 Spacer(minLength: 0)
                 if let plan = account.plan {
                     Text(plan).font(.caption).foregroundStyle(.secondary).lineLimit(1)

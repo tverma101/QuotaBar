@@ -105,11 +105,20 @@ function SortableProviderRow({
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")} title={provider.name}>{provider.name}</span>
           <span className={cn("block text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
-            {!provider.enabled && provider.setupFound ? "Setup found" : (provider.accounts?.length ?? 0) > 1
-              ? `${provider.accounts?.length} ${provider.family === "Claude" ? "sources" : "accounts"}`
+            {(provider.accounts?.length ?? 0) > 1
+              ? (() => {
+                const accounts = provider.accounts!
+                const enabledCount = accounts.filter((account) => account.enabled).length
+                const noun = provider.family === "Claude" ? "sources" : "accounts"
+                return `${enabledCount} of ${accounts.length} ${noun} enabled`
+              })()
               : `${provider.metricCount} ${provider.metricCount === 1 ? "metric" : "metrics"}`}
+            {provider.enabled || !provider.setupFound ? null : " · Setup Found"}
           </span>
         </span>
+      </button>
+      <button type="button" onClick={onOpen} className={cn("-mx-1 shrink-0 p-1 text-muted-foreground/70", !provider.enabled && "opacity-60")} aria-hidden tabIndex={-1}>
+        <ChevronRight className="size-4" strokeWidth={2.25} />
       </button>
       <MacSwitch
         checked={provider.enabled}
@@ -118,9 +127,6 @@ function SortableProviderRow({
         compact={compact}
         className={cn(!provider.enabled && "opacity-60")}
       />
-      <button type="button" onClick={onOpen} className={cn("-mr-1 shrink-0 p-1 text-muted-foreground/70", !provider.enabled && "opacity-60")} aria-hidden tabIndex={-1}>
-        <ChevronRight className="size-4" strokeWidth={2.25} />
-      </button>
     </li>
   )
 }
@@ -141,34 +147,47 @@ export function CustomizeProviderList({
   onOpenSettings: () => void
 }) {
   const sensors = useListSensors()
-  const ids = providers.map((p) => p.id)
+  // Only enabled providers are draggable. Passing just the enabled subset to `onReorder` lets
+  // `handleReorder` weave them into their original slots via `reorderSubsetPreservingRest`,
+  // keeping disabled and dormant providers at their exact relative positions.
+  const enabledProviders = providers.filter((p) => p.enabled)
+  const availableProviders = providers.filter((p) => !p.enabled)
+  const enabledIds = enabledProviders.map((p) => p.id)
   const onDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id) return
-    const from = ids.indexOf(String(active.id))
-    const to = ids.indexOf(String(over.id))
-    if (from >= 0 && to >= 0) onReorder(arrayMove(ids, from, to))
+    const from = enabledIds.indexOf(String(active.id))
+    const to = enabledIds.indexOf(String(over.id))
+    if (from >= 0 && to >= 0) onReorder(arrayMove(enabledIds, from, to))
   }
 
   return (
     <div className={cn("flex flex-col", compact ? "gap-[8px]" : "gap-[14px]")}>
-      <GroupCard className="overflow-hidden py-[4px]">
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-          <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-            <ul aria-label="Providers">
-              {providers.map((provider) => (
-                <SortableProviderRow
-                  key={provider.id}
-                  provider={provider}
-                  compact={compact}
-                  onToggle={() => onToggleProvider(provider.id)}
-                  onOpen={() => onOpenProvider(provider.id)}
-                />
-              ))}
-            </ul>
-          </SortableContext>
-        </DndContext>
-      </GroupCard>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+        <SortableContext items={enabledIds} strategy={verticalListSortingStrategy}>
+          {[
+            { title: "Enabled", items: enabledProviders },
+            { title: "Available", items: availableProviders },
+          ].map(({ title, items }) => items.length > 0 ? (
+            <section key={title}>
+              <SectionHeader>{title}</SectionHeader>
+              <GroupCard className="overflow-hidden py-[4px]">
+                <ul aria-label={`${title} Providers`}>
+                  {items.map((provider) => (
+                    <SortableProviderRow
+                      key={provider.id}
+                      provider={provider}
+                      compact={compact}
+                      onToggle={() => onToggleProvider(provider.id)}
+                      onOpen={() => onOpenProvider(provider.id)}
+                    />
+                  ))}
+                </ul>
+              </GroupCard>
+            </section>
+          ) : null)}
+        </SortableContext>
+      </DndContext>
       <GroupCard>
         <button
           type="button"
@@ -391,6 +410,8 @@ export function CustomizeProviderDetail({
     )
   }
 
+  const promotesOnDemand = !always.some((m) => m.placed) && onDemand.some((m) => m.placed)
+
   return (
     <div>
       <SectionHeader>Always Visible</SectionHeader>
@@ -401,6 +422,11 @@ export function CustomizeProviderDetail({
           {metricRows(onDemand, "On Demand Metrics", EMPTY_ON_DEMAND_ID)}
         </SortableContext>
       </DndContext>
+      {promotesOnDemand ? (
+        <p className="px-2 pt-2 text-[11px] text-muted-foreground">
+          At least one metric stays visible on the dashboard card. Enable an Always Visible metric above to tuck these behind More.
+        </p>
+      ) : null}
       <p role="status" className="px-2 pt-2 text-[12px] text-foreground empty:p-0">{pinLimitNotice}</p>
     </div>
   )

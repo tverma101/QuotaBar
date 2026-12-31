@@ -286,7 +286,7 @@ export function useTrayIcon({
       const snoozedIds = new Set<string>()
       const now = Date.now()
       if (snooze.enabled || Object.keys(snooze.manualUntil).length > 0) {
-        for (const id of getEnabledPluginIds(visibleSettings)) {
+        for (const id of getEnabledPluginIds(visibleSettings, pluginsMetaRef.current)) {
           const lines = traySnoozeMeters({
             meta: getProviderInstanceMeta(id, visibleSettings, pluginsMetaRef.current),
             data: pluginStatesRef.current[id]?.data ?? null,
@@ -314,7 +314,7 @@ export function useTrayIcon({
           .map(([id, instance]) => [id, { ...instance, label: "" }])),
       }
 
-      const enabledPluginIds = getEnabledPluginIds(currentSettings)
+      const enabledPluginIds = getEnabledPluginIds(currentSettings, pluginsMetaRef.current)
       if (enabledPluginIds.length === 0) {
         setTraySettingsPreview(EMPTY_TRAY_SETTINGS_PREVIEW)
         restoreGaugeIcon()

@@ -5,6 +5,10 @@ import { parseSpeedPeriod, type SpeedFocus, type SpeedPeriod } from "@/lib/gener
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import {
+  SHARED_DEFAULT_ENABLED_PROVIDERS,
+  SHARED_PROVIDER_ORDER_HEAD,
+} from "@/lib/customization-client";
+import {
   EMPTY_MODERN_LAYOUT, migrateCombinedAntigravityLayout, migrateModernPlacedToTrayLines, normalizeModernLayout,
   type ModernLayoutState,
 } from "@/lib/modern-layout";
@@ -128,6 +132,8 @@ const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
 const ALWAYS_SHOW_PACING_KEY = "alwaysShowPacing";
 const TOTAL_SPEND_PERIODS_KEY = "totalSpendPeriods";
 const SHOW_TURNED_OFF_USAGE_KEY = "showTurnedOffUsage";
+const SHOW_PROVIDER_BREAKDOWN_KEY = "showProviderBreakdown";
+const COST_FOCUSED_CARDS_KEY = "costFocusedCards";
 const TRAY_SNOOZE_KEY = "traySnooze";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
 const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
@@ -187,7 +193,7 @@ export const MODERN_DENSITY_OPTIONS: { value: ModernDensity; label: string }[] =
 export const DEFAULT_SHOW_TRAY_ICON = true;
 export const DEFAULT_SHOW_TRAY_INSIGHT = true;
 export const DEFAULT_SHOW_TOTAL_SPEND = true;
-export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
+export const DEFAULT_TOTAL_SPEND_METRIC = "tokens";
 export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
 export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
 
@@ -287,14 +293,14 @@ export const TIME_FORMAT_OPTIONS: { value: TimeFormatMode; label: string }[] = [
 
 const store = new LazyStore(SETTINGS_STORE_PATH, { defaults: {}, autoSave: false });
 
-// QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor.
-const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor"]);
+// QuotaBar's owner-selected defaults (shared with macOS via customization_catalog.json).
+const DEFAULT_ENABLED_PLUGINS = new Set(SHARED_DEFAULT_ENABLED_PROVIDERS);
 
 export { DEFAULT_ENABLED_PLUGINS };
 
 export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
   // QuotaBar ordering: established providers first, alphabetical tail appends below.
-  order: ["claude", "codex", "cursor"],
+  order: [...SHARED_PROVIDER_ORDER_HEAD],
   disabled: [],
   trayLines: {},
   providerInstances: {},
@@ -410,6 +416,7 @@ export type ProfilePreferences = {
 export type ProfileUsagePreferences = {
   alwaysShowPacing: boolean;
   showTurnedOffUsage: boolean;
+  showProviderBreakdown: boolean;
   spendPeriods: SpendPeriods | null;
 };
 
@@ -432,6 +439,7 @@ export function saveProfileSettings(
     [TOTAL_SPEND_METRIC_KEY, preferences.totalSpendMetric],
     [ALWAYS_SHOW_PACING_KEY, usage.alwaysShowPacing],
     [SHOW_TURNED_OFF_USAGE_KEY, usage.showTurnedOffUsage],
+    [SHOW_PROVIDER_BREAKDOWN_KEY, usage.showProviderBreakdown],
     [TOTAL_SPEND_PERIODS_KEY, usage.spendPeriods],
     [PLUGIN_SETTINGS_KEY, plugins],
     [MODERN_LAYOUT_KEY, layout],
@@ -492,6 +500,18 @@ export async function saveAutoUpdateInterval(
   await saveSettingWithRollback(AUTO_UPDATE_SETTINGS_KEY, interval);
 }
 
+function isRetiredAntigravityId(id: string, plugins: PluginMeta[]): boolean {
+  const combinedActive =
+    plugins.some((p) => p.id === "antigravity") &&
+    !plugins.some((p) => p.id === "antigravity-cli");
+  if (!combinedActive) return false;
+  return (
+    id === "antigravity-cli" ||
+    id.startsWith("antigravity-cli:") ||
+    id.startsWith("antigravity:")
+  );
+}
+
 // One-time combination of the two machine-history cards. Keep the original settings
 // so conflicting visibility or label preferences are recoverable rather than discarded.
 export function migrateAntigravitySettings(settings: PluginSettings, plugins: PluginMeta[]): PluginSettings {
@@ -499,7 +519,8 @@ export function migrateAntigravitySettings(settings: PluginSettings, plugins: Pl
   if (settings.antigravityLegacySettings) return settings
   const legacy = "antigravity-cli"
   const canonical = "antigravity"
-  const isLegacy = (id: string) => id === legacy || id.startsWith(`${legacy}:`) || id.startsWith(`${canonical}:`)
+  const isExtra = (id: string) => id.startsWith(`${legacy}:`) || id.startsWith(`${canonical}:`)
+  const isLegacy = (id: string) => id === legacy || isExtra(id)
   const hadLegacy = [...settings.order, ...settings.disabled, ...Object.keys(settings.trayLines ?? {}),
       ...Object.keys(settings.providerLabels ?? {}), ...Object.keys(settings.providerInstances ?? {})].some(isLegacy)
     || Object.entries(settings.providerInstances ?? {}).some(([id,p]) => p?.baseProviderId === legacy || (p?.baseProviderId === canonical && id !== canonical))
@@ -507,10 +528,11 @@ export function migrateAntigravitySettings(settings: PluginSettings, plugins: Pl
   const enabled = [canonical, legacy].some(id => settings.order.includes(id) && !settings.disabled.includes(id))
   const preferLegacy = enabled && settings.order.includes(legacy) && !settings.disabled.includes(legacy)
     && (!settings.order.includes(canonical) || settings.disabled.includes(canonical))
-  const order = [...new Set(settings.order.filter(id => !preferLegacy || id !== canonical)
+  const order = [...new Set(settings.order
+    .filter(id => !isExtra(id) && (!preferLegacy || id !== canonical))
     .map(id => id === legacy ? canonical : id))]
   if (!order.includes(canonical)) order.push(canonical)
-  const disabled = settings.disabled.filter(id => id !== legacy && id !== canonical)
+  const disabled = settings.disabled.filter(id => !isLegacy(id) && id !== canonical)
   if (!enabled) disabled.push(canonical)
   const trayLines = { ...(settings.trayLines ?? {}) }
   // If only the CLI was enabled, preserve its tray choice. If both were enabled,
@@ -520,10 +542,21 @@ export function migrateAntigravitySettings(settings: PluginSettings, plugins: Pl
     else delete trayLines[canonical]
   } else if (!trayLines[canonical] && trayLines[legacy]) trayLines[canonical] = trayLines[legacy]
   delete trayLines[legacy]
+  for (const key of Object.keys(trayLines)) {
+    if (isExtra(key)) delete trayLines[key]
+  }
   const providerLabels = { ...(settings.providerLabels ?? {}) }
   if ((preferLegacy || !providerLabels[canonical]) && providerLabels[legacy]) providerLabels[canonical] = providerLabels[legacy]
   delete providerLabels[legacy]
-  return { ...settings, order, disabled, trayLines, providerLabels, antigravityLegacySettings: settings }
+  for (const key of Object.keys(providerLabels)) {
+    if (isExtra(key)) delete providerLabels[key]
+  }
+  const providerInstances: Record<string, ProviderInstanceSettings> = {}
+  for (const [id, instance] of Object.entries(settings.providerInstances ?? {})) {
+    if (isLegacy(id) || instance?.baseProviderId === legacy || (instance?.baseProviderId === canonical && id !== canonical)) continue
+    providerInstances[id] = instance
+  }
+  return { ...settings, order, disabled, trayLines, providerLabels, providerInstances, antigravityLegacySettings: settings }
 }
 
 export function normalizePluginSettings(
@@ -534,26 +567,28 @@ export function normalizePluginSettings(
   const knownBaseIds = plugins.map((plugin) => plugin.id);
   const knownBaseSet = new Set(knownBaseIds);
 
+  // Preserve dormant provider instances for temporarily absent base plugins instead of pruning
+  // them destructively. Only drop structurally invalid entries or retired antigravity extras.
   const providerInstances: Record<string, ProviderInstanceSettings> = {};
   for (const [instanceId, instance] of Object.entries(settings.providerInstances ?? {})) {
     const id = instanceId.trim();
     const baseProviderId = instance?.baseProviderId?.trim();
-    if (!id || !baseProviderId || !knownBaseSet.has(baseProviderId)) continue;
+    if (!id || !baseProviderId) continue;
+    if (isRetiredAntigravityId(id, plugins) || isRetiredAntigravityId(baseProviderId, plugins)) continue;
     if (baseProviderId === "antigravity" && id !== baseProviderId && !knownBaseSet.has("antigravity-cli")) continue;
     if (knownBaseSet.has(id) && id !== baseProviderId) continue;
     const label = instance.label?.trim() || defaultProviderInstanceLabel(baseProviderId, id);
     providerInstances[id] = { baseProviderId, label };
   }
 
-  const knownInstanceIds = new Set<string>(knownBaseIds);
-  for (const instanceId of Object.keys(providerInstances)) {
-    knownInstanceIds.add(instanceId);
-  }
-
+  // Keep every existing non-empty ID in `order` (including dormant providers/instances) at its
+  // exact relative position so transient plugin/build gaps never lose provider order or settings.
   const order: string[] = [];
   const seen = new Set<string>();
-  for (const id of settings.order) {
-    if (!knownInstanceIds.has(id) || seen.has(id)) continue;
+  for (const rawId of settings.order) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || seen.has(id)) continue;
+    if (isRetiredAntigravityId(id, plugins)) continue;
     seen.add(id);
     order.push(id);
   }
@@ -573,16 +608,25 @@ export function normalizePluginSettings(
     }
   }
 
-  const disabled = settings.disabled.filter((id) => knownInstanceIds.has(id));
+  const disabledSet = new Set<string>();
+  const disabled: string[] = [];
+  for (const rawId of settings.disabled) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || disabledSet.has(id)) continue;
+    if (isRetiredAntigravityId(id, plugins)) continue;
+    disabledSet.add(id);
+    disabled.push(id);
+  }
   for (const id of newlyAdded) {
     const baseProviderId = getBaseProviderId(id, { ...settings, providerInstances });
-    if (!DEFAULT_ENABLED_PLUGINS.has(baseProviderId) && !disabled.includes(id)) {
+    if (!DEFAULT_ENABLED_PLUGINS.has(baseProviderId) && !disabledSet.has(id)) {
+      disabledSet.add(id);
       disabled.push(id);
     }
   }
   const trayLines = { ...(settings.trayLines ?? {}) };
   for (const key in trayLines) {
-    if (!knownInstanceIds.has(key)) {
+    if (isRetiredAntigravityId(key, plugins)) {
       delete trayLines[key];
       continue;
     }
@@ -611,7 +655,7 @@ export function normalizePluginSettings(
         ),
       ];
     }
-    // Migrate old Antigravity line labels to new overview equivalents
+    // Migrate old Antigravity/Cursor line labels to new overview equivalents
     const migratedLines = trayLines[key];
     if (Array.isArray(migratedLines) && migratedLines[0] !== "__NONE__") {
       trayLines[key] = [
@@ -624,7 +668,7 @@ export function normalizePluginSettings(
     }
   }
 
-  const providerLabels = normalizeProviderLabels(settings.providerLabels, knownBaseSet);
+  const providerLabels = normalizeProviderLabels(settings.providerLabels, providerInstances, plugins);
 
   return { order, disabled, trayLines, providerInstances, providerLabels,
     ...(settings.antigravityLegacySettings ? { antigravityLegacySettings: settings.antigravityLegacySettings } : {}),
@@ -633,13 +677,17 @@ export function normalizePluginSettings(
 
 function normalizeProviderLabels(
   raw: Record<string, string> | undefined,
-  knownBaseSet: Set<string>,
+  providerInstances: Record<string, ProviderInstanceSettings>,
+  plugins: PluginMeta[],
 ): Record<string, string> {
   const providerLabels: Record<string, string> = {};
   for (const [instanceId, value] of Object.entries(raw ?? {})) {
     const id = instanceId.trim();
     const label = typeof value === "string" ? value.trim() : "";
-    if (!id || !label || !knownBaseSet.has(id)) continue;
+    // Extra account instances store their labels in `providerInstances`; keep `providerLabels`
+    // scoped to base provider IDs (including dormant base providers).
+    if (!id || !label || id.includes(":") || Object.prototype.hasOwnProperty.call(providerInstances, id)) continue;
+    if (isRetiredAntigravityId(id, plugins)) continue;
     providerLabels[id] = label;
   }
   return providerLabels;
@@ -865,9 +913,15 @@ export async function migrateLegacyTraySettings(): Promise<void> {
   });
 }
 
-export function getEnabledPluginIds(settings: PluginSettings): string[] {
+export function getEnabledPluginIds(
+  settings: PluginSettings,
+  pluginsMeta?: readonly Pick<PluginMeta, "id">[],
+): string[] {
   const disabledSet = new Set(settings.disabled);
-  return settings.order.filter((id) => !disabledSet.has(id));
+  const enabled = settings.order.filter((id) => !disabledSet.has(id));
+  if (!pluginsMeta || pluginsMeta.length === 0) return enabled;
+  const knownBaseIds = new Set(pluginsMeta.map((plugin) => plugin.id));
+  return enabled.filter((id) => knownBaseIds.has(getBaseProviderId(id, settings)));
 }
 
 export function getBaseProviderId(instanceId: string, settings: PluginSettings | null): string {
@@ -950,9 +1004,11 @@ export async function loadRetiredProviderInstanceIds(): Promise<string[]> {
 }
 
 export async function retireProviderInstanceId(id: string): Promise<void> {
-  const retired = await loadRetiredProviderInstanceIds();
-  if (retired.includes(id)) return;
-  await saveSettingWithRollback(RETIRED_PROVIDER_INSTANCES_KEY, [...retired, id]);
+  await saveSettings(async () => {
+    const retired = await loadRetiredProviderInstanceIds();
+    if (retired.includes(id)) return [];
+    return [[RETIRED_PROVIDER_INSTANCES_KEY, [...retired, id]]];
+  });
 }
 
 function defaultProviderInstanceLabel(baseProviderId: string, instanceId: string): string {
@@ -1011,6 +1067,7 @@ export function mergeStoredProviderAccounts(
     const baseProviderId = account.baseProviderId?.trim()
     const label = account.label?.trim()
     if (!instanceId || !baseProviderId || !label) continue
+    if (isRetiredAntigravityId(instanceId, plugins) || isRetiredAntigravityId(baseProviderId, plugins)) continue
 
     const existing = providerInstances[instanceId]
     if (
@@ -1272,11 +1329,30 @@ export async function saveAlwaysShowPacing(value: boolean): Promise<void> {
 }
 
 export async function loadShowTurnedOffUsage(): Promise<boolean> {
-  return (await store.get<unknown>(SHOW_TURNED_OFF_USAGE_KEY)) !== false;
+  const stored = await store.get<unknown>(SHOW_TURNED_OFF_USAGE_KEY);
+  return typeof stored === "boolean" ? stored : true;
 }
 
 export async function saveShowTurnedOffUsage(value: boolean): Promise<void> {
   await saveSettingWithRollback(SHOW_TURNED_OFF_USAGE_KEY, value);
+}
+
+export async function loadShowProviderBreakdown(): Promise<boolean> {
+  return (await store.get<unknown>(SHOW_PROVIDER_BREAKDOWN_KEY)) === true;
+}
+
+export async function saveShowProviderBreakdown(value: boolean): Promise<void> {
+  await saveSettingWithRollback(SHOW_PROVIDER_BREAKDOWN_KEY, value);
+}
+
+/** Provider cards switched to API cost. Every other card leads with tokens. */
+export async function loadCostFocusedCards(): Promise<string[]> {
+  const stored = await store.get<unknown>(COST_FOCUSED_CARDS_KEY);
+  return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+}
+
+export async function saveCostFocusedCards(value: string[]): Promise<void> {
+  await saveSettingWithRollback(COST_FOCUSED_CARDS_KEY, value);
 }
 
 export async function loadTotalSpendPeriods(): Promise<SpendPeriods | null> {
@@ -1382,9 +1458,16 @@ export function watchPersistUsageHistory(onChange: () => void): Promise<() => vo
   return store.onKeyChange(PERSIST_USAGE_HISTORY_KEY, onChange);
 }
 
+const MAX_USAGE_HISTORY_RETENTION_DAYS = 3650;
+
 export async function loadUsageHistoryRetentionDays(): Promise<number> {
   const stored = await store.get<unknown>(USAGE_HISTORY_RETENTION_DAYS_KEY);
-  if (typeof stored === "number" && Number.isFinite(stored) && stored >= 0) {
+  if (
+    typeof stored === "number" &&
+    Number.isInteger(stored) &&
+    stored >= 0 &&
+    stored <= MAX_USAGE_HISTORY_RETENTION_DAYS
+  ) {
     return stored;
   }
   return DEFAULT_USAGE_HISTORY_RETENTION_DAYS;
@@ -1546,6 +1629,8 @@ export async function resetAllUserPreferences(): Promise<void> {
     [TOTAL_SPEND_PERIODS_KEY, null],
     [ALWAYS_SHOW_PACING_KEY, false],
     [SHOW_TURNED_OFF_USAGE_KEY, true],
+    [SHOW_PROVIDER_BREAKDOWN_KEY, false],
+    [COST_FOCUSED_CARDS_KEY, []],
     [TRAY_SNOOZE_KEY, DEFAULT_TRAY_SNOOZE],
     [TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC],
     [TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW],

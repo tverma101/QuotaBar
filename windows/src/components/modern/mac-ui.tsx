@@ -4,8 +4,8 @@ import { cn } from "@/lib/utils"
 
 /**
  * Small building blocks for the Modern layout, matching the macOS panel:
- * a 44 px navigation bar with a round back button, inset grouped cards,
- * pill switches and monochrome provider glyphs.
+ * a 44 px navigation bar, inset grouped cards, small switches and
+ * monochrome provider glyphs.
  */
 
 export function NavBar({
@@ -26,7 +26,7 @@ export function NavBar({
       <RoundButton className="absolute left-3" label="Back" onClick={onBack}>
         <ChevronLeft className="size-[18px]" strokeWidth={2.25} />
       </RoundButton>
-      <h2 data-panel-screen-title tabIndex={-1} className="max-w-[200px] truncate text-[15px] font-bold tracking-[-0.01em]">{title}</h2>
+      <h2 data-panel-screen-title tabIndex={-1} className="max-w-[200px] truncate text-[13px] font-bold outline-none">{title}</h2>
       {onReset ? (
         <RoundButton className="absolute right-3" label={resetLabel} onClick={onReset}>
           <RotateCcw className="size-[15px]" strokeWidth={2.25} />
@@ -41,17 +41,21 @@ export function RoundButton({
   label,
   onClick,
   className,
+  focusKey,
   children,
 }: {
   label: string
   onClick: () => void
   className?: string
+  /** Where focus returns after leaving the screen this opens. */
+  focusKey?: string
   children: ReactNode
 }) {
   return (
     <button
       type="button"
       aria-label={label}
+      data-panel-focus-key={focusKey}
       onClick={onClick}
       className={cn(
         "modern-control flex size-7 items-center justify-center text-foreground/90",
@@ -91,7 +95,7 @@ export function MacSwitch({
       }}
       className={cn(
         "relative shrink-0 rounded-full outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
-        compact ? "h-[19px] w-[36px]" : "h-[22px] w-[42px]",
+        compact ? "h-[16px] w-[28px]" : "h-[18px] w-[32px]",
         checked ? "bg-switch-on" : "bg-switch-off",
         className,
       )}
@@ -100,10 +104,10 @@ export function MacSwitch({
         aria-hidden
         className={cn(
           "absolute top-1/2 -translate-y-1/2 rounded-full shadow-[0_1px_2px_rgba(0,0,0,0.25)] transition-[left,background-color] duration-150",
-          compact ? "h-[13px] w-[20px]" : "h-[16px] w-[24px]",
+          compact ? "size-[12px]" : "size-[14px]",
           checked
-            ? cn("bg-[var(--switch-knob-on)]", compact ? "left-[13px]" : "left-[15px]")
-            : "left-[3px] bg-[var(--switch-knob)]",
+            ? cn("bg-[var(--switch-knob-on)]", compact ? "left-[14px]" : "left-[16px]")
+            : "left-[2px] bg-[var(--switch-knob)]",
         )}
       />
     </button>

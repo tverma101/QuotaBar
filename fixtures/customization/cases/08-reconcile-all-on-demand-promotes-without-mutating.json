@@ -1,0 +1,103 @@
+{
+  "name": "reconcile promotes all-on-demand provider in derived output without erasing user intent",
+  "method": "customizationReconcile",
+  "input": {
+    "state": {
+      "visibleMetricIds": ["claude.session", "claude.sonnet"],
+      "providerOrder": ["claude"],
+      "metricOrderByProvider": {
+        "claude": ["claude.session", "claude.sonnet"]
+      },
+      "onDemandMetricIds": ["claude.session", "claude.sonnet"]
+    },
+    "activeCatalog": {
+      "providers": [
+        {
+          "id": "claude",
+          "family": "claude",
+          "metrics": [
+            { "id": "claude.session", "pinnable": true, "hidesWhenEmpty": false, "defaultOnDemand": false },
+            { "id": "claude.sonnet", "pinnable": true, "hidesWhenEmpty": false, "defaultOnDemand": true }
+          ]
+        }
+      ]
+    },
+    "policy": {
+      "freshInstall": false,
+      "hasStoredLayout": true,
+      "hasStoredSeededDefaults": true,
+      "hasStoredSeededDefaultPins": true,
+      "hasStoredSeededExpandOnEnable": true,
+      "hasStoredOnDemand": true,
+      "seedNewDefaults": false,
+      "maxPinsPerProvider": 2,
+      "platform": "macos",
+      "metricSeparator": "dot"
+    }
+  },
+  "expected": {
+    "state": {
+      "visibleMetricIds": ["claude.session", "claude.sonnet"],
+      "providerOrder": ["claude"],
+      "metricOrderByProvider": {
+        "claude": ["claude.session", "claude.sonnet"]
+      },
+      "pinnedMetricIds": [],
+      "onDemandMetricIds": ["claude.session", "claude.sonnet"],
+      "onDemandOverrides": {},
+      "expandOnEnableIds": [],
+      "expandedProviderIds": [],
+      "explicitlyEnabledMetricIds": [],
+      "hiddenMenuBarProviderIds": [],
+      "suppressCodexMenuBar": false,
+      "disabledProviderIds": [],
+      "trayFocusProviderId": null,
+      "costFocusedProviderIds": [],
+      "excludedRetainedHistoryIds": [],
+      "snoozeExcludedProviderIds": [],
+      "seededMarkers": {
+        "defaults": [],
+        "accountPins": [],
+        "accountLayouts": [],
+        "defaultPins": [],
+        "expandOnEnable": []
+      },
+      "platformExtras": {}
+    },
+    "preserved": {
+      "visibleMetricIds": [],
+      "metricOrderByProvider": {},
+      "pinnedMetricIds": [],
+      "onDemandMetricIds": [],
+      "onDemandOverrides": {},
+      "expandOnEnableIds": [],
+      "expandedProviderIds": [],
+      "explicitlyEnabledMetricIds": [],
+      "hiddenMenuBarProviderIds": [],
+      "disabledProviderIds": []
+    },
+    "derived": {
+      "promotedAlwaysVisibleByProvider": {
+        "claude": ["claude.session", "claude.sonnet"]
+      },
+      "effectivePinsByProvider": {}
+    },
+    "diagnostics": [],
+    "persistFlags": {
+      "visibleMetrics": false,
+      "providerOrder": false,
+      "metricOrder": false,
+      "pins": false,
+      "onDemand": false,
+      "expandOnEnable": false,
+      "expandedProviderIds": false,
+      "explicitlyEnabledMetricIds": false,
+      "hiddenMenuBarProviderIds": false,
+      "disabledProviderIds": false,
+      "seededDefaults": false,
+      "seededAccountPins": false,
+      "seededDefaultPins": false,
+      "seededExpandOnEnable": false
+    }
+  }
+}

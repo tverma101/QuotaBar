@@ -255,11 +255,13 @@ final class LayoutStoreTests: XCTestCase {
         XCTAssertEqual(store.placed.map(\.descriptorID), before)
     }
 
-    func testGlobalAndProviderResetsClearUndoHistory() {
+    func testGlobalAndProviderResetsAreUndoable() {
         for providerOnly in [false, true] {
             let store = makeStore(providerOnly ? "UndoResetProvider" : "UndoResetAll")
             store.setMetricEnabled("cursor.credits", true)
+            store.setMetricEnabled("claude.session", false)
             XCTAssertTrue(store.canUndo)
+            let beforeReset = store.placed.map(\.descriptorID)
 
             if providerOnly {
                 store.resetProvider("claude")
@@ -267,8 +269,11 @@ final class LayoutStoreTests: XCTestCase {
                 store.resetToDefault()
             }
 
-            XCTAssertFalse(store.canUndo)
-            XCTAssertFalse(store.undo())
+            XCTAssertNotEqual(store.placed.map(\.descriptorID), beforeReset)
+            XCTAssertTrue(store.canUndo, "resets must be undoable with ⌘Z")
+            XCTAssertTrue(store.undo())
+            XCTAssertEqual(store.placed.map(\.descriptorID), beforeReset)
+            XCTAssertEqual(store.backupSnapshotCountForTesting, 1)
         }
     }
 
@@ -1952,7 +1957,7 @@ extension LayoutStoreTests {
         XCTAssertTrue(store.displayGroups.contains { $0.provider.id == "codex" })
     }
 
-    func testTurnedOffProviderGroupsStayVisibleByDefaultAndFollowTheSetting() {
+    func testTurnedOffProvidersAreHiddenFromDashboardWhileSettingPersists() {
         var enabled: Set<String> = ["claude", "codex", "cursor"]
         let defaults = makeDefaults("DisabledProviderUsage")
         let store = LayoutStore(
@@ -1963,10 +1968,11 @@ extension LayoutStoreTests {
         )
         enabled.remove("codex")
 
-        XCTAssertTrue(store.showsDisabledProviderUsage, "showing turned-off usage is the default")
-        XCTAssertTrue(store.displayGroups.contains { $0.provider.id == "codex" })
+        XCTAssertTrue(store.showsDisabledProviderUsage, "showing turned-off usage in Total Spend & History is the default")
+        XCTAssertFalse(store.displayGroups.contains { $0.provider.id == "codex" },
+                       "turning a provider off hides its dashboard card even when saved history stays enabled")
         XCTAssertFalse(store.visiblePlaced.contains { $0.descriptorID.hasPrefix("codex.") },
-                       "showing a turned-off provider's card must not make it refresh-eligible")
+                       "a turned-off provider stays refresh-ineligible")
         XCTAssertFalse(store.pinnedGroups.contains { $0.provider.id == "codex" },
                        "the menu-bar strip stays enabled-only")
 
@@ -1982,7 +1988,7 @@ extension LayoutStoreTests {
         XCTAssertFalse(reloaded.showsDisabledProviderUsage, "the choice persists across launches")
 
         reloaded.showsDisabledProviderUsage = true
-        XCTAssertTrue(reloaded.displayGroups.contains { $0.provider.id == "codex" })
+        XCTAssertFalse(reloaded.displayGroups.contains { $0.provider.id == "codex" })
     }
 
     func testTurnedOffProviderUsageSettingNotifiesDerivedStoresAndResets() {

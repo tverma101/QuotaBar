@@ -74,7 +74,7 @@ final class CustomizationCLITests: XCTestCase {
 
         let exported = try PortableLayoutProfile.export(from: stores)
         let restored = try CustomizationDocument.read(exported)
-        XCTAssertEqual(restored.providers?.map(\.id), ["claude"])
+        XCTAssertEqual(restored.providers?.map(\.id), ["claude", "zai"])
         XCTAssertNil(restored.allCodexAccountsHidden)
         XCTAssertNil(restored.menuBarUsageShown)
         XCTAssertNil(restored.settings?["hide-account-names"])
@@ -99,7 +99,10 @@ final class CustomizationCLITests: XCTestCase {
         let exported = try PortableLayoutProfile.export(from: stores)
         let document = try CustomizationDocument.read(exported)
         let codex = try XCTUnwrap(document.providers?.first { $0.id == "codex" })
-        XCTAssertEqual(codex.metrics.map(\.id), ["codex.session", "codex.weekly"])
+        XCTAssertEqual(
+            codex.metrics.map(\.id),
+            ["codex.session", "codex.weekly", "codex.today", "codex.yesterday", "codex.last30"]
+        )
         let text = String(decoding: exported, as: UTF8.self)
         XCTAssertFalse(text.contains(account))
         XCTAssertFalse(text.contains("example.com"))
@@ -260,7 +263,7 @@ final class CustomizationCLITests: XCTestCase {
         let updates: [(String, String)] = [
             ("popover-opening-screen", "history"),
             ("spend-period-slot", "middle"),
-            ("usage-trend-unit", "daily-cost"),
+            ("spend-focus", "api-cost"),
             ("history-chart-range", "90-days"),
             ("history-model-limit", "10"),
             ("show-full-model-ids", "on"),
@@ -278,6 +281,8 @@ final class CustomizationCLITests: XCTestCase {
 
         var layout = CustomizationDocument(stores)
         for (name, value) in updates { layout.settings?[name] = value }
+        // Older exports named the trend's unit separately. It follows the spend focus now.
+        layout.settings?["usage-trend-unit"] = "tokens"
 
         _ = try CLI.apply(.parse(["check-import"], document: layout), to: stores)
         XCTAssertNil(defaults.data(forKey: GenerationSpeedPeriodSettings.key))

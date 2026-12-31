@@ -35,6 +35,13 @@ enum TimeFormatSetting: String, Hashable, Sendable, CaseIterable, UserDefaultsBa
         )
     }
 
+    /// Short whole hour ("5 PM" / "17:00") honoring the override. A bare "17" wouldn't read as a time.
+    func shortHour(_ date: Date, base: Locale = .current) -> String {
+        let locale = Self.cachedLocale(for: self, base: base)
+        let hour = date.formatted(Date.FormatStyle(locale: locale).hour())
+        return hour.allSatisfy(\.isNumber) ? shortTime(date, base: base) : hour
+    }
+
     private static func cachedLocale(for setting: TimeFormatSetting, base: Locale) -> Locale {
         let key = "\(setting.rawValue)|\(base.identifier)"
         return locales.withLock { cache in

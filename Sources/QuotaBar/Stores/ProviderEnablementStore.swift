@@ -10,9 +10,36 @@ enum ProviderEnablementPersistence {
     static let pendingResetIntentKey = "openusage.pendingProviderResetIntent.v1"
 
     private static let enabledStorageKey = "openusage.enabledProviders.v1"
+    private static let enabledEnvelopeKey = "openusage.enabledProviders.envelope.v1"
     private static let disabledStorageKey = "openusage.disabledProviders.v1"
     private static let userChoiceRevisionKey = "openusage.providerUserChoiceRevision.v1"
     private static let userChoiceProviderIDsKey = "openusage.providerUserChoiceIDs.v1"
+
+    static func saveVerifiedEnabledEnvelope(_ ids: Set<String>, to defaults: UserDefaults) {
+        do {
+            let encoded = try CustomizationEngine.encodeEnvelope(payload: ids.sorted())
+            defaults.set(encoded, forKey: enabledEnvelopeKey)
+        } catch {
+            AppLog.warn(.config, "failed to encode enabledProviders envelope: \(error.localizedDescription)")
+        }
+    }
+
+    static func loadVerifiedEnabledEnvelope(from defaults: UserDefaults) -> Set<String>? {
+        guard let data = defaults.data(forKey: enabledEnvelopeKey) else { return nil }
+        do {
+            let decoded = try CustomizationEngine.decodeEnvelope(data, as: [String].self)
+            if decoded.valid, let ids = decoded.payload {
+                return Set(ids)
+            }
+            if let error = decoded.error {
+                AppLog.error(.config, "enabledProviders envelope rejected [\(error.code)]: \(error.message)")
+            }
+            return nil
+        } catch {
+            AppLog.error(.config, "enabledProviders envelope decode failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
 
     static func writePendingResetIntent(enabledProviderIDs: Set<String>, defaults: UserDefaults) {
         defaults.set(enabledProviderIDs.sorted(), forKey: pendingResetIntentKey)
@@ -28,6 +55,7 @@ enum ProviderEnablementPersistence {
                 priorEnabled.filter { $0.hasPrefix("codex@") }
             )
             defaults.set(safeDefaults.sorted(), forKey: enabledStorageKey)
+            saveVerifiedEnabledEnvelope(safeDefaults, to: defaults)
             defaults.set([String](), forKey: userChoiceProviderIDsKey)
             defaults.removeObject(forKey: disabledStorageKey)
             defaults.removeObject(forKey: pendingChoiceIntentKey)
@@ -35,7 +63,9 @@ enum ProviderEnablementPersistence {
             AppLog.error(.config, "malformed provider-reset intent; restored core and registered Codex defaults")
             return
         }
-        defaults.set(Array(Set(rawIDs)).sorted(), forKey: enabledStorageKey)
+        let targetSet = Set(rawIDs)
+        defaults.set(targetSet.sorted(), forKey: enabledStorageKey)
+        saveVerifiedEnabledEnvelope(targetSet, to: defaults)
         defaults.set([String](), forKey: userChoiceProviderIDsKey)
         defaults.removeObject(forKey: disabledStorageKey)
         // Reset supersedes any earlier toggle that was only half-persisted.
@@ -69,10 +99,20 @@ enum ProviderEnablementPersistence {
         }
         let enabled = enabledNumber.boolValue
 
-        if defaults.array(forKey: enabledStorageKey) != nil {
-            var enabledIDs = Set(defaults.stringArray(forKey: enabledStorageKey) ?? [])
+        if defaults.object(forKey: enabledStorageKey) != nil {
+            var enabledIDs: Set<String>
+            if let stored = defaults.stringArray(forKey: enabledStorageKey) {
+                enabledIDs = Set(stored)
+            } else {
+                if let raw = defaults.object(forKey: enabledStorageKey) {
+                    defaults.set(raw, forKey: "\(enabledStorageKey).quarantine")
+                }
+                enabledIDs = loadVerifiedEnabledEnvelope(from: defaults) ?? initiallyEnabledProviderIDs
+                AppLog.error(.config, "malformed enabledProviders during pending-choice recovery; quarantined corrupt value")
+            }
             if enabled { enabledIDs.insert(providerID) } else { enabledIDs.remove(providerID) }
             defaults.set(enabledIDs.sorted(), forKey: enabledStorageKey)
+            saveVerifiedEnabledEnvelope(enabledIDs, to: defaults)
         } else {
             var disabledIDs = Set(defaults.stringArray(forKey: disabledStorageKey) ?? [])
             if enabled { disabledIDs.remove(providerID) } else { disabledIDs.insert(providerID) }
@@ -167,6 +207,25 @@ final class ProviderEnablementStore {
         if let enabled = defaults.stringArray(forKey: Self.enabledStorageKey) {
             self.enabledIDs = Set(enabled)
             self.disabledIDs = []
+        } else if defaults.object(forKey: Self.enabledStorageKey) != nil {
+            // Present-but-malformed enabledProviders must NEVER drop into legacy disabled-list
+            // ("everything on") mode. Quarantine corrupt data and recover from verified envelope
+            // or core defaults.
+            if let raw = defaults.object(forKey: Self.enabledStorageKey) {
+                defaults.set(raw, forKey: "\(Self.enabledStorageKey).quarantine")
+            }
+            let recovered: Set<String>
+            if let fromEnvelope = ProviderEnablementPersistence.loadVerifiedEnabledEnvelope(from: defaults) {
+                AppLog.error(.config, "saved enabledProviders had wrong type; quarantined corrupt value and recovered from verified envelope")
+                recovered = fromEnvelope
+            } else {
+                AppLog.error(.config, "saved enabledProviders had wrong type and no valid backup; quarantined corrupt value and restored core defaults")
+                recovered = ProviderEnablementPersistence.initiallyEnabledProviderIDs
+            }
+            self.enabledIDs = recovered
+            self.disabledIDs = []
+            defaults.set(recovered.sorted(), forKey: Self.enabledStorageKey)
+            ProviderEnablementPersistence.saveVerifiedEnabledEnvelope(recovered, to: defaults)
         } else {
             self.enabledIDs = nil
             self.disabledIDs = Set(defaults.stringArray(forKey: Self.disabledStorageKey) ?? [])
@@ -302,6 +361,7 @@ final class ProviderEnablementStore {
             }
             enabledIDs = ids
             defaults.set(ids.sorted(), forKey: Self.enabledStorageKey)
+            ProviderEnablementPersistence.saveVerifiedEnabledEnvelope(ids, to: defaults)
         } else {
             let before = disabledIDs
             if enabled {
@@ -391,7 +451,8 @@ final class ProviderEnablementStore {
         let changed = enabledIDs != ids
         enabledIDs = ids
         disabledIDs = []
-        defaults.set(Array(ids), forKey: Self.enabledStorageKey)
+        defaults.set(Array(ids).sorted(), forKey: Self.enabledStorageKey)
+        ProviderEnablementPersistence.saveVerifiedEnabledEnvelope(ids, to: defaults)
         guard changed else { return }
         for id in newlyEnabled.sorted() { onProviderEnabled?(id) }
         onChange?(changedIDs)

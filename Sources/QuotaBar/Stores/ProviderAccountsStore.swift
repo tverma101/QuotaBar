@@ -72,21 +72,71 @@ struct ProviderAccountRecord: Codable, Equatable, Sendable {
 @MainActor
 final class ProviderAccountsStore {
     static let storageKey = "openusage.providerAccounts.v1"
+    static let envelopeStorageKey = "openusage.providerAccounts.envelope.v1"
+    static let quarantineStorageKey = "openusage.providerAccounts.v1.quarantine"
 
     private let defaults: UserDefaults
     private(set) var records: [ProviderAccountRecord]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey) {
-            do {
-                self.records = try JSONDecoder().decode([ProviderAccountRecord].self, from: data)
-            } catch {
-                AppLog.error(.config, "provider-account records were undecodable; starting a fresh registry: \(error.localizedDescription)")
-                self.records = []
+        if defaults.object(forKey: Self.storageKey) != nil {
+            if let data = defaults.data(forKey: Self.storageKey) {
+                do {
+                    self.records = try JSONDecoder().decode([ProviderAccountRecord].self, from: data)
+                } catch {
+                    defaults.set(data, forKey: Self.quarantineStorageKey)
+                    if let recovered = Self.loadVerifiedBackupRecords(from: defaults) {
+                        AppLog.error(.config, "provider-account records were undecodable; quarantined corrupt value and recovered from verified backup envelope: \(error.localizedDescription)")
+                        self.records = recovered
+                        if let healed = try? JSONEncoder().encode(recovered) {
+                            defaults.set(healed, forKey: Self.storageKey)
+                        }
+                    } else {
+                        AppLog.error(.config, "provider-account records were undecodable and no verified backup existed; quarantined corrupt value and starting fresh: \(error.localizedDescription)")
+                        self.records = []
+                    }
+                }
+            } else {
+                if let raw = defaults.object(forKey: Self.storageKey) {
+                    defaults.set(raw, forKey: Self.quarantineStorageKey)
+                }
+                if let recovered = Self.loadVerifiedBackupRecords(from: defaults) {
+                    AppLog.error(.config, "provider-account records had wrong type; quarantined corrupt value and recovered from verified backup envelope")
+                    self.records = recovered
+                    if let healed = try? JSONEncoder().encode(recovered) {
+                        defaults.set(healed, forKey: Self.storageKey)
+                    }
+                } else {
+                    AppLog.error(.config, "provider-account records had wrong type and no verified backup existed; quarantined corrupt value")
+                    self.records = []
+                }
+            }
+        } else if let recovered = Self.loadVerifiedBackupRecords(from: defaults) {
+            AppLog.warn(.config, "primary provider-account records missing; recovered from verified backup envelope")
+            self.records = recovered
+            if let healed = try? JSONEncoder().encode(recovered) {
+                defaults.set(healed, forKey: Self.storageKey)
             }
         } else {
             self.records = []
+        }
+    }
+
+    static func loadVerifiedBackupRecords(from defaults: UserDefaults) -> [ProviderAccountRecord]? {
+        guard let data = defaults.data(forKey: envelopeStorageKey) else { return nil }
+        do {
+            let decoded = try CustomizationEngine.decodeEnvelope(data, as: [ProviderAccountRecord].self)
+            if decoded.valid, let records = decoded.payload {
+                return records
+            }
+            if let error = decoded.error {
+                AppLog.error(.config, "provider-account backup envelope rejected [\(error.code)]: \(error.message)")
+            }
+            return nil
+        } catch {
+            AppLog.error(.config, "provider-account backup envelope decode failed: \(error.localizedDescription)")
+            return nil
         }
     }
 
@@ -194,5 +244,11 @@ final class ProviderAccountsStore {
             return
         }
         defaults.set(data, forKey: Self.storageKey)
+        do {
+            let envelope = try CustomizationEngine.encodeEnvelope(payload: records)
+            defaults.set(envelope, forKey: Self.envelopeStorageKey)
+        } catch {
+            AppLog.warn(.config, "failed to encode provider-account backup envelope: \(error.localizedDescription)")
+        }
     }
 }

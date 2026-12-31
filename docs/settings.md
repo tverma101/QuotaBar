@@ -44,14 +44,16 @@ To choose which providers use the snooze threshold, open **Customize → Provide
 | Show Usage As | Used / Left | Whether bounded metrics read "48% used" or "52% left" — same toggle as clicking a headline. |
 | Reset Times | Countdown / Exact time | "Resets in 3h 25m" vs "Resets today at 6:38 PM" — same toggle as clicking a reset label. |
 | Always Show Pacing | Off / On | Off (default) shows pacing only when a metric is close to or over its limit. On surfaces it on every metric with a reset window: on-track rows gain their projection ("~33% left at reset") and an even-pace tick marking where steady use would put you right now. Metrics without a reset window have no pace to show. |
-| Show Turned-Off Providers | On / Off | On by default. Keeps a turned-off provider's last-known usage in the dashboard, [Total Spend](dashboard.md#total-spend) and History instead of dropping it the moment you disable it. Turned-off providers are still never refreshed, and the menu bar keeps showing only enabled providers. For an individual turned-off provider, use **Customize → Provider → Show Saved Usage**. The **Saved History** section in Customize lets you include or exclude removed providers' history. These switches never delete saved usage; enable a provider to show live usage regardless of its saved-usage preference. |
+| Show Turned-Off Providers | On / Off | On by default. Keeps a turned-off provider's saved usage in [Total Spend](dashboard.md#total-spend) and History instead of dropping it the moment you disable it. Turned-off providers are hidden from the dashboard, are never refreshed, and stay out of the menu bar. For an individual turned-off provider, use **Customize → Provider → Show Saved Usage**. The **Saved History** section in Customize lets you include or exclude removed providers' history. These switches never delete saved usage; enable a provider to show live usage regardless of its saved-usage preference. |
 | Show Total Spend | On / Off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one provider tracks spend (Claude, Codex, Cursor, Freebuff, Grok, OpenCode) — an enabled one, or a turned-off one with saved history while Show Turned-Off Providers and its own Show Saved Usage are on. |
+| Show Provider Breakdown | On / Off | Lists every provider by name on the Total Spend card, or keeps them on compact lines. Off by default. The arrow on the card changes the same setting. |
 | First / Middle / Last Period | preset or custom days | The three periods shown on provider spend rows and the Total Spend switcher. |
 
 The default periods are
 **Today**, **Last 7 Days**, and **Last 30 Days**. Each slot can use a preset, including **Yesterday**,
 or a custom length from 1 to 3,653 days. Multi-day periods include today and use the saved history
-available for each provider. Changes take effect immediately.
+available for each provider. Changes take effect immediately. The three periods are always
+different: choosing one that is already shown swaps the two.
 
 ## Notifications
 
@@ -105,7 +107,8 @@ compatible provider layout in a JSON file. On another Mac or in the Windows Mode
 **Apply Profile**. Export the receiving device's profile first if you want to restore its portable choices later.
 
 Profiles carry provider order, enabled state, menu bar or tray visibility, and supported metric visibility,
-order, On Demand placement, and pins for Claude, Codex, Cursor, and Devin. QuotaBar uses a base provider
+order, On Demand placement, and pins across the supported cross-platform providers (including Claude, Codex,
+Cursor, Devin, Antigravity, Copilot, Factory, Grok, Hermes, Muse, OpenCode, OpenRouter, Z.ai, and Freebuff). QuotaBar uses a base provider
 when one is present, or a single matching Claude or Codex account. It skips ambiguous matches and metrics
 the receiving device cannot display. Windows supports spend periods up to 90 days.
 
@@ -141,7 +144,7 @@ Open **Options → About QuotaBar → Downloads and Updates** to find the curren
 
 The app version shows in the popover footer.
 
-Your settings normally carry across updates — layout, stars, preferences, and the menu-bar shortcut stay put. When an update changes how a setting is stored, the app upgrades it in place on launch, stepping through any in-between versions if you skipped a few. (Earlier betas wiped all settings on every update; that no longer happens.)
+Your settings normally carry across updates — layout, stars, preferences, and the menu-bar shortcut stay put. When an update changes how a setting is stored, the app upgrades it in place on launch, stepping through any in-between versions if you skipped a few. Layout, provider enablement, account records, and saved layouts keep verified rolling backups; if a stored entry is ever corrupted, QuotaBar quarantines the damaged value and recovers from its latest valid backup instead of silently wiping customizations. Dormant providers and accounts keep their saved order, visibility, and pins even if a provider is temporarily absent. (Earlier betas wiped all settings on every update; that no longer happens.)
 
 Optional providers now require a manual toggle in Customize; updates never turn them on just because a local login exists. This release keeps recorded Customize choices and enabled provider cards that can be identified from saved account records, leaves currently enabled core defaults on, and turns off optional cards older versions enabled only through credential detection. Freebuff stays on when it was already enabled. When older settings leave an optional provider's choice ambiguous, it stays off unless a Customize choice was recorded. New installs start with Claude, Codex, and Grok Build on. See [Which Providers Are On](provider-enablement.md).
 
@@ -173,7 +176,7 @@ The Classic layout keeps its own Settings screen, with **General**, **Tray**, **
 
 In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
 meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar
-chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Settings → System Tray → Hide All Codex Accounts** applies to every Codex account, including accounts you add later.
+chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Settings → System Tray → Hide All Codex Accounts** applies to every Codex account, including accounts you add later. Both per-provider **Reset** and **Reset All** restore curated defaults and can be undone immediately with **Ctrl+Z**. Expanded dashboard cards remain open across restarts. Settings saves use atomic writes with a three-slot rolling backup ring and automatic quarantine/recovery if the settings file is damaged.
 
 Turn on **Snooze Low Usage** to hide a subscription’s tray reading when a selected meter has
 little or no usage left. The reading returns when its quota resets or recovers. In a provider’s

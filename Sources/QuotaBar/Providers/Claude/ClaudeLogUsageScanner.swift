@@ -1304,7 +1304,8 @@ actor ClaudeLogUsageScanner {
                 tokens: entry.tokens.totalTokens,
                 cost: cost,
                 model: modelName,
-                reportedCost: entry.costUSD
+                reportedCost: entry.costUSD,
+                at: entry.timestamp
             )
         }
 

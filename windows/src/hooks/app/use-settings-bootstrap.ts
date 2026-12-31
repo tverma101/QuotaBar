@@ -76,7 +76,6 @@ import {
   saveNotifiedNewProviders,
   resolveOnboardingComplete,
   savePluginSettings,
-  saveShowTrayIcon,
   type AutoUpdateIntervalMinutes,
   type DisplayMode,
   type GlobalShortcut,
@@ -95,6 +94,7 @@ import {
 } from "@/lib/settings"
 import { sendNotificationAsync } from "@/lib/notification"
 import { hydrateModernLayoutStore } from "@/stores/modern-layout-store"
+import { useSettingsSaveStore } from "@/stores/settings-save-store"
 import { DEFAULT_MODERN_APPEARANCE, type ModernAppearance } from "@/lib/modern-appearance"
 
 /** Load one preference and fall back to its default, logging the failure. */
@@ -337,14 +337,6 @@ export function useSettingsBootstrap({
           loadWithFallback(loadUsageSpikeAlertThresholdPct, DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT, "Failed to load usage spike alert threshold:"),
         ])
 
-        if (!storedShowTrayIcon) {
-          try {
-            await saveShowTrayIcon(true)
-          } catch (error) {
-            console.error("Failed to migrate show tray icon to on:", error)
-          }
-        }
-
         let currentStartOnLogin = storedStartOnLogin
         await Promise.all([
           loadWithFallback(
@@ -405,9 +397,15 @@ export function useSettingsBootstrap({
           setUsagePaceAlertEnabled(storedUsagePaceAlertEnabled)
           setUsageSpikeAlertEnabled(storedUsageSpikeAlertEnabled)
           setUsageSpikeAlertThresholdPct(storedUsageSpikeAlertThresholdPct)
+          useSettingsSaveStore.getState().setLoadFailed(false)
           setOnboardingComplete(onboardingDone)
 
-          const enabledIds = getEnabledPluginIds(settings)
+          const knownBaseIds = new Set(availablePlugins.map((plugin) => plugin.id))
+          const enabledIds = getEnabledPluginIds(settings).filter((id) => {
+            if (knownBaseIds.size === 0) return true
+            const baseId = settings.providerInstances?.[id]?.baseProviderId ?? id
+            return knownBaseIds.has(baseId)
+          })
           setLoadingForPlugins(enabledIds)
           try {
             await startBatch(enabledIds, true)
@@ -420,9 +418,7 @@ export function useSettingsBootstrap({
         }
       } catch (e) {
         console.error("Failed to load plugin settings:", e)
-        if (isMounted) {
-          setOnboardingComplete(true)
-        }
+        useSettingsSaveStore.getState().setLoadFailed(true)
       }
     }
 

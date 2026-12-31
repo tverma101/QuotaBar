@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { ChevronDown, Gauge, History, Info, Loader2, Power, Search, Settings, SlidersHorizontal } from "lucide-react"
+import { ChevronDown, Info, Loader2, Power, Search } from "lucide-react"
 import { AboutDialog } from "@/components/about-dialog"
 import { UpdatePrompt } from "@/components/update-prompt"
 import { UpdateStatusLabel } from "@/components/update-status-label"
@@ -21,10 +21,6 @@ type ModernFooterProps = {
   /** The Options menu only lives on the dashboard, like the macOS panel. */
   showOptions: boolean
   onQuickActions?: () => void
-  onOpenCustomize: () => void
-  onOpenHistory: () => void
-  onOpenSpeed: () => void
-  onOpenSettings: () => void
   onQuit: () => void
 }
 
@@ -48,10 +44,6 @@ export function ModernFooter({
   onCloseAbout,
   showOptions,
   onQuickActions,
-  onOpenCustomize,
-  onOpenHistory,
-  onOpenSpeed,
-  onOpenSettings,
   onQuit,
 }: ModernFooterProps) {
   const tickerIntervalMs = countdownTickerIntervalMs(autoUpdateNextAt)
@@ -62,7 +54,7 @@ export function ModernFooter({
     <>
       <UpdatePrompt updateStatus={updateStatus} onUpdateInstall={onUpdateInstall} className="px-[14px]" />
       <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-[var(--panel-rule)] bg-chrome pl-[14px] pr-[12px]">
-        <div className="flex min-w-0 flex-col items-start text-[12px] leading-[1.3] text-foreground/80">
+        <div className="flex min-w-0 flex-col items-start text-[11px] leading-[1.3] text-muted-foreground">
           <UpdateStatusLabel
             version={version}
             updateStatus={updateStatus}
@@ -93,10 +85,6 @@ export function ModernFooter({
         {showOptions ? (
           <OptionsMenu
             onQuickActions={onQuickActions}
-            onOpenCustomize={onOpenCustomize}
-            onOpenHistory={onOpenHistory}
-            onOpenSpeed={onOpenSpeed}
-            onOpenSettings={onOpenSettings}
             onShowAbout={onShowAbout}
             onQuit={onQuit}
           />
@@ -109,18 +97,10 @@ export function ModernFooter({
 
 function OptionsMenu({
   onQuickActions,
-  onOpenCustomize,
-  onOpenHistory,
-  onOpenSpeed,
-  onOpenSettings,
   onShowAbout,
   onQuit,
 }: {
   onQuickActions?: () => void
-  onOpenCustomize: () => void
-  onOpenHistory: () => void
-  onOpenSpeed: () => void
-  onOpenSettings: () => void
   onShowAbout: () => void
   onQuit: () => void
 }) {
@@ -173,12 +153,12 @@ function OptionsMenu({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          "flex h-[34px] items-center gap-1.5 rounded-full px-[14px] text-[14px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-          open ? "bg-control-hover" : "bg-control hover:bg-control-hover",
+          "modern-control flex h-[28px] items-center gap-1.5 px-[12px] text-[13px] font-semibold",
+          open && "bg-control-hover",
         )}
       >
         Options
-        <ChevronDown className="size-4" strokeWidth={2.25} aria-hidden />
+        <ChevronDown className="size-3.5" strokeWidth={2.25} aria-hidden />
       </button>
       {open ? (
         <div
@@ -200,11 +180,7 @@ function OptionsMenu({
           }}
           className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-[220px] origin-bottom-right animate-in fade-in-0 zoom-in-95 rounded-[12px] border border-hairline bg-popover p-1 shadow-[0_10px_30px_rgba(0,0,0,0.35)] duration-100"
         >
-          <MenuItem icon={<SlidersHorizontal />} label="Customize" onSelect={choose(onOpenCustomize)} />
-          <MenuItem icon={<History />} label="Usage History" onSelect={choose(onOpenHistory)} />
-          <MenuItem icon={<Gauge />} label="Token Speed" onSelect={choose(onOpenSpeed)} />
           {onQuickActions && <MenuItem icon={<Search />} label="Quick Actions" shortcut="Ctrl+K" onSelect={choose(onQuickActions)} />}
-          <MenuItem icon={<Settings />} label="Settings" shortcut="Ctrl+," onSelect={choose(onOpenSettings)} />
           <div className="mx-[10px] my-[3px] h-px bg-hairline" role="separator" />
           <MenuItem icon={<Info />} label="About QuotaBar" onSelect={choose(onShowAbout)} />
           <MenuItem icon={<Power />} label="Quit QuotaBar" shortcut="Ctrl+Q" onSelect={choose(onQuit)} />

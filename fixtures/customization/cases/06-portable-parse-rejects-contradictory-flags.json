@@ -1,0 +1,8 @@
+{
+  "name": "portable parse rejects contradictory metric flags before any mutation",
+  "method": "customizationPortableParse",
+  "input": {
+    "text": "{\"schema\":\"quotabar.layout.v1\",\"providers\":[{\"id\":\"claude\",\"enabled\":true,\"menuBarVisible\":true,\"metrics\":[{\"id\":\"claude.session\",\"visible\":false,\"onDemand\":false,\"pinned\":false,\"explicitlyEnabled\":true}]}]}"
+  },
+  "expectedErrorContains": "cannot be explicitly enabled while hidden"
+}

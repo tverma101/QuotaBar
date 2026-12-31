@@ -7,11 +7,14 @@
 //! and flagged for the reveal system, so token totals stay complete while dollar subtotals retain
 //! priced usage.
 
+use super::hours::HoursByDay;
 use super::scan::LogUsageScan;
-use super::{adding_finite_cost, adding_saturating, cost_desc, localized_standard_compare};
+use super::{
+    adding_finite_cost, adding_saturating, cost_desc, localized_standard_compare, DayZone,
+};
 use crate::model::{
-    DailyModelUsageEntry, DailyUsageEntry, DailyUsageSeries, ModelUsageEntry, ModelUsageSeries,
-    ModelUsageVariant,
+    DailyModelUsageEntry, DailyUsageEntry, DailyUsageSeries, HourAmount, ModelUsageEntry,
+    ModelUsageSeries, ModelUsageVariant, Timestamp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,6 +54,8 @@ pub struct DailyUsageAccumulator {
     pub(super) overflowed_cost_days: BTreeSet<String>,
     pub(super) overflowed_api_estimate_days: BTreeSet<String>,
     pub(super) unmeasured_usage_days: BTreeSet<String>,
+    #[serde(default)]
+    pub(super) hours: HoursByDay,
 }
 
 impl DailyUsageAccumulator {
@@ -60,6 +65,26 @@ impl DailyUsageAccumulator {
 
     pub fn mark_unmeasured_usage(&mut self, day: &str) {
         self.unmeasured_usage_days.insert(day.to_string());
+    }
+
+    /// Place a row in its hour of the day, for charting one day by the hour. Call it beside `add` when
+    /// the source knows exactly when the row happened; `day` is `timestamp`'s day in `zone`.
+    pub fn place_in_hour(
+        &mut self,
+        day: &str,
+        timestamp: Timestamp,
+        zone: DayZone,
+        tokens: i64,
+        cost: Option<f64>,
+        cost_is_complete: bool,
+    ) {
+        let cost = cost.filter(|cost| cost.is_finite() && *cost >= 0.0);
+        let amount = HourAmount {
+            tokens,
+            cost_usd: cost,
+            cost_is_complete: cost_is_complete && (cost.is_some() || tokens <= 0),
+        };
+        self.hours.place(day, timestamp, zone, amount);
     }
 
     /// Add a row's tokens and cost, attributed to `model` on `day`, with default options.
@@ -343,6 +368,7 @@ impl DailyUsageAccumulator {
         for day in &other.unmeasured_usage_days {
             self.unmeasured_usage_days.insert(day.clone());
         }
+        self.hours.merge_all(&other.hours);
         for (day, models) in &other.models_by_day {
             let target = self.models_by_day.entry(day.clone()).or_default();
             for (identity, acc) in models {
@@ -394,6 +420,7 @@ impl DailyUsageAccumulator {
                     },
                     token_count_saturated: self.token_count_saturated_days.contains(day),
                     reported_cost: None,
+                    hours: self.hours.get(day).cloned(),
                 }
             })
             .collect();

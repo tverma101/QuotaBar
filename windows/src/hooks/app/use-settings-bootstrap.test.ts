@@ -103,7 +103,7 @@ vi.mock("@/lib/settings", () => ({
   DEFAULT_SHOW_TRAY_ICON: true,
   DEFAULT_SHOW_TRAY_INSIGHT: true,
   DEFAULT_SHOW_TOTAL_SPEND: true,
-  DEFAULT_TOTAL_SPEND_METRIC: "apiSpend",
+  DEFAULT_TOTAL_SPEND_METRIC: "tokens",
   DEFAULT_START_HIDDEN: false,
   DEFAULT_START_ON_LOGIN: false,
   DEFAULT_THEME_MODE: "system",

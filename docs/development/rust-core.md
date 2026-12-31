@@ -13,7 +13,16 @@ Keychain/environment host shim, and telemetry); they are listed below.
   line parsers and compact pricing-catalog codec that Swift still calls directly.
 - `Rust/quotabar-engine/` — the cross-platform backend (`rlib`). It is linked into the macOS archive
   through `quotabar-core`. It contains provider runtimes, the in-process SQLite reader, the
-  incremental JSONL scanner, pricing, and the accounting fold. Windows uses the engine directly for OpenCode-billed Hermes history and the shared pricing store, resolver, feed merge, and caches. Its QuickJS provider runtime, standalone Hermes provider, and account storage stay platform-owned. See [the consolidation proposal](cross-platform-consolidation.md).
+  incremental JSONL scanner, pricing, the accounting fold, and the shared `customization` core
+  (canonical catalog, non-destructive layout/order reconciliation, identity migration, checksummed
+  backup envelopes, and portable layout profiles). Windows uses the engine directly for OpenCode-billed
+  Hermes history, for the shared pricing store, resolver, feed merge, and caches and, in its Rust
+  backend, for settings schema validation (`settings_persistence.rs`)
+  plus thin Tauri commands (`windows/src-tauri/src/customization.rs`); its React frontend reads the
+  same canonical `customization_catalog.json` / `portable_layout.json` files and runs synchronous
+  TypeScript mirrors pinned against the shared golden fixtures (`fixtures/customization/cases/`). Its
+  QuickJS provider runtime, standalone Hermes provider, and account storage stay
+  platform-owned. See [the consolidation proposal](cross-platform-consolidation.md).
 
 `Sources/CQuotabarCore/` is a clang target whose header declares the ABI; the `.c` shim is a link
 probe. `Sources/QuotaBar/Engine/RustEngine.swift` is the Swift client, and
@@ -98,6 +107,15 @@ Shared engine infrastructure:
 - In-process zstd decoding for compressed Codex archives.
 - Model pricing catalogs, resolution, and spend imputation.
 - Accounting folds, spend tiles, day buckets, and presentation rows.
+- Shared customization core (`customization/`): canonical provider/metric defaults and retired-metric
+  catalog (`customization_catalog.json`), non-destructive order/subset merging, family-to-account
+  identity migration, checksummed backup envelopes (`quotabar.customization.envelope`), and portable
+  profile parsing/export. On macOS, `CustomizationEngine.swift` calls the Rust engine synchronously
+  through `customization*` JSON-RPC methods. On Windows, the Rust backend links the crate for
+  `settings.json` validation (`settings_persistence.rs`) and exposes matching Tauri commands
+  (`windows/src-tauri/src/customization.rs`), while the React frontend consumes `customization_catalog.json`
+  and runs synchronous TypeScript mirrors pinned by the cross-platform golden fixtures under
+  `fixtures/customization/cases/`.
 - Production local/accounting folds run inside a short-lived scan-worker child. The child uses the
   same Rust-backed provider runtimes and shared disk caches, while process exit reclaims transient
   parse memory that a long-lived allocator cannot reliably return. The engine's `refreshBatch` remains

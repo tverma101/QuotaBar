@@ -2,7 +2,7 @@
 
 use super::csv::CursorUsageCSVRow;
 use crate::accounting::{
-    append_token_usage, append_usage_trend, day_key, DailyUsageAccumulator, RowOptions,
+    append_token_usage, append_usage_trend, day_key, DailyUsageAccumulator, DayZone, RowOptions,
     TokenUsageOptions,
 };
 use crate::model::{
@@ -413,6 +413,10 @@ pub fn append_spend_lines(
         let day = day_key(row.date);
         let total = row.tokens.total_tokens();
         let family = family_name(&row.model, pricing);
+        let priced = (!row.cost_is_opaque_grok_bot)
+            .then_some(row.imputed_cost_dollars)
+            .flatten();
+        acc.place_in_hour(&day, row.date, DayZone::Local, total, priced, true);
         if row.cost_is_opaque_grok_bot {
             acc.add_with(
                 &day,

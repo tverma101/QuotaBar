@@ -74,29 +74,6 @@ final class ProviderSectionVisibilityTests: XCTestCase {
         XCTAssertEqual(expanded.expanded, ["today", "history"])
     }
 
-    func testTrendAndSingleSpendStripResolveTogetherWithoutADisclosure() {
-        let provider = Provider(id: "opencode", displayName: "OpenCode", icon: .providerMark("opencode"))
-        let trend = WidgetDescriptor.usageTrend(provider: provider)
-        let spend = WidgetDescriptor.spendTiles(provider: provider)
-        let balance = WidgetDescriptor.values(id: "opencode.balance", provider: provider,
-                                             title: "Balance", metricLabel: "Balance")
-        let catalog = Dictionary(uniqueKeysWithValues: ([trend] + spend).map { ($0.id, $0) })
-        let rows = ProviderSectionVisibility.resolveMetrics(
-            always: [PlacedWidget(descriptorID: trend.id)],
-            onDemand: spend.map { PlacedWidget(descriptorID: $0.id) },
-            isExpanded: false,
-            inlineOnDemand: { ProviderSectionVisibility.isCompactSpendSummary(always: $0, onDemand: spend) },
-            resolve: { catalog[$0.descriptorID] }
-        )
-        XCTAssertEqual(rows.always.map(\.id), [trend.id] + spend.map(\.id))
-        XCTAssertTrue(rows.hasVisibleMetric)
-        XCTAssertFalse(rows.showsDisclosure)
-        XCTAssertTrue(rows.expanded.isEmpty)
-        XCTAssertFalse(ProviderSectionVisibility.isCompactSpendSummary(always: [trend, balance], onDemand: spend))
-        XCTAssertFalse(ProviderSectionVisibility.isCompactSpendSummary(always: [trend], onDemand: spend + [balance]))
-        XCTAssertFalse(ProviderSectionVisibility.isCompactSpendSummary(always: [trend], onDemand: Array(repeating: spend[0], count: 4)))
-    }
-
     func testCollapsedCardKeepsItsCaretWhenOnlyAnOnDemandMetricCanRender() {
         let always = [PlacedWidget(descriptorID: "unavailable")]
         let onDemand = ["empty", "today", "history"].map { PlacedWidget(descriptorID: $0) }

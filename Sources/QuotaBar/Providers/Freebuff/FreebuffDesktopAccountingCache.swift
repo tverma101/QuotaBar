@@ -4,7 +4,7 @@ import Foundation
 
 enum FreebuffDesktopAccountingCache {
     // Bump the namespace when the accounting projection, deduplication, or pricing logic changes.
-    static let namespace = "freebuff-desktop-fold-v1"
+    static let namespace = "freebuff-desktop-fold-v2"
 
     struct Source: Codable, Equatable, Sendable {
         var path: String

@@ -104,6 +104,8 @@ export function UsagePage({
   const setAlwaysShowPacing = useUsagePresentationStore((state) => state.setAlwaysShowPacing)
   const showTurnedOffUsage = useUsagePresentationStore((state) => state.showTurnedOffUsage)
   const setShowTurnedOffUsage = useUsagePresentationStore((state) => state.setShowTurnedOffUsage)
+  const showProviderBreakdown = useUsagePresentationStore((state) => state.showProviderBreakdown)
+  const setShowProviderBreakdown = useUsagePresentationStore((state) => state.setShowProviderBreakdown)
   const [failed, setFailed] = useState<string | null>(null)
   return (
     <SettingsGroup title={t("modern.settingsPages.usage.title")}>
@@ -124,6 +126,15 @@ export function UsagePage({
       <SettingsSelectRow label={t("settings.rows.currency")} value={displayCurrency} options={currencyOptions} onChange={onDisplayCurrencyChange} />
       {displayCurrency === "auto" ? <SettingsCaption>{t("settings.languageRegion.currencyAutoHint")}</SettingsCaption> : null}
       <SettingsSwitchRow label="Show Total Spend" checked={showTotalSpend} onChange={(value) => void onTotalSpendChange(value)} />
+      {showTotalSpend && (
+        <SettingsSwitchRow label="Show Provider Breakdown" checked={showProviderBreakdown} onChange={(value) => {
+          setFailed(null)
+          void setShowProviderBreakdown(value).catch((error) => {
+            console.error("Save Show Provider Breakdown:", error)
+            setFailed("Couldn’t save Show Provider Breakdown.")
+          })
+        }} />
+      )}
       {showTotalSpend && <SpendPeriodSettings />}
       <SettingsSwitchRow label="Show Turned-Off Providers" checked={showTurnedOffUsage} onChange={(value) => {
         setFailed(null)

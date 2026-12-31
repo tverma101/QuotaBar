@@ -18,7 +18,7 @@ struct HistoryProviderCard: View {
     var onModel: ((HistoryModelSelection) -> Void)?
 
     @Environment(LayoutStore.self) private var layout
-    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost
+    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendSetting.metricFallback
     @State var showsAccounts = false
 
     var body: some View {

@@ -56,6 +56,7 @@ pub(super) fn aggregate_entries<'a>(
             accumulator.add_unknown_model(day, model_name);
         }
         accumulator.record_api_estimate(day, estimate, tokens);
+        accumulator.place_in_hour(day, entry.timestamp, DayZone::Local, tokens, cost, true);
         accumulator.add(day, tokens, cost, model_name);
     }
     accumulator.build()

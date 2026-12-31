@@ -690,7 +690,7 @@ enum HistoryDashboardAggregator {
     }
 
     /// `yyyy-MM-dd` → Date at local midnight, for the axis label. Nil keeps the raw key as the label.
-    private static func parseDay(_ key: String, calendar: Calendar) -> Date? {
+    static func parseDay(_ key: String, calendar: Calendar) -> Date? {
         let parts = key.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))

@@ -467,6 +467,7 @@ fn read_daily_series(sqlite_path: &Path, pricing: &ModelPricing) -> Option<LogUs
                     has_unexplained_incomplete_cost: Some(true),
                     token_count_saturated: false,
                     reported_cost: None,
+                    hours: None,
                 });
             }
         }

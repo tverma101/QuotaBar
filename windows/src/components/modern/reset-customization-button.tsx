@@ -5,9 +5,9 @@ export function ResetCustomizationButton({ onReset, providerName }: { onReset: (
   const label = providerName ? `Reset ${providerName} Customization` : "Reset All Customization"
   return (
     <AlertDialog.Root>
-      <AlertDialog.Trigger className="grid size-7 place-items-center rounded-full bg-control text-foreground/90 hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring"
+      <AlertDialog.Trigger className="modern-control grid size-7 place-items-center text-foreground/90"
         aria-label={label}>
-        <RotateCcw className="size-4" aria-hidden="true" />
+        <RotateCcw className="size-[15px]" aria-hidden="true" />
       </AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />
@@ -15,11 +15,11 @@ export function ResetCustomizationButton({ onReset, providerName }: { onReset: (
           <AlertDialog.Title className="text-sm font-semibold">{label}?</AlertDialog.Title>
           <AlertDialog.Description className="text-xs text-muted-foreground">
             {providerName ? "Restores the default metrics, order, and tray pins for this account. You can undo this change."
-              : "Restores the default providers, metrics, order, and tray pins. Saved accounts and credentials are kept."}
+              : "Restores the default providers, metrics, order, and tray pins. Saved accounts and credentials are kept. You can undo this change."}
           </AlertDialog.Description>
           <div className="flex justify-end gap-2 text-xs">
             <AlertDialog.Close className="rounded-md border px-3 py-1.5">Cancel</AlertDialog.Close>
-            <AlertDialog.Close className="rounded-md bg-destructive px-3 py-1.5 text-white" onClick={onReset}>{providerName ? "Reset account" : "Reset All"}</AlertDialog.Close>
+            <AlertDialog.Close className="rounded-md bg-destructive px-3 py-1.5 text-white" onClick={onReset}>{providerName ? "Reset Account" : "Reset All"}</AlertDialog.Close>
           </div>
         </AlertDialog.Popup>
       </AlertDialog.Portal>

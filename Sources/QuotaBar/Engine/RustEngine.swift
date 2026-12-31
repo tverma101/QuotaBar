@@ -626,15 +626,34 @@ enum RustEngine {
         try decoder.decode(OkReply<Value>.self, from: callSync(request).get()).ok
     }
 
-    private static func callSync(_ request: [String: Any]) -> Result<Data, EngineError> {
-        guard let body = try? JSONSerialization.data(withJSONObject: request) else {
-            return .failure(.failed("request could not be encoded"))
-        }
+    private struct TypedSyncRequest<Params: Encodable>: Encodable {
+        let method: String
+        let params: Params
+    }
+
+    static func callSync<Params: Encodable, Value: Decodable>(
+        method: String,
+        params: Params,
+        as _: Value.Type
+    ) throws -> Value {
+        let body = try JSONEncoder().encode(TypedSyncRequest(method: method, params: params))
+        let data = try callSyncRaw(body).get()
+        return try decoder.decode(OkReply<Value>.self, from: data).ok
+    }
+
+    static func callSyncRaw(_ body: Data) -> Result<Data, EngineError> {
         let data = body.withUnsafeBytes { raw in
             takeReply(qb_engine_call(raw.bindMemory(to: UInt8.self).baseAddress, raw.count))
         }
         guard let data else { return .failure(.failed("empty engine reply")) }
         return interpret(data)
+    }
+
+    private static func callSync(_ request: [String: Any]) -> Result<Data, EngineError> {
+        guard let body = try? JSONSerialization.data(withJSONObject: request) else {
+            return .failure(.failed("request could not be encoded"))
+        }
+        return callSyncRaw(body)
     }
 
     private static func interpret(_ data: Data) -> Result<Data, EngineError> {

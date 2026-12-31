@@ -578,6 +578,7 @@ actor AntigravityDbUsageScanner {
            aggregate.pricingToken == pricingToken,
            aggregate.windowStart <= since,
            aggregate.timeZoneIdentifier == timeZoneIdentifier,
+           !aggregate.scan.lacksHours(now: now),
            aggregate.recomputeAfter.map({ now >= $0 }) != true,
            aggregate.latestAcceptedTimestamp.map({
                Date(timeIntervalSince1970: TimeInterval($0)) <= maximumTimestamp
@@ -1642,10 +1643,10 @@ actor AntigravityDbUsageScanner {
         guard let cost = pricing.estimatedCostDollars(model: event.model, tokens: tokens) else {
             accumulator.addUnknownModel(day: day, model: event.model)
             // Unpriced rows count their tokens with a dashed cost (owner policy).
-            accumulator.add(day: day, tokens: total.partialValue, cost: nil, model: event.model)
+            accumulator.add(day: day, tokens: total.partialValue, cost: nil, model: event.model, at: date)
             return
         }
-        accumulator.add(day: day, tokens: total.partialValue, cost: cost, model: event.model)
+        accumulator.add(day: day, tokens: total.partialValue, cost: cost, model: event.model, at: date)
     }
 
     private static let hexNibbles: [UInt8] = {

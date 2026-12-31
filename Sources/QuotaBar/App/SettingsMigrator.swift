@@ -2,7 +2,7 @@ import Foundation
 
 /// The v2 conversion only needs these fields from the account registry. Keep this decoder tolerant of
 /// fields added by the live provider-account model so a schema migration does not depend on that type.
-private struct LegacyProviderAccountRecord: Decodable {
+private struct LegacyProviderAccountRecord: Decodable, Sendable {
     let id: String
     let family: String
     let removedTombstone: Bool?
@@ -163,15 +163,43 @@ enum SettingsSchema {
     ]
 
     private static func registeredCodexAccountIDs(in defaults: UserDefaults) -> Set<String> {
-        guard let data = defaults.data(forKey: "openusage.providerAccounts.v1"),
-              let records = try? JSONDecoder().decode([LegacyProviderAccountRecord].self, from: data)
-        else { return [] }
+        let records: [LegacyProviderAccountRecord]
+        if let data = defaults.data(forKey: "openusage.providerAccounts.v1") {
+            do {
+                records = try JSONDecoder().decode([LegacyProviderAccountRecord].self, from: data)
+            } catch {
+                AppLog.error(.config, "settings migration could not decode providerAccounts: \(error.localizedDescription); trying verified backup envelope")
+                records = fallbackLegacyAccountRecords(in: defaults)
+            }
+        } else {
+            if defaults.object(forKey: "openusage.providerAccounts.v1") != nil {
+                AppLog.error(.config, "settings migration found non-Data providerAccounts; trying verified backup envelope")
+            }
+            records = fallbackLegacyAccountRecords(in: defaults)
+        }
         return Set(records.compactMap { record in
             guard record.family == "codex", record.removedTombstone != true,
                   record.id.hasPrefix("codex@")
             else { return nil }
             return record.id
         })
+    }
+
+    private static func fallbackLegacyAccountRecords(in defaults: UserDefaults) -> [LegacyProviderAccountRecord] {
+        guard let envelopeData = defaults.data(forKey: "openusage.providerAccounts.envelope.v1") else { return [] }
+        do {
+            let decoded = try CustomizationEngine.decodeEnvelope(envelopeData, as: [LegacyProviderAccountRecord].self)
+            if decoded.valid, let records = decoded.payload {
+                return records
+            }
+            if let error = decoded.error {
+                AppLog.error(.config, "settings migration backup providerAccounts envelope rejected [\(error.code)]: \(error.message)")
+            }
+            return []
+        } catch {
+            AppLog.error(.config, "settings migration backup providerAccounts envelope decode failed: \(error.localizedDescription)")
+            return []
+        }
     }
 }
 

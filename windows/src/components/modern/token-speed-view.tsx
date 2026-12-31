@@ -97,10 +97,10 @@ export function TokenSpeedView({
           type="button"
           disabled={loading}
           aria-label={loading ? "Reading Local Timing" : "Refresh Token Speed"}
-          className="flex size-[30px] shrink-0 items-center justify-center rounded-full bg-control outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring"
+          className="modern-control flex size-[26px] shrink-0 items-center justify-center"
           onClick={() => void load(sources, true, requestedDays)}
         >
-          {loading ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <RotateCw className="size-4" strokeWidth={2.25} aria-hidden />}
+          {loading ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <RotateCw className="size-3.5" strokeWidth={2.25} aria-hidden />}
         </button>
       </div>
 

@@ -213,6 +213,25 @@ final class WidgetDataStore {
         rebuildRenderedSnapshots()
     }
 
+    func resetExcludedRetainedHistory() {
+        guard !excludedRetainedHistoryIDs.isEmpty || defaults.object(forKey: Self.excludedRetainedHistoryKey) != nil else {
+            return
+        }
+        excludedRetainedHistoryIDs.removeAll()
+        defaults.removeObject(forKey: Self.excludedRetainedHistoryKey)
+        historyPresentationRevision &+= 1
+        rebuildRenderedSnapshots()
+    }
+
+    func migrateExcludedRetainedHistory(from oldID: String, to newID: String) {
+        guard !oldID.isEmpty, !newID.isEmpty, oldID != newID else { return }
+        guard excludedRetainedHistoryIDs.remove(oldID) != nil else { return }
+        excludedRetainedHistoryIDs.insert(newID)
+        defaults.set(excludedRetainedHistoryIDs.sorted(), forKey: Self.excludedRetainedHistoryKey)
+        historyPresentationRevision &+= 1
+        rebuildRenderedSnapshots()
+    }
+
     /// Grok Build is one card whichever account is signed in: limits come from the current account,
     /// and usage covers every account. The stored snapshots stay separate per account.
     private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
@@ -582,6 +601,9 @@ final class WidgetDataStore {
 
     var spendPeriods: SpendPeriodSettings {
         didSet {
+            // Every editor (the card, Settings, profile import) writes here, so no period can repeat.
+            let distinct = spendPeriods.withoutRepeats(replacing: oldValue)
+            if distinct != spendPeriods { spendPeriods = distinct }
             spendWindowCache.removeAll(keepingCapacity: true)
             defaults.set(try? JSONEncoder().encode(spendPeriods), forKey: SpendPeriodSettings.key)
         }
@@ -678,7 +700,7 @@ final class WidgetDataStore {
         self.alwaysShowPacing = defaults.bool(forKey: Self.alwaysShowPacingKey)
         self.spendPeriods = defaults.data(forKey: SpendPeriodSettings.key).flatMap {
             try? JSONDecoder().decode(SpendPeriodSettings.self, from: $0)
-        } ?? SpendPeriodSettings()
+        }?.withoutRepeats() ?? SpendPeriodSettings()
         // Stale-while-revalidate: load whatever was cached (expired included) so the menu bar and
         // dashboard show last-known values immediately at launch instead of "—"; the refresh loop
         // replaces them as soon as fresh data lands.
