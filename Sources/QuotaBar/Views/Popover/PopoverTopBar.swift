@@ -41,7 +41,7 @@ struct PopoverTopBar: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Turns on Claude, Codex, Grok Build, and registered Codex accounts. Turns off other providers and restores default metrics, order, and menu bar stars.")
+                    Text("Turns on Claude, Codex, Grok Build, and registered Codex accounts. Turns off other providers and restores default metrics, order, and menu bar stars. Layout changes can be undone with ⌘Z.")
                 }
             }
         case .settings:
@@ -195,6 +195,10 @@ private struct ProviderMetricResetButton: View {
     let providerID: String
     @State private var isConfirming = false
 
+    private var isAvailable: Bool {
+        layout.customizeDetail(for: providerID) != nil
+    }
+
     var body: some View {
         Button {
             isConfirming = true
@@ -207,6 +211,7 @@ private struct ProviderMetricResetButton: View {
         .panelButtonStyle()
         .buttonBorderShape(.circle)
         .controlSize(.large)
+        .disabled(!isAvailable)
         .hoverTooltip("Reset Metrics")
         .accessibilityLabel("Reset Metrics")
         .alert("Reset Metrics?", isPresented: $isConfirming) {
@@ -215,7 +220,7 @@ private struct ProviderMetricResetButton: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Restore this provider's default metrics, order, menu bar stars, and Always Visible or On Demand placement.")
+            Text("Restore this provider's default metrics, order, menu bar stars, and Always Visible or On Demand placement. You can undo this change with ⌘Z.")
         }
     }
 }

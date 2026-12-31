@@ -1,3 +1,4 @@
+import { windowsProviderId } from "@/lib/customization-client"
 import { isMetricOnDemand } from "@/lib/metric-display"
 import { metricId, parseMetricId } from "@/lib/metric-id"
 import type { MetricDescriptor } from "@/lib/metric-registry"
@@ -8,8 +9,11 @@ import type { PluginSettings } from "@/lib/settings"
 function localProviders(plugins: PluginSettings): Map<string, string> {
   const result = new Map<string, string>()
   for (const base of Object.keys(PORTABLE_PROVIDERS)) {
+    const localId = windowsProviderId(base)
     if (plugins.order.includes(base)) {
       result.set(base, base)
+    } else if (localId !== base && plugins.order.includes(localId)) {
+      result.set(base, localId)
     } else if (base === "claude" || base === "codex") {
       const accounts = plugins.order.filter(id => plugins.providerInstances?.[id]?.baseProviderId === base)
       if (accounts.length === 1) result.set(base, accounts[0])
@@ -98,6 +102,8 @@ export function previewProfileLayout(
       if (!metric.pinned) pinned.delete(metricID)
       else if (descriptor.bounded) requestedPins.push(metricID)
       else skipped++
+      if (metric.onDemandOnEnable !== undefined) skipped++
+      if (metric.explicitlyEnabled !== undefined) skipped++
     }
     for (const pin of requestedPins) pinned.add(pin)
     if (Array.from(pinned).filter(pin => parseMetricId(pin)?.pluginId === id).length > MAX_PINS_PER_PROVIDER) {
@@ -113,7 +119,8 @@ export function previewProfileLayout(
   }
 
   const listed = bindings.map(([provider]) => provider)
-  const order = [...listed, ...current.order.filter(id => !listed.includes(id))]
+  const listedSet = new Set(listed)
+  const order = [...listed, ...current.order.filter((id) => !listedSet.has(id))]
   const pinnedMetricIds = [...pinned]
   return {
     bindings, metrics, skipped,
@@ -125,6 +132,7 @@ export function previewProfileLayout(
       metricOrderByProvider,
       pinnedMetricIds,
       onDemandOverrides,
+      expandedProviderIds: layout.expandedProviderIds ?? [],
       hiddenTrayProviderIds: [...hidden],
       trayFocusProviderId: layout.trayFocusProviderId,
       suppressCodexTray: layout.suppressCodexTray,

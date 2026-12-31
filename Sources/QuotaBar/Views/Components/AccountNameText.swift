@@ -17,6 +17,11 @@ struct AccountNameText: View {
     var layoutPriority: Double = 0
     /// Tap-to-reveal on the suffix. False inside menu labels, where the gesture can never fire.
     var interactiveReveal: Bool = true
+    /// Masks the entire string when it is already a bare account label (no `"Family — "` prefix),
+    /// such as an account legend row inside a pooled card.
+    var masksEntireText: Bool = false
+    /// VoiceOver label used when `masksEntireText` hides the text.
+    var maskedAccessibilityLabel: String = "Account name hidden"
 
     @AppStorage(AccountNamePrivacySetting.key) private var maskEnabled = AccountNamePrivacySetting.defaultValue
     @State private var revealed = false
@@ -33,9 +38,20 @@ struct AccountNameText: View {
     }
 
     /// Labels synthesized by surrounding controls must honor the same privacy setting.
-    nonisolated static func accessibleName(_ text: String, maskEnabled: Bool) -> String {
-        guard maskEnabled, let split = splitAccountSuffix(text) else { return text }
-        return "\(split.family), account name hidden"
+    nonisolated static func accessibleName(
+        _ text: String,
+        maskEnabled: Bool,
+        masksEntireText: Bool = false,
+        maskedLabel: String = "Account name hidden"
+    ) -> String {
+        guard maskEnabled else { return text }
+        if let split = splitAccountSuffix(text) {
+            return "\(split.family), account name hidden"
+        }
+        if masksEntireText, !text.isEmpty {
+            return maskedLabel
+        }
+        return text
     }
 
     private var split: (family: String, account: String)? {
@@ -59,6 +75,13 @@ struct AccountNameText: View {
             .accessibilityLabel(interactiveReveal && revealed ? text : Self.accessibleName(text, maskEnabled: maskEnabled))
             .accessibilityAddTraits(interactiveReveal ? .isButton : [])
             .accessibilityHint(accessibilityHintText)
+        } else if maskEnabled, masksEntireText, !text.isEmpty {
+            suffixText(text)
+                .layoutPriority(layoutPriority)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(interactiveReveal && revealed ? text : maskedAccessibilityLabel)
+                .accessibilityAddTraits(interactiveReveal ? .isButton : [])
+                .accessibilityHint(accessibilityHintText)
         } else {
             Text(text)
                 .font(font)

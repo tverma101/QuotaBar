@@ -11,11 +11,12 @@ struct SpendTrendChart: View {
     /// changes the number of bars under a resting pointer.
     @State private var pointer: Double?
     @State private var width: CGFloat = 0
+    @Environment(\.popoverIsVisible) private var popoverIsVisible
 
     var body: some View {
         let points = trend.points
         let shown = metric == .cost ? points.map(\.asCostPoint) : points
-        let peak = shown.max { $0.value < $1.value }
+        let peak = shown.filter { $0.value > 0 }.max { $0.value < $1.value }
         let pointed = pointer.flatMap(trend.index(at:))
         VStack(spacing: 4) {
             bars(shown, peak: peak?.value ?? 1, pointed: pointed)
@@ -44,6 +45,8 @@ struct SpendTrendChart: View {
                 pointer = nil
             }
         }
+        .onDisappear { pointer = nil }
+        .onChange(of: popoverIsVisible) { _, shown in if !shown { pointer = nil } }
         // The minimum leaves room for the widest total ("≥$999.99") in the 320-point panel.
         .frame(minWidth: 80, maxWidth: 116)
         .frame(maxWidth: .infinity, alignment: .trailing)

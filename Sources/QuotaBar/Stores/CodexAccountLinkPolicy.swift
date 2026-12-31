@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 struct CodexAccountLinkPolicy {
     nonisolated static let freeRetentionDays = 30
+    static let keyPrefix = "quotabar.codexAccountLinks.v1."
 
     enum Mode: String, Codable {
         case automatic
@@ -116,9 +117,26 @@ struct CodexAccountLinkPolicy {
         return before != status(identity: identity, now: now).state
     }
 
+    func resetAll() {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.keyPrefix) {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     private func observation(_ identity: String) -> Observation? {
-        guard let data = defaults.data(forKey: key("plan", identity)) else { return nil }
-        return try? JSONDecoder().decode(Observation.self, from: data)
+        let storageKey = key("plan", identity)
+        guard let data = defaults.data(forKey: storageKey) else {
+            if defaults.object(forKey: storageKey) != nil {
+                AppLog.error(.config, "Codex subscription visibility record had wrong type; ignoring corrupt value")
+            }
+            return nil
+        }
+        do {
+            return try JSONDecoder().decode(Observation.self, from: data)
+        } catch {
+            AppLog.error(.config, "Codex subscription visibility record failed to decode: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     private func restoredAt(_ identity: String) -> Date? {
@@ -127,6 +145,6 @@ struct CodexAccountLinkPolicy {
 
     private func key(_ component: String, _ identity: String) -> String {
         let accountKey = JSONLScanCachePaths.stableFingerprint(identity.lowercased())
-        return "quotabar.codexAccountLinks.v1.\(accountKey).\(component)"
+        return "\(Self.keyPrefix)\(accountKey).\(component)"
     }
 }

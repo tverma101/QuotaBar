@@ -60,9 +60,24 @@ final class MenuBarSnoozeStore {
         let savedThreshold = defaults.object(forKey: Self.thresholdKey) as? Double ?? SnoozeThreshold.outOfUsage.rawValue
         self.threshold = SnoozeThreshold(rawValue: savedThreshold) ?? .outOfUsage
         self.excludedProviderIDs = Set(defaults.stringArray(forKey: Self.excludedSubscriptionsKey) ?? [])
-        if let savedMap = defaults.dictionary(forKey: Self.manualSnoozeUntilKey) as? [String: Double] {
-            self.manualSnoozeUntil = savedMap.mapValues { Date(timeIntervalSince1970: $0) }
+        if let rawMap = defaults.dictionary(forKey: Self.manualSnoozeUntilKey) {
+            var parsed: [String: Date] = [:]
+            var dropped = 0
+            for (providerID, rawValue) in rawMap {
+                if let seconds = (rawValue as? NSNumber)?.doubleValue, seconds.isFinite {
+                    parsed[providerID] = Date(timeIntervalSince1970: seconds)
+                } else {
+                    dropped += 1
+                }
+            }
+            if dropped > 0 {
+                AppLog.warn(.config, "ignored \(dropped) malformed manual snooze entries while loading snooze store")
+            }
+            self.manualSnoozeUntil = parsed
         } else {
+            if defaults.object(forKey: Self.manualSnoozeUntilKey) != nil {
+                AppLog.error(.config, "saved manualSnoozeUntil had wrong type; ignoring corrupt value")
+            }
             self.manualSnoozeUntil = [:]
         }
     }
@@ -216,6 +231,20 @@ final class MenuBarSnoozeStore {
                   status.isSnoozed, let reset = status.resetsAt, reset > now else { return nil }
             return reset
         }.min()
+    }
+
+    func migrateProviderID(from oldID: String, to newID: String) {
+        guard !oldID.isEmpty, !newID.isEmpty, oldID != newID else { return }
+        if excludedProviderIDs.remove(oldID) != nil {
+            excludedProviderIDs.insert(newID)
+        }
+        if let until = manualSnoozeUntil.removeValue(forKey: oldID) {
+            if let existing = manualSnoozeUntil[newID] {
+                manualSnoozeUntil[newID] = max(existing, until)
+            } else {
+                manualSnoozeUntil[newID] = until
+            }
+        }
     }
 
     func resetToDefaults() {

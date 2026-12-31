@@ -1,6 +1,7 @@
 import { useCallback } from "react"
 import type { MutableRefObject } from "react"
 import { REFRESH_COOLDOWN_MS, getEnabledPluginIds, type PluginSettings } from "@/lib/settings"
+import { useAppPluginStore } from "@/stores/app-plugin-store"
 import type { PluginState } from "@/hooks/app/types"
 
 type UseProbeRefreshActionsArgs = {
@@ -56,7 +57,7 @@ export function useProbeRefreshActions({
 
   const handleRefreshAll = useCallback(() => {
     if (!pluginSettings) return
-    const enabledIds = getEnabledPluginIds(pluginSettings)
+    const enabledIds = getEnabledPluginIds(pluginSettings, useAppPluginStore.getState().pluginsMeta)
     if (enabledIds.length === 0) return
 
     const now = Date.now()

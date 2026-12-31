@@ -68,13 +68,130 @@ final class ProviderCardRowsTests: XCTestCase {
                        "A provider without prices keeps showing tokens")
 
         XCTAssertNil(ProviderCardRow.tokenLine([resolved(tiles[0], spend("Today"))]),
-                     "Without an amount the periods stay ordinary No Data rows")
+                     "An empty period does not produce a token line")
         let trend = resolved(WidgetDescriptor.usageTrend(provider: provider), chart)
         guard case .tokens(let spend, let shownTrend) = try XCTUnwrap(
             ProviderCardRow.tokenLine([trend, resolved(tiles[0], today)])
         ) else { return XCTFail("Expected a token line") }
         XCTAssertEqual(spend.map(\.descriptor.id), [tiles[0].id])
         XCTAssertEqual(shownTrend?.descriptor.id, trend.descriptor.id)
+    }
+
+    func testEmptySpendTilesNeverSpillIntoOrdinaryNoDataRowsOrOrphanDivider() {
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let trendDesc = WidgetDescriptor.usageTrend(provider: provider)
+        let sessionDesc = WidgetDescriptor.percent(id: "claude.session", provider: provider, title: "Session")
+        let descriptors = Dictionary(uniqueKeysWithValues: (tiles + [trendDesc, sessionDesc]).map { ($0.id, $0) })
+
+        let always = [PlacedWidget(descriptorID: sessionDesc.id), PlacedWidget(descriptorID: trendDesc.id)]
+        let onDemand = tiles.map { PlacedWidget(descriptorID: $0.id) }
+
+        var emptyTrend = trendDesc.sample
+        emptyTrend.hasData = false
+
+        // Card with Session limit + empty spend tiles on demand: no "More" divider, no "Today/7d/30d: No data" rows.
+        let withLimit = ProviderCardRow.assemble(
+            always: always,
+            onDemand: onDemand,
+            isExpanded: true,
+            descriptor: { descriptors[$0.descriptorID] },
+            resolve: { widget in
+                guard let desc = descriptors[widget.descriptorID] else { return nil }
+                if desc.id == sessionDesc.id {
+                    return ResolvedMetricRow(widget: widget, descriptor: desc, data: self.limit("Session").data)
+                }
+                if desc.sample.isChart {
+                    return ResolvedMetricRow(widget: widget, descriptor: desc, data: emptyTrend)
+                }
+                return ResolvedMetricRow(widget: widget, descriptor: desc, data: self.spend(desc.title))
+            }
+        )
+        XCTAssertNil(withLimit.tokenLine)
+        XCTAssertEqual(withLimit.cardRows.map(\.id), ["claude.session"])
+
+        // Card with no always-visible rows and an available On Demand metric: promotes directly with NO top divider.
+        let extraDesc = WidgetDescriptor.percent(id: "claude.extra", provider: provider, title: "Extra")
+        let promotedDescriptors = descriptors.merging([extraDesc.id: extraDesc]) { _, new in new }
+        let promoted = ProviderCardRow.assemble(
+            always: [PlacedWidget(descriptorID: trendDesc.id)],
+            onDemand: [PlacedWidget(descriptorID: extraDesc.id)] + onDemand,
+            isExpanded: true,
+            descriptor: { promotedDescriptors[$0.descriptorID] },
+            resolve: { widget in
+                guard let desc = promotedDescriptors[widget.descriptorID] else { return nil }
+                if desc.id == extraDesc.id {
+                    return ResolvedMetricRow(widget: widget, descriptor: desc, data: self.limit("Extra").data)
+                }
+                if desc.sample.isChart {
+                    return ResolvedMetricRow(widget: widget, descriptor: desc, data: emptyTrend)
+                }
+                return ResolvedMetricRow(widget: widget, descriptor: desc, data: self.spend(desc.title))
+            }
+        )
+        XCTAssertEqual(promoted.cardRows.map(\.id), ["claude.extra"],
+                       "must promote directly instead of rendering an orphan Less/More divider at the top")
+
+        // Standalone Usage Trend with data renders when spend tiles are off.
+        let standaloneTrend = ProviderCardRow.assemble(
+            always: [PlacedWidget(descriptorID: trendDesc.id)],
+            onDemand: [],
+            isExpanded: false,
+            descriptor: { descriptors[$0.descriptorID] },
+            resolve: { widget in
+                guard let desc = descriptors[widget.descriptorID] else { return nil }
+                return ResolvedMetricRow(widget: widget, descriptor: desc, data: self.chart)
+            }
+        )
+        XCTAssertNil(standaloneTrend.tokenLine)
+        XCTAssertEqual(standaloneTrend.cardRows.map(\.id), [trendDesc.id])
+    }
+
+    func testLimitTilePaceLineShowsCriticalAndWarningEvenWhenAlwaysShowPacingIsOff() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        var spent = limit("Session", used: 100, showsPace: false).data
+        spent.resetsAt = now.addingTimeInterval(3_600)
+        spent.periodDurationMs = 5 * 3_600_000
+        let spentPace = LimitTile.paceLine(for: spent, now: now)
+        XCTAssertEqual(spentPace, .init(text: "Limit reached", severity: .critical, showsFlame: true))
+
+        // 60% used with 75% of the window still remaining -> running out before reset!
+        var runningOut = limit("Weekly", used: 60, showsPace: false).data
+        runningOut.resetsAt = now.addingTimeInterval(5.25 * 86_400)
+        runningOut.periodDurationMs = 7 * 86_400_000
+        let runningOutPace = LimitTile.paceLine(for: runningOut, now: now)
+        XCTAssertEqual(runningOutPace?.severity, .critical)
+        XCTAssertEqual(runningOutPace?.showsFlame, true)
+        XCTAssertTrue(runningOutPace?.text.hasPrefix("Limit in") == true, "\(String(describing: runningOutPace))")
+
+        // 48% used halfway through -> projected ~96% used (~4% spare) -> close to limit!
+        var close = limit("Weekly", used: 48, showsPace: false).data
+        close.resetsAt = now.addingTimeInterval(3.5 * 86_400)
+        close.periodDurationMs = 7 * 86_400_000
+        let closePace = LimitTile.paceLine(for: close, now: now)
+        XCTAssertEqual(closePace?.severity, .warning)
+        XCTAssertEqual(closePace?.showsFlame, false)
+        XCTAssertEqual(closePace?.text, "~4% spare")
+
+        // Healthy: hidden when alwaysShowPacing is false, shown when true.
+        var healthy = limit("Weekly", used: 20, showsPace: false).data
+        healthy.resetsAt = now.addingTimeInterval(3.5 * 86_400)
+        healthy.periodDurationMs = 7 * 86_400_000
+        XCTAssertNil(LimitTile.paceLine(for: healthy, now: now))
+        healthy.alwaysShowPacing = true
+        let healthyPace = LimitTile.paceLine(for: healthy, now: now)
+        XCTAssertNil(healthyPace?.severity)
+        XCTAssertEqual(healthyPace?.showsFlame, false)
+        XCTAssertEqual(healthyPace?.text, "~60% left at reset")
+
+        // Three tiles where one is running out (with alwaysShowPacing = false) still get 2-column width.
+        let desc = WidgetDescriptor.percent(id: "claude.running", provider: provider, title: "Running")
+        let cols = ProviderCardRow.section([
+            resolved(desc, runningOut),
+            limit("L2", showsPace: false),
+            limit("L3", showsPace: false)
+        ], now: now).compactMap { if case .limit(_, let c) = $0 { c } else { nil } }
+        XCTAssertEqual(cols, [2, 2, 2])
     }
 
     func testHoverCarriesTheTimingATileLeavesOut() {

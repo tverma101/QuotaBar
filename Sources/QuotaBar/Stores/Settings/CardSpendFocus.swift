@@ -21,6 +21,19 @@ struct CostFocusedCards: RawRepresentable, Equatable {
             if newValue == .cost { providerIDs.insert(providerID) } else { providerIDs.remove(providerID) }
         }
     }
+
+    mutating func migrate(from oldID: String, to newID: String) {
+        guard !oldID.isEmpty, !newID.isEmpty, oldID != newID else { return }
+        if providerIDs.remove(oldID) != nil {
+            providerIDs.insert(newID)
+        }
+    }
+
+    func migrating(from oldID: String, to newID: String) -> Self {
+        var copy = self
+        copy.migrate(from: oldID, to: newID)
+        return copy
+    }
 }
 
 extension EnvironmentValues {

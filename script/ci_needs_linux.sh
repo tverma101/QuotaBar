@@ -16,6 +16,8 @@ if ci_regular_markdown_only "${1-}" \
     Rust/quotabar-core \
     Rust/Cargo.toml \
     Rust/Cargo.lock \
+    fixtures/customization \
+    Sources/QuotaBar/Resources/portable_layout.json \
     Sources/QuotaBar/Resources/pricing_litellm_snapshot.json \
     Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json \
     Sources/QuotaBar/Resources/pricing_supplement.json \

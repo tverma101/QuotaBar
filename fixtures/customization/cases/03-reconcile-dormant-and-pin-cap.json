@@ -1,0 +1,116 @@
+{
+  "name": "reconcile preserves dormant customizations, prunes only retired IDs, caps active pins, and computes derived promotion",
+  "method": "customizationReconcile",
+  "input": {
+    "state": {
+      "visibleMetricIds": ["factory.today", "claude.session", "claude.weekly", "claude.sonnet", "zai.zcodeTokens"],
+      "providerOrder": ["factory", "claude"],
+      "metricOrderByProvider": {
+        "factory": ["factory.last30", "factory.today"],
+        "claude": ["claude.weekly", "claude.session", "claude.sonnet"]
+      },
+      "pinnedMetricIds": ["factory.today", "claude.weekly", "claude.session", "claude.sonnet", "antigravity.geminiFlash"],
+      "onDemandMetricIds": ["claude.sonnet", "factory.today"],
+      "expandOnEnableIds": ["factory.last30"],
+      "expandedProviderIds": ["factory", "claude"],
+      "explicitlyEnabledMetricIds": ["factory.today", "claude.sonnet"],
+      "hiddenMenuBarProviderIds": ["factory"]
+    },
+    "activeCatalog": {
+      "providers": [
+        {
+          "id": "claude",
+          "family": "claude",
+          "metrics": [
+            { "id": "claude.session", "pinnable": true, "hidesWhenEmpty": false, "defaultOnDemand": false },
+            { "id": "claude.weekly", "pinnable": true, "hidesWhenEmpty": false, "defaultOnDemand": false },
+            { "id": "claude.sonnet", "pinnable": true, "hidesWhenEmpty": false, "defaultOnDemand": true }
+          ]
+        }
+      ]
+    },
+    "policy": {
+      "freshInstall": false,
+      "hasStoredLayout": true,
+      "hasStoredSeededDefaults": true,
+      "hasStoredSeededDefaultPins": true,
+      "hasStoredSeededExpandOnEnable": true,
+      "hasStoredOnDemand": true,
+      "seedNewDefaults": false,
+      "maxPinsPerProvider": 2,
+      "platform": "macos",
+      "metricSeparator": "dot"
+    }
+  },
+  "expected": {
+    "state": {
+      "visibleMetricIds": ["claude.session", "claude.weekly", "claude.sonnet"],
+      "providerOrder": ["factory", "claude"],
+      "metricOrderByProvider": {
+        "claude": ["claude.weekly", "claude.session", "claude.sonnet"]
+      },
+      "pinnedMetricIds": ["claude.session", "claude.weekly"],
+      "onDemandMetricIds": ["claude.sonnet"],
+      "onDemandOverrides": {},
+      "expandOnEnableIds": [],
+      "expandedProviderIds": ["claude"],
+      "explicitlyEnabledMetricIds": ["claude.sonnet"],
+      "hiddenMenuBarProviderIds": [],
+      "suppressCodexMenuBar": false,
+      "disabledProviderIds": [],
+      "trayFocusProviderId": null,
+      "costFocusedProviderIds": [],
+      "excludedRetainedHistoryIds": [],
+      "snoozeExcludedProviderIds": [],
+      "seededMarkers": {
+        "defaults": [],
+        "accountPins": [],
+        "accountLayouts": [],
+        "defaultPins": [],
+        "expandOnEnable": []
+      },
+      "platformExtras": {}
+    },
+    "preserved": {
+      "visibleMetricIds": ["factory.today"],
+      "metricOrderByProvider": {
+        "factory": ["factory.last30", "factory.today"]
+      },
+      "pinnedMetricIds": ["factory.today"],
+      "onDemandMetricIds": ["factory.today"],
+      "onDemandOverrides": {},
+      "expandOnEnableIds": ["factory.last30"],
+      "expandedProviderIds": ["factory"],
+      "explicitlyEnabledMetricIds": ["factory.today"],
+      "hiddenMenuBarProviderIds": ["factory"],
+      "disabledProviderIds": []
+    },
+    "derived": {
+      "promotedAlwaysVisibleByProvider": {},
+      "effectivePinsByProvider": {
+        "claude": ["claude.weekly", "claude.session"]
+      }
+    },
+    "diagnostics": [
+      { "kind": "prunedRetiredMetric", "id": "zai.zcodeTokens", "detail": "Removed retired visible metric" },
+      { "kind": "prunedRetiredPin", "id": "antigravity.geminiFlash", "detail": "Removed retired pinned metric" },
+      { "kind": "trimmedOverCapPin", "id": "claude.sonnet", "detail": "Trimmed pin exceeding per-provider limit" }
+    ],
+    "persistFlags": {
+      "visibleMetrics": true,
+      "providerOrder": false,
+      "metricOrder": false,
+      "pins": true,
+      "onDemand": false,
+      "expandOnEnable": false,
+      "expandedProviderIds": false,
+      "explicitlyEnabledMetricIds": false,
+      "hiddenMenuBarProviderIds": false,
+      "disabledProviderIds": false,
+      "seededDefaults": false,
+      "seededAccountPins": false,
+      "seededDefaultPins": false,
+      "seededExpandOnEnable": false
+    }
+  }
+}

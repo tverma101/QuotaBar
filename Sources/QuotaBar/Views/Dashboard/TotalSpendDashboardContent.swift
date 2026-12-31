@@ -17,7 +17,7 @@ struct TotalSpendDashboardContent: View {
             HStack(alignment: .bottom, spacing: 8) {
                 // The total keeps its full size; the chart fills what's left.
                 figures.layoutPriority(1)
-                if trend.points.contains(where: { $0.value > 0 }) {
+                if trend.points.contains(where: { $0.value > 0 || ($0.costUSD ?? 0) > 0 }) {
                     SpendTrendChart(trend: trend, metric: pair.focused.metric, density: density)
                 }
             }

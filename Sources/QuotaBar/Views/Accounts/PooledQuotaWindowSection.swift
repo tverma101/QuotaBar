@@ -94,8 +94,14 @@ private struct PooledQuotaLegendRow: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    AccountNameText(text: entry.name, font: .caption.weight(.medium), layoutPriority: 1)
-                        .lineLimit(1)
+                    AccountNameText(
+                        text: entry.name,
+                        font: .caption.weight(.medium),
+                        layoutPriority: 1,
+                        masksEntireText: entry.name != "Account \(entry.number)",
+                        maskedAccessibilityLabel: "Account \(entry.number)"
+                    )
+                    .lineLimit(1)
                     Spacer(minLength: 4)
                     Text(entry.data.boundedHeadline)
                         .font(.caption.monospacedDigit())

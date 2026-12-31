@@ -25,6 +25,7 @@ pub mod codex_usage_scanner;
 pub mod grok_usage_scanner;
 pub mod pi_usage_scanner;
 mod muse_usage;
+pub use quotabar_engine::customization;
 pub use quotabar_engine::providers::muse_history;
 mod hermes_gateway;
 mod zcode_usage;
@@ -37,3 +38,13 @@ pub mod usage_history;
 pub mod usage_snapshot;
 
 pub mod provider_customization;
+
+#[cfg(test)]
+mod customization_fixture_tests {
+    #[test]
+    fn windows_core_matches_shared_customization_golden_fixtures() {
+        let count = crate::customization::fixtures::run_all_fixtures()
+            .expect("Windows quotabar-core must pass all shared customization fixtures");
+        assert!(count >= 6);
+    }
+}

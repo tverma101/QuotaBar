@@ -14,6 +14,7 @@ import type { ShareRow } from "@/lib/usage-share-card"
 import { cn } from "@/lib/utils"
 import type { WidgetData } from "@/lib/widget-data"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
 type ProviderCardProps = {
   group: ProviderWidgetGroup
@@ -54,13 +55,16 @@ function shareRowsFor(metrics: WidgetData[], displayMode: DisplayMode, nowMs?: n
 export function ProviderCard({
   group, costDays, compact, displayMode = "left", nowMs, onRefreshPlugin, onToggleResetTime, onFocusProvider, index = 0,
 }: ProviderCardProps) {
-  const [expanded, setExpanded] = useState(false)
+  const expanded = useModernLayoutStore((state) => (state.expandedProviderIds ?? []).includes(group.pluginId))
+  const toggleProviderExpanded = useModernLayoutStore((state) => state.toggleProviderExpanded)
   const showIdentity = useAppPreferencesStore((state) => state.showAccountIdentity)
 
   const all = [...group.metrics, ...group.onDemandMetrics]
   const spend = all.filter(isSpendMetric)
+  const hasTokenLine = spend.some((metric) => metric.textValue)
   const trend = all.find((metric) => isUsageTrend(metric) && metric.barChartPoints?.length)
-  const isOther = (metric: WidgetData) => !isSpendMetric(metric) && !isUsageTrend(metric)
+  // Keep Usage Trend standalone when no spend metric has a value for the combined token line.
+  const isOther = (metric: WidgetData) => !isSpendMetric(metric) && !(hasTokenLine && isUsageTrend(metric))
   const more = group.onDemandMetrics.filter(isOther)
   const shown = [...group.metrics.filter(isOther), ...(expanded ? more : [])]
   // The message above already says why nothing is there.
@@ -123,7 +127,7 @@ export function ProviderCard({
             {message}
           </p>
         ) : null}
-        {spend.some((metric) => metric.textValue) ? (
+        {hasTokenLine ? (
           <div className="mt-[4px] px-[12px]">
             <TokenLine providerId={group.pluginId} provider={group.name} metrics={spend} trend={trend} costDays={costDays} />
           </div>
@@ -146,7 +150,7 @@ export function ProviderCard({
             type="button"
             aria-expanded={expanded}
             aria-label={expanded ? `Show fewer ${group.name} metrics` : `Show more ${group.name} metrics`}
-            onClick={() => setExpanded((open) => !open)}
+            onClick={() => toggleProviderExpanded(group.pluginId)}
             className={cn(MONO_LABEL, "-mb-[4px] mt-[4px] flex h-[16px] w-full items-center justify-center gap-1 outline-none transition-colors hover:text-foreground focus-visible:text-foreground")}
           >
             {expanded ? "Less" : "More"}

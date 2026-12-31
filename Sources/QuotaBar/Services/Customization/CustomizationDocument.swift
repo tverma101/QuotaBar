@@ -2,17 +2,17 @@ import Foundation
 
 /// A saved layout. It holds provider IDs, metric IDs and preferences only: no account names,
 /// sign-ins, API keys or usage. Account IDs are one-way hashes (`codex@1a2b3c4d`).
-struct CustomizationDocument: Codable, Equatable {
+struct CustomizationDocument: Codable, Equatable, Sendable {
     typealias Failure = ProviderCustomizationCLI.Failure
 
-    struct ProviderLayout: Codable, Equatable {
+    struct ProviderLayout: Codable, Equatable, Sendable {
         let id: String
         let enabled: Bool
         let menuBarVisible: Bool
         let metrics: [MetricLayout]
     }
 
-    struct MetricLayout: Codable, Equatable {
+    struct MetricLayout: Codable, Equatable, Sendable {
         let id: String
         /// The on-screen name when exported, to make the file readable. Ignored on import. Left out for
         /// a row that belongs to one account, because its name contains the account's.
@@ -28,6 +28,7 @@ struct CustomizationDocument: Codable, Equatable {
     static let version = "quotabar.layout.v1"
     var schema: String
     var settings: [String: String]?
+    var windowsDefaultSpendPeriods: Bool?
     var menuBarUsageShown: Bool?
     var allCodexAccountsHidden: Bool?
     /// In display order.
@@ -103,6 +104,16 @@ struct CustomizationDocument: Codable, Equatable {
                 case .previouslyPortable: notes.append("Kept this Mac's \(setting.title) setting.")
                 }
             }
+            if windowsDefaultSpendPeriods == true {
+                let explicitPeriodKeys: Set<String> = ["first-period", "middle-period", "last-period"]
+                guard seen.isDisjoint(with: explicitPeriodKeys) else {
+                    throw Failure("windowsDefaultSpendPeriods cannot be combined with explicit spend periods.")
+                }
+                let defaults = SpendPeriodSettings()
+                if stores.dataStore.spendPeriods != defaults {
+                    changes.append { stores.dataStore.spendPeriods = defaults }
+                }
+            }
             let (providers, missing) = try checkedProviders(stores)
             known = providers
             if !missing.isEmpty {
@@ -113,14 +124,27 @@ struct CustomizationDocument: Codable, Equatable {
         }
 
         guard !checkingOnly else { return notes }
-        for change in changes { try change() }
         let layout = stores.layout
-        if let menuBarUsageShown { layout.showsMenuBarUsage = menuBarUsageShown }
-        if let allCodexAccountsHidden { layout.setSuppressCodexMenuBar(allCodexAccountsHidden) }
-        Self.arrange(known, in: layout)
-        for provider in known { layout.setMenuBarProviderVisible(provider.menuBarVisible, for: provider.id) }
+        let enablementChanges = known.filter { stores.enablement.isEnabled($0.id) != $0.enabled }
+        let layoutWouldChange =
+            (menuBarUsageShown != nil && menuBarUsageShown != layout.showsMenuBarUsage)
+            || (allCodexAccountsHidden != nil && allCodexAccountsHidden != layout.suppressCodexMenuBar)
+            || known.contains { layout.isMenuBarProviderVisible(for: $0.id) != $0.menuBarVisible }
+            || Self.wouldArrangeChange(known, in: layout)
+        // Record the pre-import backup BEFORE any mutation runs (crash-safe & throw-safe), while
+        // still skipping disk writes on idempotent re-imports that change nothing.
+        if !changes.isEmpty || !enablementChanges.isEmpty || layoutWouldChange {
+            layout.recordBackupSnapshot(reason: .preImport)
+        }
+        for change in changes { try change() }
+        layout.recordingUndoStep {
+            if let menuBarUsageShown { layout.showsMenuBarUsage = menuBarUsageShown }
+            if let allCodexAccountsHidden { layout.setSuppressCodexMenuBar(allCodexAccountsHidden) }
+            Self.arrange(known, in: layout)
+            for provider in known { layout.setMenuBarProviderVisible(provider.menuBarVisible, for: provider.id) }
+        }
         // Last, because turning a provider on can rebuild the provider list.
-        for provider in known where stores.enablement.isEnabled(provider.id) != provider.enabled {
+        for provider in enablementChanges {
             stores.enablement.setEnabled(provider.enabled, for: provider.id)
         }
         return notes
@@ -187,15 +211,30 @@ struct CustomizationDocument: Codable, Equatable {
     }
 
     @MainActor
+    private static func wouldArrangeChange(_ providers: [ProviderLayout], in layout: LayoutStore) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let edit = makeArrangeEdit(providers, in: layout)
+        return layout.wouldChangeLayoutEdit(edit)
+    }
+
+    @MainActor
     private static func arrange(_ providers: [ProviderLayout], in layout: LayoutStore) {
         guard !providers.isEmpty else { return }
+        layout.applyLayoutEdit(makeArrangeEdit(providers, in: layout))
+    }
+
+    @MainActor
+    private static func makeArrangeEdit(
+        _ providers: [ProviderLayout],
+        in layout: LayoutStore
+    ) -> (inout LayoutSnapshot) -> Void {
         let previousOrder = layout.orderedProviderIDs()
         let listedProviders = Set(providers.map(\.id))
         let providerOrder = providers.map(\.id) + previousOrder.filter { !listedProviders.contains($0) }
         let metrics = providers.flatMap(\.metrics)
         let visibleBefore = Set(layout.placed.map(\.descriptorID))
         let removedIDs = Set(metrics.lazy.filter { !$0.visible }.map(\.id))
-        layout.applyLayoutEdit { next in
+        return { next in
             if providerOrder != previousOrder { next.providerOrder = providerOrder }
             next.placed.removeAll { removedIDs.contains($0.descriptorID) }
             for metric in metrics {

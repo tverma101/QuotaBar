@@ -213,6 +213,25 @@ final class WidgetDataStore {
         rebuildRenderedSnapshots()
     }
 
+    func resetExcludedRetainedHistory() {
+        guard !excludedRetainedHistoryIDs.isEmpty || defaults.object(forKey: Self.excludedRetainedHistoryKey) != nil else {
+            return
+        }
+        excludedRetainedHistoryIDs.removeAll()
+        defaults.removeObject(forKey: Self.excludedRetainedHistoryKey)
+        historyPresentationRevision &+= 1
+        rebuildRenderedSnapshots()
+    }
+
+    func migrateExcludedRetainedHistory(from oldID: String, to newID: String) {
+        guard !oldID.isEmpty, !newID.isEmpty, oldID != newID else { return }
+        guard excludedRetainedHistoryIDs.remove(oldID) != nil else { return }
+        excludedRetainedHistoryIDs.insert(newID)
+        defaults.set(excludedRetainedHistoryIDs.sorted(), forKey: Self.excludedRetainedHistoryKey)
+        historyPresentationRevision &+= 1
+        rebuildRenderedSnapshots()
+    }
+
     /// Grok Build is one card whichever account is signed in: limits come from the current account,
     /// and usage covers every account. The stored snapshots stay separate per account.
     private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {

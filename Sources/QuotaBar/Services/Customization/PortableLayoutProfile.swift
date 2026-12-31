@@ -14,7 +14,7 @@ enum PortableLayoutProfile {
         var settings: Int { document.settings?.count ?? 0 }
         var providers: Int { document.providers?.count ?? 0 }
         var metrics: Int { document.providers?.reduce(0) { $0 + $1.metrics.count } ?? 0 }
-        var canApply: Bool { settings + providers > 0 }
+        var canApply: Bool { settings + providers > 0 || document.windowsDefaultSpendPeriods == true }
     }
 
     private struct Catalog: Decodable {
@@ -52,8 +52,14 @@ enum PortableLayoutProfile {
                 guard metric.id.hasPrefix(prefix) else { return nil }
                 let suffix = String(metric.id.dropFirst(prefix.count))
                 guard supported[suffix] != nil else { return nil }
-                return .init(id: base + "." + suffix, visible: metric.visible, onDemand: metric.onDemand,
-                             pinned: metric.pinned)
+                return .init(
+                    id: base + "." + suffix,
+                    visible: metric.visible,
+                    onDemand: metric.onDemand,
+                    pinned: metric.pinned,
+                    onDemandOnEnable: metric.onDemandOnEnable == true ? true : nil,
+                    explicitlyEnabled: metric.explicitlyEnabled == true ? true : nil
+                )
             }
             return .init(id: base, enabled: provider.enabled, menuBarVisible: provider.menuBarVisible,
                          metrics: metrics)
@@ -142,8 +148,14 @@ enum PortableLayoutProfile {
                     continue
                 }
                 if metric.pinned && !descriptor.pinnable { skipped += 1 }
-                metrics.append(.init(id: localID, visible: metric.visible, onDemand: metric.onDemand,
-                                     pinned: metric.pinned && descriptor.pinnable))
+                metrics.append(.init(
+                    id: localID,
+                    visible: metric.visible,
+                    onDemand: metric.onDemand,
+                    pinned: metric.pinned && descriptor.pinnable,
+                    onDemandOnEnable: metric.onDemandOnEnable,
+                    explicitlyEnabled: metric.explicitlyEnabled
+                ))
             }
             providers.append(.init(id: id, enabled: provider.enabled, menuBarVisible: provider.menuBarVisible,
                                    metrics: metrics))

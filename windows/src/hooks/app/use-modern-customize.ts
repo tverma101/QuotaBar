@@ -2,13 +2,38 @@ import { useRef } from "react"
 import {
   defaultCustomizationPins,
   defaultCustomizationSettings,
+  defaultTrayLinesForProvider,
 } from "@/lib/customization"
+import { mergePreservedIds, reorderSubsetPreservingRest } from "@/lib/customization-client"
 import { metricIdPrefix, parseMetricId } from "@/lib/metric-id"
 import { buildMetricDescriptors } from "@/lib/metric-registry"
-import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
+import { EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout"
 import type { PluginSettings } from "@/lib/settings"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
+
+function cloneLayoutState(state: ModernLayoutState): ModernLayoutState {
+  return {
+    placedMetricIds: [...state.placedMetricIds],
+    providerOrder: [...state.providerOrder],
+    metricOrderByProvider: Object.fromEntries(
+      Object.entries(state.metricOrderByProvider).map(([k, v]) => [k, [...v]]),
+    ),
+    pinnedMetricIds: [...state.pinnedMetricIds],
+    trayFocusProviderId: state.trayFocusProviderId,
+    onDemandOverrides: { ...state.onDemandOverrides },
+    expandedProviderIds: [...(state.expandedProviderIds ?? [])],
+    hiddenTrayProviderIds: [...(state.hiddenTrayProviderIds ?? [])],
+    suppressCodexTray: Boolean(state.suppressCodexTray),
+    initialized: state.initialized,
+  }
+}
+
+function cloneTrayLines(trayLines: Record<string, string[]> | undefined): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(trayLines ?? {}).map(([k, v]) => [k, [...v]]),
+  )
+}
 
 export type PluginCustomization = Partial<Pick<PluginSettings, "order" | "disabled" | "trayLines">>
 
@@ -56,12 +81,15 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
   function reorder(order: string[], applyOrder: (ids: string[]) => void) {
     const before = pluginState().pluginSettings?.order
     if (!before) return
+    const nextOrder = reorderSubsetPreservingRest(before, order)
+    if (nextOrder.length === before.length && nextOrder.every((id, i) => id === before[i])) return
+    const savedBefore = [...before]
     applyOrder(order)
     record(() => {
       const current = pluginState().pluginSettings?.order ?? []
       const known = new Set(current)
-      const restored = before.filter((id) => known.has(id))
-      apply.current({ order: [...new Set([...restored, ...current])] })
+      const restored = savedBefore.filter((id) => known.has(id))
+      apply.current({ order: mergePreservedIds(restored, current) })
     })
   }
 
@@ -112,18 +140,24 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
   }
 
   function setTrayVisible(providerId: string, visible: boolean) {
+    const wasVisible = !(layoutState().hiddenTrayProviderIds ?? []).includes(providerId)
+    if (wasVisible === visible) return
     layoutState().setTrayProviderVisible(providerId, visible)
-    record(() => layoutState().setTrayProviderVisible(providerId, !visible))
+    record(() => layoutState().setTrayProviderVisible(providerId, wasVisible))
   }
 
   function resetProvider(providerId: string) {
     const { pluginSettings, pluginsMeta } = pluginState()
     if (!pluginSettings) return
-    const beforeLayout = layoutState()
+    const beforeLayout = cloneLayoutState(layoutState())
     const previousTrayLines = pluginSettings.trayLines?.[providerId]
+      ? [...pluginSettings.trayLines[providerId]]
+      : undefined
     const prefix = metricIdPrefix(providerId)
-    const trayLines = { ...pluginSettings.trayLines }
-    delete trayLines[providerId]
+    const trayLines = cloneTrayLines(pluginSettings.trayLines)
+    const curatedDefaultLines = defaultTrayLinesForProvider(providerId, pluginSettings, pluginsMeta)
+    if (curatedDefaultLines) trayLines[providerId] = curatedDefaultLines
+    else delete trayLines[providerId]
     const defaults = buildMetricDescriptors(pluginsMeta, { ...pluginSettings, disabled: [] })
     const pins = defaultCustomizationPins(pluginSettings, defaults)
       .filter((id) => parseMetricId(id)?.pluginId === providerId)
@@ -135,7 +169,7 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
       const current = layoutState()
       const metricOrderByProvider = { ...current.metricOrderByProvider }
       if (beforeLayout.metricOrderByProvider[providerId]) {
-        metricOrderByProvider[providerId] = beforeLayout.metricOrderByProvider[providerId]
+        metricOrderByProvider[providerId] = [...beforeLayout.metricOrderByProvider[providerId]]
       } else {
         delete metricOrderByProvider[providerId]
       }
@@ -147,10 +181,16 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
       const existingPins = new Set(otherPins)
       const previousPinOrder = beforeLayout.pinnedMetricIds.filter((id) => id.startsWith(prefix) || existingPins.has(id))
       const pinnedMetricIds = [...new Set([...previousPinOrder, ...otherPins])]
-      useModernLayoutStore.setState({ metricOrderByProvider, onDemandOverrides, pinnedMetricIds, pinLimitNotice: null })
+      useModernLayoutStore.setState({
+        metricOrderByProvider,
+        onDemandOverrides,
+        pinnedMetricIds,
+        trayFocusProviderId: beforeLayout.trayFocusProviderId,
+        pinLimitNotice: null,
+      })
       void current.persist().catch((error) => console.error("Failed to save modern layout:", error))
 
-      const restoredTrayLines = { ...currentSettings.trayLines }
+      const restoredTrayLines = cloneTrayLines(currentSettings.trayLines)
       if (previousTrayLines) restoredTrayLines[providerId] = previousTrayLines
       else delete restoredTrayLines[providerId]
       apply.current({ trayLines: restoredTrayLines })
@@ -160,8 +200,11 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
   function resetAll() {
     const { pluginSettings, pluginsMeta } = pluginState()
     if (!pluginSettings) return
-    undoHistory.current = []
-    const defaults = defaultCustomizationSettings(pluginSettings, pluginsMeta.map((plugin) => plugin.id))
+    const beforeLayout = cloneLayoutState(layoutState())
+    const beforeOrder = [...pluginSettings.order]
+    const beforeDisabled = [...pluginSettings.disabled]
+    const beforeTrayLines = cloneTrayLines(pluginSettings.trayLines)
+    const defaults = defaultCustomizationSettings(pluginSettings, pluginsMeta)
     const descriptors = buildMetricDescriptors(pluginsMeta, { ...defaults, disabled: [] })
     layoutState().setFromPersisted({
       ...EMPTY_MODERN_LAYOUT,
@@ -170,6 +213,15 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
     })
     void layoutState().persist().catch((error) => console.error("Failed to save modern layout:", error))
     apply.current({ order: defaults.order, disabled: defaults.disabled, trayLines: defaults.trayLines })
+    record(() => {
+      layoutState().setFromPersisted(beforeLayout)
+      void layoutState().persist().catch((error) => console.error("Failed to save modern layout:", error))
+      apply.current({
+        order: beforeOrder,
+        disabled: beforeDisabled,
+        trayLines: beforeTrayLines,
+      })
+    })
   }
 
   return {

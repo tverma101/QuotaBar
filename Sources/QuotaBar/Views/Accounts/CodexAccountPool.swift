@@ -33,7 +33,8 @@ enum CodexAccountPool {
         poolIDs: [String],
         displayNames: [String: String],
         dataStore: WidgetDataStore,
-        isMetricEnabled: (String) -> Bool
+        isMetricEnabled: (String) -> Bool,
+        maskAccountNames: Bool = AccountNamePrivacySetting.isBlurEnabled()
     ) -> [PooledAccountQuota] {
         poolIDs.enumerated().map { index, id in
             let snapshot = dataStore.dashboardSnapshot(for: id).value
@@ -44,6 +45,7 @@ enum CodexAccountPool {
                 return false
             } ?? []
             let name = accountName(for: id, index: index, displayNames: displayNames, dataStore: dataStore)
+            let noticeName = maskAccountNames ? "Account \(index + 1)" : name
             // A broken sign-in must not hide behind stale cached meters, so its notice always shows.
             // A transport failure asks for a retry, never a browser sign-in: signing in again can't
             // fix a network error.
@@ -52,8 +54,8 @@ enum CodexAccountPool {
             let home = dataStore.codexReloginHome(for: id)
             let hasActivity = home.map { CodexReloginRunner.shared.hasActivity(home: $0) } ?? false
             let notice = liveError
-                ?? (requiresBrowser ? "\(name) needs to sign in again." : snapshot?.warning)
-                ?? (hasActivity ? "Checking \(name)'s sign-in…" : meters.isEmpty ? "\(name): no limits read yet." : nil)
+                ?? (requiresBrowser ? "\(noticeName) needs to sign in again." : snapshot?.warning)
+                ?? (hasActivity ? "Checking \(noticeName)'s sign-in…" : meters.isEmpty ? "\(noticeName): no limits read yet." : nil)
             let actionable = requiresBrowser || liveError != nil || snapshot?.warning != nil || hasActivity
             let metricID = resetMetricID(for: id)
             let credits = isMetricEnabled(metricID) ? dataStore.dashboardResetCredits(for: id) : nil

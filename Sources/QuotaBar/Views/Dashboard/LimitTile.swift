@@ -11,10 +11,40 @@ struct LimitTile: View {
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
+    struct PaceLine: Equatable {
+        let text: String
+        let severity: WidgetData.MeterSeverity?
+        let showsFlame: Bool
+    }
+
     /// Whether a metric reads as a tile. Rows that carry live sessions or several lines of detail keep
     /// their full width.
-    static func fits(_ data: WidgetData) -> Bool {
+    nonisolated static func fits(_ data: WidgetData) -> Bool {
         data.isBounded && data.activeSessions.isEmpty && data.visibleBoundedDetail()?.contains("\n") != true
+    }
+
+    /// Compact pace line shown below the bar: critical and warning verdicts always show so a
+    /// running-out, spent, or close-to-limit meter never hides its warning; healthy pace shows only
+    /// when Always Show Pacing is on.
+    nonisolated static func paceLine(
+        for data: WidgetData,
+        state: WidgetData.MeterState? = nil,
+        now: Date = Date()
+    ) -> PaceLine? {
+        let resolved = state ?? data.meterState(now: now)
+        switch resolved {
+        case .spent:
+            return PaceLine(text: "Limit reached", severity: .critical, showsFlame: true)
+        case .runningOut(let eta, _):
+            return PaceLine(text: eta ?? resolved.tooltip ?? "Will reach limit", severity: .critical, showsFlame: true)
+        case .closeToLimit(let spare, _):
+            return PaceLine(text: spare, severity: .warning, showsFlame: false)
+        case .healthy:
+            guard data.alwaysShowPacing, let pace = resolved.tooltip else { return nil }
+            return PaceLine(text: pace, severity: nil, showsFlame: false)
+        case .level, .noData:
+            return nil
+        }
     }
 
     var body: some View {
@@ -35,14 +65,22 @@ struct LimitTile: View {
                 value(state)
             }
             bar(state)
-            if data.alwaysShowPacing, case .healthy = state, let pace = state.tooltip {
-                Text(pace)
-                    .font(.system(size: density.supportingPointSize - 1.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if let pace = Self.paceLine(for: data, state: state) {
+                HStack(spacing: 3) {
+                    if pace.showsFlame {
+                        Image(systemName: "flame.fill")
+                            .font(.system(size: density.supportingPointSize - 2))
+                            .accessibilityHidden(true)
+                    }
+                    Text(pace.text)
+                        .font(.system(size: density.supportingPointSize - 1.5,
+                                      weight: pace.severity != nil ? .medium : .regular))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(pace.severity.map(Theme.meterFill) ?? AnyShapeStyle(.secondary))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle().inset(by: -3))
         .onTapGesture { if data.hasResetLabel() { onToggleResetDisplay?() } }
         .hoverTooltip { Self.details(for: data).joined(separator: "\n") }

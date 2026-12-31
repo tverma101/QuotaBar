@@ -1,0 +1,69 @@
+{
+  "name": "identity migration transfers all provider and metric customization fields from bare family to scoped account",
+  "method": "customizationMigrateIdentities",
+  "input": {
+    "state": {
+      "visibleMetricIds": ["codex.session", "codex.weekly"],
+      "providerOrder": ["claude", "codex", "cursor"],
+      "metricOrderByProvider": {
+        "codex": ["codex.weekly", "codex.session"]
+      },
+      "pinnedMetricIds": ["codex.weekly"],
+      "onDemandMetricIds": ["codex.spark"],
+      "expandOnEnableIds": ["codex.credits"],
+      "expandedProviderIds": ["codex"],
+      "explicitlyEnabledMetricIds": ["codex.weekly"],
+      "hiddenMenuBarProviderIds": ["codex"],
+      "disabledProviderIds": [],
+      "trayFocusProviderId": "codex",
+      "costFocusedProviderIds": ["codex"],
+      "excludedRetainedHistoryIds": ["codex"],
+      "snoozeExcludedProviderIds": ["codex"]
+    },
+    "transitions": [
+      { "from": "codex", "to": "codex@0000000a", "kind": "move" }
+    ],
+    "metricSeparator": "dot",
+    "maxPinsPerProvider": 2
+  },
+  "expected": {
+    "state": {
+      "visibleMetricIds": ["codex@0000000a.session", "codex@0000000a.weekly"],
+      "providerOrder": ["claude", "codex@0000000a", "cursor"],
+      "metricOrderByProvider": {
+        "codex@0000000a": ["codex@0000000a.weekly", "codex@0000000a.session"]
+      },
+      "pinnedMetricIds": ["codex@0000000a.weekly"],
+      "onDemandMetricIds": ["codex@0000000a.spark"],
+      "onDemandOverrides": {},
+      "expandOnEnableIds": ["codex@0000000a.credits"],
+      "expandedProviderIds": ["codex@0000000a"],
+      "explicitlyEnabledMetricIds": ["codex@0000000a.weekly"],
+      "hiddenMenuBarProviderIds": ["codex@0000000a"],
+      "suppressCodexMenuBar": false,
+      "disabledProviderIds": [],
+      "trayFocusProviderId": "codex@0000000a",
+      "costFocusedProviderIds": ["codex@0000000a"],
+      "excludedRetainedHistoryIds": ["codex@0000000a"],
+      "snoozeExcludedProviderIds": ["codex@0000000a"],
+      "seededMarkers": {
+        "defaults": [],
+        "accountPins": [],
+        "accountLayouts": [],
+        "defaultPins": [],
+        "expandOnEnable": []
+      },
+      "platformExtras": {}
+    },
+    "changed": true,
+    "migratedIds": [
+      "codex->codex@0000000a",
+      "codex@0000000a.credits",
+      "codex@0000000a.session",
+      "codex@0000000a.spark",
+      "codex@0000000a.weekly",
+      "metricOrder:codex->codex@0000000a",
+      "trayFocus:codex->codex@0000000a"
+    ]
+  }
+}

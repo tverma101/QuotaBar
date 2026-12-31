@@ -1,5 +1,6 @@
 import { probeStartFailedIds } from "@/lib/probe-start-error"
 import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
+import { reorderSubsetPreservingRest } from "@/lib/customization-client"
 import { useCallback } from "react"
 import type { PluginMeta } from "@/lib/plugin-types"
 import { getEffectiveTrayLines } from "@/lib/tray-line-selection"
@@ -40,29 +41,14 @@ export function useSettingsPluginActions({
 }: UseSettingsPluginActionsArgs) {
   const handleReorder = useCallback((orderedIds: string[]) => runPluginSettingsOperation(async () => {
     const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
-      if (!pluginSettings) return
-    // orderedIds may be a subset (e.g. nav-only, excluding disabled plugins).
-    // Re-insert any missing IDs from the previous order at their original
-    // relative positions so disabled plugins are not dropped.
+    if (!pluginSettings) return
+    // orderedIds may be a subset (e.g. enabled-only, excluding disabled & dormant providers).
+    // Weave the subset back into the exact positions it previously occupied so disabled and
+    // dormant providers never get shifted or pushed to the tail.
     const savedOrder = pluginSettings.order
     const known = new Set(savedOrder)
     const currentOrderedIds = savedOrder ? orderedIds.filter((id) => known.has(id)) : orderedIds
-    const orderedSet = new Set(currentOrderedIds)
-    const missing = (savedOrder ?? []).filter((id) => !orderedSet.has(id))
-    const merged = [...currentOrderedIds]
-    for (const id of missing) {
-      const prevIdx = (savedOrder ?? []).indexOf(id)
-      // Insert after the last merged entry whose original index < prevIdx
-      let insertAt = 0 // default: prepend if id originally preceded all visible entries
-      for (let i = merged.length - 1; i >= 0; i--) {
-        const mergedPrevIdx = (savedOrder ?? []).indexOf(merged[i])
-        if (mergedPrevIdx < prevIdx) {
-          insertAt = i + 1
-          break
-        }
-      }
-      merged.splice(insertAt, 0, id)
-    }
+    const merged = savedOrder ? reorderSubsetPreservingRest(savedOrder, currentOrderedIds) : currentOrderedIds
     const nextSettings: PluginSettings = {
       ...pluginSettings,
       order: merged,

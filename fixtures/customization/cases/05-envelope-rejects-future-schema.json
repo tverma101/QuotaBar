@@ -1,0 +1,18 @@
+{
+  "name": "envelope decode rejects future schema versions loudly without destroying payload",
+  "method": "customizationEnvelopeDecode",
+  "input": {
+    "raw": "{\"schemaVersion\":99,\"kind\":\"quotabar.customization.envelope\",\"appVersion\":\"9.0.0\",\"updatedAt\":\"2026-01-01T00:00:00Z\",\"payload\":{\"density\":\"compact\"},\"checksumSha256\":\"0000\",\"metadata\":{}}"
+  },
+  "expected": {
+    "valid": false,
+    "schemaVersion": 99,
+    "payload": null,
+    "envelope": null,
+    "unknownFields": {},
+    "error": {
+      "code": "unknownFutureSchema",
+      "message": "Envelope schemaVersion 99 is newer than supported version 1."
+    }
+  }
+}

@@ -2,20 +2,35 @@
   "settings": [
     "theme", "panel-style", "shadow-color", "density", "time-format", "reduce-animations",
     "show-usage-as", "reset-times", "always-show-pacing", "show-turned-off-providers",
-    "show-total-spend", "spend-focus", "first-period", "middle-period", "last-period"
+    "show-provider-breakdown", "show-total-spend", "spend-focus",
+    "first-period", "middle-period", "last-period"
   ],
   "providers": {
     "claude": {
       "session": "Session",
       "weekly": "Weekly",
       "fable": "Fable",
-      "sonnet": "Sonnet"
+      "sonnet": "Sonnet",
+      "design": "Claude Design",
+      "extra": "Extra usage spent",
+      "rateLimitResets": "Rate Limit Resets",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
     },
     "codex": {
       "session": "Session",
       "weekly": "Weekly",
       "spark": "Spark",
-      "sparkWeekly": "Spark Weekly"
+      "sparkWeekly": "Spark Weekly",
+      "reviews": "Reviews",
+      "credits": "Credits",
+      "rateLimitResets": "Rate Limit Resets",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
     },
     "cursor": {
       "usage": "Total usage",
@@ -24,12 +39,111 @@
       "grokBot": "Grok Bot usage",
       "onDemand": "On-demand",
       "requests": "Requests",
-      "credits": "Credits"
+      "credits": "Credits",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
     },
     "devin": {
       "daily": "Daily quota",
       "weekly": "Weekly quota",
-      "extra": "Extra usage balance"
+      "extra": "Extra usage balance",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
+    },
+    "antigravity": {
+      "geminiPro": "Session",
+      "geminiWeekly": "Weekly",
+      "argonWeekly": "Argon Weekly",
+      "claude": "Session — Claude and GPT Models",
+      "claudeWeekly": "Weekly — Claude and GPT Models",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
+    },
+    "copilot": {
+      "premium": "Credits",
+      "extra": "Extra Usage",
+      "orgCredits": "Org Credits",
+      "orgSpend": "Org Spend",
+      "chat": "Chat",
+      "completions": "Completions"
+    },
+    "factory": {
+      "session": "Session",
+      "weekly": "Weekly",
+      "monthly": "Monthly",
+      "standard": "Standard",
+      "premium": "Premium"
+    },
+    "grok": {
+      "weekly": "Weekly limit",
+      "payAsYouGo": "Pay as you go",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
+    },
+    "hermes": {
+      "today": "Today",
+      "thisweek": "This Week",
+      "thismonth": "This Month",
+      "trend": "Usage Trend"
+    },
+    "muse": {
+      "session": "Session",
+      "weekly": "Weekly",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
+    },
+    "opencode": {
+      "session": "Session",
+      "weekly": "Weekly",
+      "monthly": "Monthly",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
+    },
+    "openrouter": {
+      "credits": "Credits",
+      "balance": "Balance",
+      "today": "Today",
+      "week": "This Week",
+      "month": "This Month",
+      "keyLimit": "Key Limit"
+    },
+    "zai": {
+      "session": "Session",
+      "weekly": "Weekly",
+      "weekendBuild": "Weekend Build",
+      "webSearches": "Web Searches",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
+    },
+    "freebuff": {
+      "session": "Session Pool",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "fiveDay": "5-Day",
+      "monthly": "Monthly",
+      "premiumSessions": "Premium Sessions",
+      "freePremiumSessions": "Free Premium Sessions",
+      "freebucksDaily": "Daily Hours",
+      "freebucksBalance": "Hours Balance",
+      "monthlySpend": "Monthly Spend",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
     }
   }
 }

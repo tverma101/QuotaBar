@@ -52,8 +52,14 @@ struct CustomizeProviderDetailView: View {
             .animation(Motion.spring, value: layout.expandedMetricIDs)
             .onChange(of: providerID) { _, _ in activeMetricID = nil }
         } else {
-            // Unknown provider — L1 only lists known providers, so this is unreachable in practice.
-            EmptyView()
+            SettingsSection("Provider Unavailable") {
+                SettingsCaption("This provider or account is no longer registered. Return to Customize to choose another provider.")
+                SettingsDivider()
+                SettingsActionButton("Back to Customize") {
+                    _ = withAnimation(Motion.modeSwitch) { layout.navigateBack() }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -86,14 +92,14 @@ struct CustomizeProviderDetailView: View {
                 set: { container.enablement.setEnabled($0, for: providerID) }
             ))
             if !container.enablement.isEnabled(providerID),
-               container.dataStore.snapshots[providerID] != nil
+               ProviderUsageVisibility.hasSavedDailyUsage(container.dataStore.snapshots[providerID]?.usageHistory)
                    || container.dataStore.excludedRetainedHistoryIDs.contains(providerID) {
                 SettingsDivider()
                 SettingsToggleRow("Show Saved Usage", isOn: Binding(
                     get: { !container.dataStore.excludedRetainedHistoryIDs.contains(providerID) },
                     set: { container.dataStore.setTurnedOffUsageIncluded($0, for: providerID) }
                 ))
-                SettingsCaption("Turn this off to hide this provider’s saved usage from the dashboard, Total Spend and History. Nothing is deleted. Turning the provider back on always shows its live usage.")
+                SettingsCaption("Turn this off to hide this provider’s saved usage from Total Spend and History. Nothing is deleted. Turning the provider back on always shows its live usage.")
                 if !layout.showsDisabledProviderUsage {
                     SettingsCaption("Show Turned-Off Providers in Settings → Usage & Spend is off. This preference applies when that setting is on.")
                 }
@@ -112,12 +118,16 @@ struct CustomizeProviderDetailView: View {
                 set: { layout.setMenuBarProviderVisible($0, for: providerID) }
             ))
             .disabled(isSuppressed)
-            if isSuppressed {
+            if !layout.showsMenuBarUsage {
+                SettingsCaption("Menu bar usage is turned off in Settings → Menu Bar Metrics. Your visibility and stars are saved.")
+            } else if isSuppressed {
                 SettingsCaption("All Codex accounts are hidden in Settings → Menu Bar Metrics. This account’s visibility and stars are saved.")
             } else if isVisible && !container.enablement.isEnabled(providerID) {
                 SettingsCaption("Enable this provider to show its stars in the menu bar.")
             } else if isVisible && pinned.isEmpty {
                 SettingsCaption("Star up to \(LayoutStore.maxPinsPerProvider) metrics below to show them here.")
+            } else if isVisible && pinned.count >= LayoutStore.maxPinsPerProvider {
+                SettingsCaption("\(pinned.count) of \(LayoutStore.maxPinsPerProvider) stars used. Unstar a metric below to star another.")
             }
             SettingsDivider()
             DisclosureGroup {
@@ -167,15 +177,30 @@ struct CustomizeProviderDetailView: View {
     }
 
     private func metricSections(_ group: ProviderMetrics) -> some View {
-        VStack(alignment: .leading, spacing: density.sectionSpacing) {
+        let hasEnabledAlwaysVisible = group.alwaysShownMetrics.contains { layout.isMetricEnabled($0.id) }
+        let hasEnabledOnDemand = group.expandedMetrics.contains { layout.isMetricEnabled($0.id) }
+        let promotesOnDemand = !hasEnabledAlwaysVisible && hasEnabledOnDemand
+        return VStack(alignment: .leading, spacing: density.sectionSpacing) {
             metricSection("Always Visible", metrics: group.alwaysShownMetrics, providerID: group.provider.id)
-            metricSection("On Demand", metrics: group.expandedMetrics, providerID: group.provider.id)
+            metricSection(
+                "On Demand",
+                metrics: group.expandedMetrics,
+                providerID: group.provider.id,
+                footerCaption: promotesOnDemand
+                    ? "At least one metric stays visible on the dashboard card. Enable an Always Visible metric above to tuck these behind the expand caret."
+                    : nil
+            )
         }
     }
 
     // MARK: - Metric sections
 
-    private func metricSection(_ title: String, metrics: [WidgetDescriptor], providerID: String) -> some View {
+    private func metricSection(
+        _ title: String,
+        metrics: [WidgetDescriptor],
+        providerID: String,
+        footerCaption: String? = nil
+    ) -> some View {
         VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
             Text(title)
                 .microLabel()
@@ -188,6 +213,10 @@ struct CustomizeProviderDetailView: View {
                     ForEach(metrics, id: \.id) { metric in
                         metricRow(metric, in: providerID, alongside: metrics)
                     }
+                }
+                if let footerCaption {
+                    SettingsDivider()
+                    SettingsCaption(footerCaption)
                 }
             }
             .cardSurface()

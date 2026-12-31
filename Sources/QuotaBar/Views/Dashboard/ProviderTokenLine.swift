@@ -23,7 +23,7 @@ struct ProviderTokenLine: View {
     }
 
     /// The amount in the wanted metric, or the other one when that is all the provider reports.
-    static func reading(_ data: WidgetData, focus: TotalSpendMetric) -> Reading? {
+    nonisolated static func reading(_ data: WidgetData, focus: TotalSpendMetric) -> Reading? {
         guard data.hasData else { return nil }
         func amount(_ metric: TotalSpendMetric) -> String? {
             data.selectedValues.first {
@@ -37,7 +37,7 @@ struct ProviderTokenLine: View {
     }
 
     /// Today leads when it is one of the periods; otherwise the first period with an amount.
-    static func leadIndex(in spend: [WidgetData]) -> Int? {
+    nonisolated static func leadIndex(in spend: [WidgetData]) -> Int? {
         let reported = spend.indices.filter { reading(spend[$0], focus: .tokens) != nil }
         return reported.first { spend[$0].title == "Today" } ?? reported.first
     }

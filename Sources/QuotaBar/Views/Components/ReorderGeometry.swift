@@ -271,6 +271,7 @@ func reorderTarget(
 ) -> String? {
     guard let from = orderedIDs.firstIndex(of: draggedID) else { return nil }
     let crossingThreshold = 0.20
+    let draggedFrame = frames[draggedID]
 
     for id in orderedIDs where id != draggedID {
         guard let to = orderedIDs.firstIndex(of: id),
@@ -279,8 +280,28 @@ func reorderTarget(
 
         guard frame.insetBy(dx: 0, dy: -2).contains(location) else { continue }
 
-        // Reorder only after crossing partway into the target row. This avoids the jumpy feel where a row moves
-        // as soon as the pointer barely enters a neighbor, while still feeling less delayed than the midpoint.
+        // Side-by-side limit tiles share a horizontal row; check horizontal crossing there so
+        // dragging left/right across the top or bottom edge of a neighbor still reorders cleanly.
+        if let draggedFrame {
+            let verticalOverlap = min(draggedFrame.maxY, frame.maxY) - max(draggedFrame.minY, frame.minY)
+            let minHeight = min(draggedFrame.height, frame.height)
+            if minHeight > 0, verticalOverlap > minHeight * 0.5 {
+                if frame.midX > draggedFrame.midX {
+                    return location.x >= frame.minX + frame.width * crossingThreshold ? id : nil
+                } else {
+                    return location.x <= frame.maxX - frame.width * crossingThreshold ? id : nil
+                }
+            }
+            // Different vertical rows: compare actual visual position so reordered sections (such as
+            // limits grouped ahead of full-width rows) keep the right crossing edge.
+            if frame.midY > draggedFrame.midY {
+                return location.y >= frame.minY + frame.height * crossingThreshold ? id : nil
+            } else {
+                return location.y <= frame.maxY - frame.height * crossingThreshold ? id : nil
+            }
+        }
+
+        // Fallback when the dragged item's own frame isn't recorded yet.
         if to > from {
             return location.y >= frame.minY + frame.height * crossingThreshold ? id : nil
         } else {

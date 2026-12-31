@@ -83,16 +83,16 @@ describe("modern customization", () => {
     expect(useAppPluginStore.getState().pluginSettings?.disabled).toEqual(["codex-work"])
   })
 
-  it("restores the default layout while preserving account records and labels", () => {
+  it("restores the default layout while preserving account records and labels, and is undoable", () => {
     const registered = settings()
     registered.order.push("claude-work")
     registered.providerInstances!["claude-work"] = { baseProviderId: "claude", label: "Work" }
     useAppPluginStore.getState().setPluginSettings(registered)
     const { result } = renderHook(() => useModernCustomize(apply))
     act(() => result.current.setTrayVisible("claude", false))
-    act(() => result.current.resetAll())
-    act(() => result.current.undo())
+    expect(useModernLayoutStore.getState().hiddenTrayProviderIds).toEqual(["claude"])
 
+    act(() => result.current.resetAll())
     expect(useAppPluginStore.getState().pluginSettings).toEqual({
       ...registered,
       order: ["claude", "claude-work", "codex", "codex-work", "copilot"],
@@ -101,13 +101,79 @@ describe("modern customization", () => {
     })
     expect(useModernLayoutStore.getState().hiddenTrayProviderIds).toEqual([])
     expect(useModernLayoutStore.getState().pinnedMetricIds).toContain(work)
+
+    // Reset All is undoable so an accidental click can be recovered immediately.
+    act(() => result.current.undo())
+    expect(useAppPluginStore.getState().pluginSettings).toEqual(registered)
+    expect(useModernLayoutStore.getState().hiddenTrayProviderIds).toEqual(["claude"])
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([session])
   })
 
-  it("preserves a disabled provider's tray pins through descriptor reconciliation", () => {
+  it("applies curated catalog defaults on provider reset while leaving tray visibility untouched (matching macOS)", () => {
+    const claudeWithSonnet: PluginMeta = {
+      id: "claude",
+      name: "Claude",
+      lines: [
+        { type: "progress", label: "Session", scope: "overview" },
+        { type: "progress", label: "Weekly", scope: "overview" },
+        { type: "progress", label: "Sonnet", scope: "overview" },
+      ],
+    }
+    useAppPluginStore.setState({
+      pluginSettings: {
+        ...settings(),
+        trayLines: { claude: ["Session", "Weekly", "Sonnet"] },
+      },
+      pluginsMeta: [claudeWithSonnet, ...plugins.slice(1)],
+    })
+    const { result } = renderHook(() => useModernCustomize(apply))
+    act(() => result.current.setTrayVisible("claude", false))
+    expect(useModernLayoutStore.getState().hiddenTrayProviderIds).toEqual(["claude"])
+
+    act(() => result.current.resetProvider("claude"))
+    // Curated catalog defaults keep Session + Weekly visible and hide default-off Sonnet;
+    // tray visibility stays untouched (matching macOS per-provider reset).
+    expect(useAppPluginStore.getState().pluginSettings?.trayLines?.claude).toEqual(["Session", "Weekly"])
+    expect(useModernLayoutStore.getState().hiddenTrayProviderIds).toEqual(["claude"])
+
+    act(() => result.current.undo())
+    expect(useAppPluginStore.getState().pluginSettings?.trayLines?.claude).toEqual(["Session", "Weekly", "Sonnet"])
+    expect(useModernLayoutStore.getState().hiddenTrayProviderIds).toEqual(["claude"])
+  })
+
+  it("preserves newly added providers in place when undoing a provider reorder", () => {
+    const { result } = renderHook(() => useModernCustomize(apply))
+    act(() => result.current.reorder(["claude", "copilot"], (subset) => {
+      const current = useAppPluginStore.getState().pluginSettings!
+      apply({ order: [subset[0], subset[1], ...current.order.filter((id) => !subset.includes(id))] })
+    }))
+    // Simulate a new provider inserted in the middle before Undo runs.
+    const mid = useAppPluginStore.getState().pluginSettings!
+    useAppPluginStore.getState().setPluginSettings({
+      ...mid,
+      order: ["claude", "zai", "copilot", "codex", "codex-work"],
+    })
+    act(() => result.current.undo())
+    expect(useAppPluginStore.getState().pluginSettings?.order).toEqual([
+      "copilot",
+      "claude",
+      "zai",
+      "codex",
+      "codex-work",
+    ])
+  })
+
+  it("preserves dormant pins through descriptor reconciliation while pruning retired IDs", () => {
+    const retiredAntigravity = metricId("antigravity", "Gemini Flash")
+    const retiredZai = metricId("zai", "Z.Code Tokens")
+    useModernLayoutStore.setState({
+      pinnedMetricIds: [session, retiredAntigravity, retiredZai],
+    })
     useModernLayoutStore.getState().syncDescriptors([], ["codex"])
     expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([session])
+    // Even without passing disabledIds, dormant pins survive transient descriptor gaps.
     useModernLayoutStore.getState().syncDescriptors([])
-    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([])
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([session])
   })
 
   it("filters every Codex account and individual hidden providers from tray input only", () => {

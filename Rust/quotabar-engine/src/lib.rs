@@ -12,6 +12,7 @@ compile_error!("Private Google access is unavailable in this public repository."
 pub mod accounting;
 pub mod context;
 pub mod cpu_budget;
+pub mod customization;
 pub mod engine;
 pub mod generation_speed;
 pub mod host;

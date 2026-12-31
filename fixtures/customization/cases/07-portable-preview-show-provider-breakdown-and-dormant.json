@@ -1,0 +1,81 @@
+{
+  "name": "portable preview supports show-provider-breakdown, preserves plan flags, and records dormant providers",
+  "method": "customizationPortablePreview",
+  "input": {
+    "document": {
+      "schema": "quotabar.layout.v1",
+      "settings": {
+        "density": "compact",
+        "show-provider-breakdown": "on",
+        "middle-period": "14 days",
+        "hide-account-names": "off"
+      },
+      "allCodexAccountsHidden": true,
+      "providers": [
+        {
+          "id": "claude",
+          "enabled": true,
+          "menuBarVisible": false,
+          "metrics": [
+            { "id": "claude.weekly", "visible": true, "onDemand": true, "pinned": true, "explicitlyEnabled": true },
+            { "id": "claude.session", "visible": false, "onDemand": false, "pinned": false, "onDemandOnEnable": true }
+          ]
+        },
+        {
+          "id": "zai",
+          "enabled": false,
+          "menuBarVisible": true,
+          "metrics": []
+        }
+      ]
+    },
+    "currentState": {},
+    "activeCatalog": {
+      "providers": [
+        {
+          "id": "claude",
+          "family": "claude",
+          "metrics": [
+            { "id": "claude.session", "pinnable": true, "hidesWhenEmpty": false, "defaultOnDemand": false },
+            { "id": "claude.weekly", "pinnable": true, "hidesWhenEmpty": false, "defaultOnDemand": false }
+          ]
+        }
+      ]
+    },
+    "platform": "macos",
+    "metricSeparator": "dot"
+  },
+  "expected": {
+    "document": {
+      "schema": "quotabar.layout.v1",
+      "settings": {
+        "density": "compact",
+        "middle-period": "14-days",
+        "show-provider-breakdown": "on"
+      },
+      "providers": [
+        {
+          "id": "claude",
+          "enabled": true,
+          "menuBarVisible": false,
+          "metrics": [
+            { "id": "claude.weekly", "visible": true, "onDemand": true, "pinned": true, "explicitlyEnabled": true },
+            { "id": "claude.session", "visible": false, "onDemand": false, "pinned": false, "onDemandOnEnable": true }
+          ]
+        }
+      ]
+    },
+    "supported": {
+      "settings": 3,
+      "providers": 1,
+      "metrics": 2
+    },
+    "skipped": 3,
+    "dormant": [
+      { "kind": "setting", "id": "hide-account-names" },
+      { "kind": "provider", "id": "zai" }
+    ],
+    "notes": [],
+    "applyFingerprint": "49a2ed962c5a4506e0f33356866593bd64b637e08389cf248d5284d33d2961d6"
+  }
+}

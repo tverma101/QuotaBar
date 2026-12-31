@@ -16,6 +16,7 @@ mod notification_windows;
 mod popover_geometry;
 mod codex_registration;
 mod codex_auto_reset;
+mod customization;
 mod generation_speed;
 mod local_http_api;
 mod log_path;
@@ -106,8 +107,12 @@ fn take_launched_by_automatic_update(app: &tauri::AppHandle) -> bool {
     if stored.is_none() {
         return false;
     }
-    store.delete(LAUNCH_HIDDEN_ONCE_STORE_KEY);
-    if let Err(error) = store.save() {
+    if let Err(error) = settings_persistence::write(
+        app,
+        vec![settings_persistence::SettingChange::Delete {
+            key: LAUNCH_HIDDEN_ONCE_STORE_KEY.to_string(),
+        }],
+    ) {
         log::warn!("launchHiddenOnce could not be cleared: {error}");
     }
     launched_by_automatic_update(stored.as_ref(), &app.package_info().version.to_string())
@@ -1745,6 +1750,16 @@ pub fn run() {
             reveal_log_in_folder,
             get_support_bundle_json,
             settings_persistence::save_settings_changes,
+            customization::customization_catalog,
+            customization::customization_reconcile,
+            customization::customization_merge_preserved_ids,
+            customization::customization_reorder_subset,
+            customization::customization_migrate_identities,
+            customization::customization_envelope_encode,
+            customization::customization_envelope_decode,
+            customization::customization_portable_parse,
+            customization::customization_portable_preview,
+            customization::customization_portable_export,
             list_usage_history,
             list_retained_usage_history,
             get_usage_insights,

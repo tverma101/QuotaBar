@@ -104,9 +104,9 @@ describe("useSettingsPluginActions", () => {
       result.current.handleReorder(["c", "a"])
     })
 
-    // "b" originally sat between "a" (idx 0) and "c" (idx 2).
-    // After nav-reorder ["c", "a"], "b" should be re-inserted after "a" → ["c", "a", "b"].
-    const expectedSettings = { order: ["c", "a", "b"], disabled: ["b"] }
+    // "b" originally sat at slot 1 between "a" (slot 0) and "c" (slot 2).
+    // After nav-reorder ["c", "a"], slot-preserving reorder keeps "b" in slot 1 → ["c", "b", "a"].
+    const expectedSettings = { order: ["c", "b", "a"], disabled: ["b"] }
     expect(setPluginSettings).toHaveBeenCalledWith(expectedSettings)
     expect(savePluginSettingsMock).toHaveBeenCalledWith(expectedSettings)
   })

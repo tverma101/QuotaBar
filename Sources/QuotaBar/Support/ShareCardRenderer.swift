@@ -75,20 +75,17 @@ enum ShareCardRenderer {
     /// rows read density via `@AppStorage`, so the saved value is swapped to `.regular` for the duration
     /// of the render and restored on exit (synchronously), keeping the exported card consistent without
     /// disturbing the live popover.
-    @discardableResult
-    static func share(
-        group: ProviderGroup,
+    /// Resolves the rows a shared card should export, matching what the dashboard shows:
+    /// active spend tiles stay included even when placed On Demand (the dashboard surfaces them on
+    /// the token line), empty spend/chart rows are excluded, and On Demand rows promote directly when
+    /// nothing sits above the fold.
+    static func visibleRows(
+        for group: ProviderGroup,
         dataStore: WidgetDataStore,
         layout: LayoutStore,
-        appearance: ColorScheme,
         history: ProviderSnapshot? = nil
-    ) -> Bool {
+    ) -> (rows: [WidgetData], expandBoundaryIndex: Int?) {
         let isExpanded = layout.isProviderExpanded(group.provider.id)
-        // Apply the same `hidesWhenEmpty` filter the dashboard applies, so the export matches what the
-        // user is looking at. It did not: a conditional row hidden on screen was still exported,
-        // rendering as an "— / No data" row in the shared PNG that is not in the screenshot the user
-        // took of their own panel. The `ShareCardView` doc comment claimed it mirrored the card.
-        // Same predicate the dashboard uses, via the same `showsRow` rule.
         let data = { (widget: PlacedWidget) -> WidgetData? in
             guard let descriptor = layout.descriptor(for: widget) else { return nil }
             if let history, descriptor.isSpendTile || descriptor.historyResource != nil {
@@ -108,25 +105,56 @@ enum ShareCardRenderer {
                 explicitlyEnabled: layout.explicitlyEnabledMetricIDs.contains(descriptor.id)
             ) && layout.showsRow(descriptor, hasData: widgetData.hasData)
         }
-        let alwaysRows = kept.alwaysShown.compactMap(data)
-        let expandedRows = kept.expanded.compactMap(data)
-        let rows = isExpanded ? alwaysRows + expandedRows : alwaysRows
-        // Every placed row can filter out (no data yet, section collapsed with nothing always
-        // shown) while the header still offered Share Screenshot. Copying then would put the
-        // "No metrics to show" placeholder on the clipboard behind a "Copied" pill — refuse
-        // the way the total-spend and history exports refuse an empty projection.
-        guard !rows.isEmpty else {
+        let isActiveRow: (PlacedWidget) -> Bool = { widget in
+            guard let descriptor = layout.descriptor(for: widget) else { return false }
+            if descriptor.isSpendTile || descriptor.sample.isChart {
+                return data(widget)?.hasData == true
+            }
+            return true
+        }
+        let isSpendWithData: (PlacedWidget) -> Bool = { widget in
+            guard let descriptor = layout.descriptor(for: widget), descriptor.isSpendTile else { return false }
+            return data(widget)?.hasData == true
+        }
+        let alwaysWidgets = kept.alwaysShown.filter(isActiveRow)
+        let expandedWidgets = kept.expanded.filter(isActiveRow)
+        if isExpanded {
+            let alwaysRows = alwaysWidgets.compactMap(data)
+            let expandedRows = expandedWidgets.compactMap(data)
+            return (alwaysRows + expandedRows, alwaysRows.isEmpty ? nil : alwaysRows.count)
+        }
+        let promotedSpend = expandedWidgets.filter(isSpendWithData)
+        let collapsedWidgets = alwaysWidgets.isEmpty ? expandedWidgets : alwaysWidgets + promotedSpend
+        return (collapsedWidgets.compactMap(data), nil)
+    }
+
+    @discardableResult
+    static func share(
+        group: ProviderGroup,
+        dataStore: WidgetDataStore,
+        layout: LayoutStore,
+        appearance: ColorScheme,
+        history: ProviderSnapshot? = nil,
+        displayProvider: Provider? = nil,
+        planOverride: String?? = nil
+    ) -> Bool {
+        let resolved = visibleRows(for: group, dataStore: dataStore, layout: layout, history: history)
+        // Every placed row can filter out (no data yet) while the header still offered Share Screenshot.
+        // Copying then would put the "No metrics to show" placeholder on the clipboard behind a "Copied"
+        // pill — refuse the way the total-spend and history exports refuse an empty projection.
+        guard !resolved.rows.isEmpty else {
             AppLog.error(.lifecycle, "share card: no visible rows to export for \(group.provider.id)")
             signalFailure()
             return false
         }
+        let plan = planOverride ?? dataStore.plan(for: group.provider.id)
         let view = ShareCardView(
-            provider: group.provider,
-            plan: dataStore.plan(for: group.provider.id),
+            provider: displayProvider ?? group.provider,
+            plan: plan,
             isOff: !layout.isProviderEnabled(group.provider.id),
-            rows: rows,
+            rows: resolved.rows,
             appearance: appearance,
-            expandBoundaryIndex: isExpanded ? alwaysRows.count : nil
+            expandBoundaryIndex: resolved.expandBoundaryIndex
         )
         return renderAndCopy(view, label: group.provider.id, layout: layout)
     }

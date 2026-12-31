@@ -82,4 +82,43 @@ final class AccountNameTextTests: XCTestCase {
         let visiblePixels = try XCTUnwrap(visible.dataProvider?.data)
         XCTAssertNotEqual(maskedPixels as Data, visiblePixels as Data)
     }
+
+    @MainActor
+    func testBareAccountNameMaskingHidesPooledLegendEmailsAndVoiceOverLabels() throws {
+        XCTAssertEqual(
+            AccountNameText.accessibleName("alice@example.com", maskEnabled: true, masksEntireText: true, maskedLabel: "Account 1"),
+            "Account 1"
+        )
+        XCTAssertEqual(
+            AccountNameText.accessibleName("alice@example.com", maskEnabled: false, masksEntireText: true, maskedLabel: "Account 1"),
+            "alice@example.com"
+        )
+
+        let suite = "QuotaBarTests.BareAccountNameText.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        func render(masked: Bool) throws -> CGImage {
+            defaults.set(masked, forKey: AccountNamePrivacySetting.key)
+            let renderer = ImageRenderer(
+                content: AccountNameText(
+                    text: "alice@example.com",
+                    interactiveReveal: false,
+                    masksEntireText: true,
+                    maskedAccessibilityLabel: "Account 1"
+                )
+                .defaultAppStorage(defaults)
+            )
+            return try XCTUnwrap(renderer.cgImage)
+        }
+
+        let masked = try render(masked: true)
+        let visible = try render(masked: false)
+        XCTAssertLessThanOrEqual(abs(masked.width - visible.width), 2)
+        XCTAssertEqual(masked.height, visible.height)
+        XCTAssertNotEqual(
+            try XCTUnwrap(masked.dataProvider?.data) as Data,
+            try XCTUnwrap(visible.dataProvider?.data) as Data
+        )
+    }
 }

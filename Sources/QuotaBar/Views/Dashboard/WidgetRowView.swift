@@ -584,7 +584,7 @@ struct WidgetRowView: View {
             onPinChange: followsHover ? { pinned in modelHover.setPinned(pinned) } : nil,
             claim: (allowsLiveActions ? (providerID.flatMap { codexResetClaimRouter?.service(for: $0) }
                 ?? (providerID == nil ? codexResetClaim : nil)) : nil).map { service in
-                { expiry, redeemRequestID in
+                { @Sendable expiry, redeemRequestID in
                     await service.claim(creditExpiringAt: expiry, redeemRequestID: redeemRequestID)
                 }
             },

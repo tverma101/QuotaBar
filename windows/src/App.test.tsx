@@ -272,12 +272,15 @@ import { App } from "@/App"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
+import { useSettingsSaveStore } from "@/stores/settings-save-store"
 
 describe("App", () => {
   beforeEach(() => {
     useAppUiStore.getState().resetState()
     useAppPluginStore.getState().resetState()
     useAppPreferencesStore.getState().resetState()
+    useSettingsSaveStore.getState().setFailed(false)
+    useSettingsSaveStore.getState().setLoadFailed(false)
 
     state.probeHandlers = null
     state.invokeMock.mockReset()

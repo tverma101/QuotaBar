@@ -103,7 +103,7 @@ struct UsageSparkline: View {
 
     private var bars: some View {
         let points = shown
-        let maxValue = max(showsCost ? 0.01 : 1, points.map(\.value).max() ?? 1)
+        let maxValue = points.map(\.value).max().flatMap { $0 > 0 ? $0 : nil } ?? 1
         // The bars use the shared analysis accent, distinct from quota severity, so the trend reads as
         // part of the activity visual language in both appearances.
         return HStack(alignment: .bottom, spacing: 1) {
@@ -133,9 +133,10 @@ struct UsageSparkline: View {
 
     private var accessibilityLabel: String {
         let points = shown
-        guard let peak = points.max(by: { $0.value < $1.value }),
-              let first = points.first, let last = points.last else { return data.title }
-        return "\(data.title): \(points.count) days, \(first.label) to \(last.label), peak \(peak.readout)."
+        guard let first = points.first, let last = points.last else { return data.title }
+        let peak = points.filter { $0.value > 0 }.max(by: { $0.value < $1.value })
+        let peakText = peak.map { "peak \($0.readout)" } ?? "peak none"
+        return "\(data.title): \(points.count) days, \(first.label) to \(last.label), \(peakText)."
     }
 }
 

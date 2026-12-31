@@ -77,14 +77,12 @@ extension LayoutStore {
     /// provider's metrics kept in the provider's custom metric order. Drives the grouped dashboard list; providers with
     /// no visible metric are dropped so the dashboard only shows groups that have something to show.
     ///
-    /// With `showsDisabledProviderUsage` on (the default) a turned-off provider keeps its group too, so
-    /// its last-known rows stay readable. It is still excluded from refresh, the menu bar, and
-    /// notifications, which read the enablement-filtered collections (`visiblePlaced`, `pinnedGroups`).
-    /// The dashboard drops turned-off groups that never refreshed; every registered provider has placed
-    /// metrics, so without that check the list would fill with empty cards.
+    /// Turned-off providers are never shown as dashboard cards — turning a provider off in Customize
+    /// removes its card immediately. `showsDisabledProviderUsage` keeps their saved usage in Total Spend
+    /// and Usage History instead.
     var displayGroups: [ProviderGroup] {
         derived(\.displayGroups) {
-            groups(from: showsDisabledProviderUsage ? placed : visiblePlaced)
+            groups(from: visiblePlaced)
         }
     }
 
@@ -201,7 +199,8 @@ extension LayoutStore {
 
     /// Reorder whole providers when `dragged`'s header is dropped onto `target`'s. Bundled providers
     /// (combined Codex accounts) move together; see `ProviderBundles`. Works on the currently
-    /// shown (enabled) provider order; disabled providers keep their relative tail position.
+    /// shown (enabled) provider order while preserving disabled and dormant providers at their exact
+    /// relative positions in `providerOrder`.
     /// Returns whether the order actually changed — the drag gestures key haptics off it.
     @discardableResult
     func reorderProvider(dragged: String, target: String) -> Bool {
@@ -209,8 +208,14 @@ extension LayoutStore {
             let shown = customizeGroups.map(\.provider.id)
             guard let next = ProviderBundles.reordered(shown, dragged: dragged, target: target,
                                                        key: providerBundleKey) else { return false }
-            let rest = orderedProviderIDs().filter { !next.contains($0) }
-            providerOrder = next + rest
+            let baseFull = LayoutOrdering.mergingPreservedIDs(
+                into: orderedProviderIDs(),
+                previous: providerOrder
+            )
+            providerOrder = LayoutOrdering.reorderingSubsetPreservingRest(
+                fullOrder: baseFull,
+                reorderedSubset: next
+            )
             persistProviderOrder()
             syncPlacedOrder()
             return true
@@ -223,7 +228,7 @@ extension LayoutStore {
         recordingUndoStep {
             guard let next = ProviderBundles.reordered(orderedProviderIDs(), dragged: dragged, target: target,
                                                        key: bundleKey ?? providerBundleKey) else { return false }
-            providerOrder = next
+            providerOrder = LayoutOrdering.mergingPreservedIDs(into: next, previous: providerOrder)
             persistProviderOrder()
             syncPlacedOrder()
             return true
@@ -324,8 +329,8 @@ extension LayoutStore {
         let desiredExpanded = Set(expanded)
         let previousAlwaysShown = validIDs.filter { !expandedMetricIDs.contains($0) && !desiredExpanded.contains($0) }
         let previousExpanded = validIDs.filter { expandedMetricIDs.contains($0) && !desiredAlwaysShown.contains($0) }
-        alwaysShown = Self.mergingMissingMetrics(into: alwaysShown, previous: previousAlwaysShown)
-        expanded = Self.mergingMissingMetrics(into: expanded, previous: previousExpanded)
+        alwaysShown = LayoutOrdering.mergingPreservedIDs(into: alwaysShown, previous: previousAlwaysShown)
+        expanded = LayoutOrdering.mergingPreservedIDs(into: expanded, previous: previousExpanded)
 
         let nextOrder = alwaysShown + expanded
         let providerExpanded = Set(expanded)
@@ -350,42 +355,6 @@ extension LayoutStore {
         if consumedExpandOnEnable { persistExpandOnEnable() }
         syncPlacedOrder()
         return true
-    }
-
-    private static func mergingMissingMetrics(into ordered: [String], previous: [String]) -> [String] {
-        let orderedSet = Set(ordered)
-        var result: [String] = []
-        var emitted = Set<String>()
-        var orderedIndex = ordered.startIndex
-
-        func emitDesiredRows(through id: String) {
-            while orderedIndex < ordered.endIndex {
-                let next = ordered[orderedIndex]
-                orderedIndex = ordered.index(after: orderedIndex)
-                if emitted.insert(next).inserted {
-                    result.append(next)
-                }
-                if next == id { break }
-            }
-        }
-
-        for id in previous {
-            if orderedSet.contains(id) {
-                emitDesiredRows(through: id)
-            } else if emitted.insert(id).inserted {
-                result.append(id)
-            }
-        }
-
-        while orderedIndex < ordered.endIndex {
-            let next = ordered[orderedIndex]
-            orderedIndex = ordered.index(after: orderedIndex)
-            if emitted.insert(next).inserted {
-                result.append(next)
-            }
-        }
-
-        return result
     }
 
     /// Pure reorder: remove `dragged`, reinsert it adjacent to `target` (after it when moving down, before

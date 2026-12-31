@@ -45,10 +45,10 @@ struct APIKeysSection: View {
                     editorBlock
                 }
             }
+            // Clip the recessed editor block to the card's interior shape before `cardSurface()` so
+            // square/Offset frames and drop shadows are never clipped to rounded corners.
+            .clipToCardSurface()
             .cardSurface()
-            // Clip the recessed editor block to the card's rounded corners so its flush rectangle
-            // background can't poke out of the card's rounded bottom.
-            .clipShape(Theme.cardShape)
         }
         .onAppear { status = provider.apiKeyStatus }
     }

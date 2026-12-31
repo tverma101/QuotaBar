@@ -13,24 +13,42 @@ final class ProviderUsageVisibilityTests: XCTestCase {
         ProviderGroup(provider: provider(id), alwaysShownWidgets: [], expandedWidgets: [])
     }
 
-    func testDashboardGroupsKeepATurnedOffProviderOnlyWithASnapshot() {
+    func testDashboardGroupsAlwaysHideTurnedOffProviders() {
         let groups = [group("claude"), group("zai")]
 
-        func shown(_ setting: Bool, snapshotIDs: Set<String> = ["zai"]) -> [String] {
-            ProviderUsageVisibility.dashboardGroups(
-                groups,
-                showsDisabledProviderUsage: setting,
-                isProviderEnabled: { $0 == "claude" },
-                hasSnapshot: { snapshotIDs.contains($0) }
-            ).map(\.provider.id)
-        }
+        let shown = ProviderUsageVisibility.dashboardGroups(
+            groups,
+            isProviderEnabled: { $0 == "claude" }
+        ).map(\.provider.id)
 
-        XCTAssertEqual(shown(true), ["claude", "zai"])
-        XCTAssertEqual(shown(false), ["claude"], "off restores the enabled-only dashboard")
-        XCTAssertEqual(
-            shown(true, snapshotIDs: []), ["claude"],
-            "a turned-off provider that never refreshed stays hidden"
+        XCTAssertEqual(shown, ["claude"], "turning a provider off always removes its dashboard card")
+    }
+
+    func testDashboardCardsFilterDisabledPoolCodexAndFoldClaudeHistory() {
+        let codex1 = ProviderGroup(
+            provider: Provider(id: "codex", displayName: "Codex — first@example.com", icon: .providerMark("codex")),
+            alwaysShownWidgets: [], expandedWidgets: []
         )
+        let codex2 = ProviderGroup(
+            provider: Provider(id: "codex@2", displayName: "Codex — second@example.com", icon: .providerMark("codex")),
+            alwaysShownWidgets: [], expandedWidgets: []
+        )
+        let claudeMain = group("claude")
+        let claudeHistory = group("claude@hist")
+        let zai = group("zai")
+
+        let cards = ProviderUsageVisibility.dashboardCards(
+            from: [claudeMain, claudeHistory, codex1, codex2, zai],
+            combinesCodexAccounts: true,
+            isProviderEnabled: { $0 != "zai" },
+            isClaudeHistoryOnly: { $0 == "claude@hist" },
+            hasVisibleHistoryRow: { $0.id == "claude" }
+        )
+
+        XCTAssertEqual(cards.map(\.id), ["claude", "codex"])
+        XCTAssertEqual(cards[0].additionalClaudeHistoryIDs, ["claude@hist"])
+        XCTAssertEqual(cards[1].codexPoolIDs, ["codex", "codex@2"])
+        XCTAssertEqual(cards[1].displayProvider.displayName, "Codex")
     }
 
     func testDormantSpendProvidersFollowTheSettingAndKeepRetainedHistory() {
@@ -75,10 +93,9 @@ final class ProviderUsageVisibilityTests: XCTestCase {
         let enabled: (String) -> Bool = { $0 == "claude" }
         XCTAssertEqual(
             ProviderUsageVisibility.dashboardGroups(
-                ids.map(group), showsDisabledProviderUsage: true,
-                excludedSavedUsageIDs: excluded, isProviderEnabled: enabled, hasSnapshot: { _ in true }
+                ids.map(group), isProviderEnabled: enabled
             ).map(\.id),
-            ["claude", "zai"]
+            ["claude"]
         )
         XCTAssertEqual(
             ProviderUsageVisibility.historyProviderIDs(
@@ -104,11 +121,10 @@ final class ProviderUsageVisibilityTests: XCTestCase {
         )
         XCTAssertEqual(
             ProviderUsageVisibility.dashboardGroups(
-                ids.map(group), showsDisabledProviderUsage: true,
-                excludedSavedUsageIDs: excluded, isProviderEnabled: { _ in true }, hasSnapshot: { _ in false }
+                ids.map(group), isProviderEnabled: { _ in true }
             ).map(\.id),
             ids,
-            "restoring a provider to enabled ignores its dormant preference immediately"
+            "restoring a provider to enabled returns its dashboard card immediately"
         )
     }
 

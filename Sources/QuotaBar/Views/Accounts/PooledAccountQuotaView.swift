@@ -17,6 +17,7 @@ struct PooledAccountQuotaView: View {
     var iconID = "codex"
     @Binding var isExpanded: Bool
     @State private var selectedResetProviderID: String?
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let displayMode: WidgetDisplayMode
     let resetDisplayMode: ResetDisplayMode
 
@@ -29,8 +30,9 @@ struct PooledAccountQuotaView: View {
                 resetCreditsStrip
                 ForEach(accounts.filter { $0.notice != nil }) { account in
                     if let providerID = account.reauthProviderID, let notice = account.notice {
-                        CodexSignInRow(providerID: providerID, accountName: account.name, notice: notice,
-                                       requiresBrowser: account.reauthRequiresBrowser)
+                        CodexSignInRow(providerID: providerID, accountName: account.name,
+                                       maskedAccountName: "Account \(account.id)",
+                                       notice: notice, requiresBrowser: account.reauthRequiresBrowser)
                     } else if let notice = account.notice {
                         Text(notice)
                             .font(.caption2)
@@ -104,7 +106,8 @@ struct PooledAccountQuotaView: View {
                         .padding(.horizontal, 4)
                         .frame(minHeight: 22)
                         .contentShape(Rectangle())
-                        .background(Color.secondary.opacity(selected ? 0.22 : 0.10), in: RoundedRectangle(cornerRadius: 4))
+                        .background(Color.secondary.opacity(selected ? 0.22 : 0.10),
+                                    in: panelStyle.shape(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Account \(account.id): \(data.resetCreditCount) reset credits available")
