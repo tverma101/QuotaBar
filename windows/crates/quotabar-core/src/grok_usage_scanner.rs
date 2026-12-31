@@ -5,7 +5,7 @@ use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, since_from_compact,
-    warn_unreadable_usage_file, usage_scan_file_token,
+    warn_unreadable_usage_file, usage_file_fingerprint, usage_scan_file_token_with_fingerprint,
     usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
@@ -100,11 +100,16 @@ fn scan_since(
     if files.is_empty() {
         return None;
     }
+    let fingerprinted: Vec<_> = files
+        .iter()
+        .filter(|file| !file_mtime_before(&file.mtime, since))
+        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
+        .collect();
     let result_key = usage_scan_result_key(
         since,
         pricing.revision(),
-        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
-            usage_scan_file_token(&file.path, file.size, file.mtime)
+        fingerprinted.iter().map(|(file, fingerprint)| {
+            usage_scan_file_token_with_fingerprint(&file.path, file.size, file.mtime, *fingerprint)
         }),
     );
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
@@ -119,11 +124,15 @@ fn scan_since(
             })
         });
         let mut scanned_paths = HashSet::new();
-        for file in &files {
+        for (file, fingerprint) in &fingerprinted {
             scanned_paths.insert(file.path.to_string_lossy().to_string());
-            let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
-                parse_file(&file.path)
-            });
+            let file_entries = cache.get_or_parse_with_fingerprint(
+                &file.path,
+                file.size,
+                file.mtime,
+                *fingerprint,
+                || parse_file(&file.path),
+            );
             cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
