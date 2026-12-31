@@ -24,6 +24,7 @@ Today / Yesterday / Last 30 Days are computed **locally** from completed Grok CL
 
 ## Troubleshooting
 
+- **Tokens show but limits are missing** — on Windows, the card gives the reason, such as "Grok not logged in". Local token counts do not need a login; run `grok login` to bring limits back.
 - **"Session expired" / auth errors** — run `grok login` again, then refresh.
 - **"Grok billing request failed"** — check your connection and refresh later. A temporary network or server error while rotating a token does not by itself mean you need to sign in again.
 - **"QuotaBar couldn't read Grok CLI credentials"** — check that `~/.grok/auth.json` is readable by your Mac account, then refresh.

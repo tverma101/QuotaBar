@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Windows
+
+- Say why limits are missing when Grok is signed out but still shows local tokens.
+
 ## v0.7.11
 
 This update fixes missing and stale usage in the Windows app.
@@ -17,6 +23,7 @@ This update fixes missing and stale usage in the Windows app.
 - Scale the cost chart for days under a dollar, and keep recorded $0 days. [#243](https://github.com/tverma101/QuotaBar/pull/243)
 - Count a resumed Cursor chat's earlier text only once, say when settings cannot be saved, and explain a Codex sign-in kept in its encrypted store. [#328](https://github.com/tverma101/QuotaBar/pull/328)
 - Diagnose a problem with your own coding agent: **Copy Agent Prompt** in Settings, or `quotabar-cli triage`. [Guide](docs/triage.md)
+- **Breaking for scripts:** the local API's `/v1/usage` text lines now use `modelBreakdown`, `statusDot`, `expiryTooltip` and `resetCreditExpiries` instead of the snake_case names. `/v1/limits` is unchanged. [Details](docs/local-http-api.md#legacy-usage-response-shape)
 
 ## v0.7.10-beta.6
 

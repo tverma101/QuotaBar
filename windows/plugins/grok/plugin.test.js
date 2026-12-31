@@ -695,7 +695,7 @@ describe("grok plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("HTTP 412")
   })
 
-  it("shows local spend when auth is missing", async () => {
+  it("shows local spend and why limits are missing when auth is missing", async () => {
     const todayKey = localDayKey(new Date())
     const ctx = makeCtx()
     ctx.account = { instanceId: "grok", baseProviderId: "grok" }
@@ -706,6 +706,7 @@ describe("grok plugin", () => {
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
     expect(result.plan).toBe(null)
+    expect(result.warning).toBe("Grok not logged in. Run `grok login`.")
     expect(result.lines.find((l) => l.label === "Today").value).toContain("2K tokens")
     expect(result.lines.find((l) => l.label === "Weekly limit")).toBeUndefined()
     expect(ctx.host.http.request).not.toHaveBeenCalled()

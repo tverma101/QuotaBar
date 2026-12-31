@@ -457,14 +457,6 @@
     }))
   }
 
-  function tryLoadAuth(ctx) {
-    try {
-      return { ok: true, auth: loadAuth(ctx) }
-    } catch (e) {
-      return { ok: false, error: e }
-    }
-  }
-
   function probe(ctx) {
     const ownsHistory = ownsLocalHistory(ctx)
     const usageResult = ownsHistory ? queryGrokLogs(ctx) : { status: "no_data", data: { daily: [] } }
@@ -481,17 +473,7 @@
   }
 
   function probeAccount(ctx, ownsHistory, usageResult) {
-    const authResult = tryLoadAuth(ctx)
-    if (!authResult.ok) {
-      if (dailyHasUsage(usageResult.data && usageResult.data.daily)) {
-        const lines = []
-        appendSpendLines(lines, ctx, usageResult)
-        return { plan: null, lines }
-      }
-      throw authResult.error
-    }
-
-    const auth = authResult.auth
+    const auth = loadAuth(ctx)
     const billingResp = ctx.util.retryOnceOnAuth({
       request: (token) => fetchBillingResponse(ctx, token || auth.token),
       refresh: () => {

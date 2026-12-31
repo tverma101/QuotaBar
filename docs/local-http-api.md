@@ -175,7 +175,19 @@ contract. Codex's combined Credits UI row becomes two scalar resources: `credits
 
 Line types are `progress`, `text`, `badge`, and `barChart`. A `barChart` line carries a `points` array — one `{ label, value, valueLabel? }` per day, oldest first — plus an optional `note`; `value` is the day's token count, `valueLabel` its pre-formatted readout, and `label` a localized month/day (e.g. "Mar 25"). `fetchedAt` is when the snapshot was last fetched successfully (ISO 8601).
 
-The in-app model breakdown shown when hovering spend rows is not included in this API yet. Spend rows continue to serialize as the same `text` lines so existing local integrations keep their current shape.
+On macOS, the in-app model breakdown shown when hovering spend rows is not included in this API yet. Spend rows continue to serialize as the same `text` lines so existing local integrations keep their current shape.
+
+On Windows, `text` lines also carry the four fields below.
+
+> **Breaking change on Windows:** v0.7.11 renamed these fields on `text` lines in `/v1/usage` and
+> `/v1/usage/:id`. Scripts that read the old names need updating. `/v1/limits` is unaffected.
+>
+> | Before v0.7.11 | v0.7.11 and later |
+> | --- | --- |
+> | `model_breakdown` | `modelBreakdown` |
+> | `status_dot` | `statusDot` |
+> | `expiry_tooltip` | `expiryTooltip` |
+> | `reset_credit_expiries` | `resetCreditExpiries` |
 
 When an unknown model makes a spend row's dollar amount partial, the legacy `text` value keeps any known priced subtotal and the measured token count, and includes an additive `partial: true` marker. The same marker appears when usage is still changing, such as an active Hermes session, or when a displayed dollar or token total is a known lower bound. The value string prefixes lower bounds with `≥`; clients that do not use the marker can ignore it.
 
