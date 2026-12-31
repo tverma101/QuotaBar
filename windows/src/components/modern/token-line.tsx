@@ -1,13 +1,13 @@
 import { ArrowUpDown } from "lucide-react"
 import { SpendBreakdown } from "@/components/modern/spend-breakdown"
 import { UsageSparkline } from "@/components/usage-sparkline"
-import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import { getDateTimeFormatter, formatShortMoney } from "@/lib/locale-format"
 import type { BarChartPoint } from "@/lib/plugin-types"
 import { splitSpendText } from "@/lib/spend-text"
 import type { SpendTrendDay } from "@/lib/spend-trend"
 import { TOTAL_SPEND_METRIC_TITLE, otherMetric, type TotalSpendMetric } from "@/lib/total-spend"
 import type { WidgetData } from "@/lib/widget-data"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 
 const PERIOD: Record<string, string> = { today: "today", yesterday: "yesterday", "last 30 days": "30 days" }
 const keyOf = (data: WidgetData) => data.label.trim().toLowerCase()
@@ -27,17 +27,19 @@ function costPoints(days: SpendTrendDay[]): BarChartPoint[] {
 }
 
 /**
- * One amount beside the usage trend. Pressing the amount flips every spend figure between tokens and
- * API cost. Other periods wait in the trend's hover, or show beside the amount when there is no trend.
+ * One amount beside the usage trend. Pressing the amount flips this card between tokens and API cost. Other periods wait in the trend's hover, or show beside the amount when there is no trend.
  */
-export function TokenLine({ provider, metrics, trend, costDays = [] }: {
+export function TokenLine({ providerId, provider, metrics, trend, costDays = [] }: {
+  providerId: string
   provider: string
   metrics: WidgetData[]
   trend?: WidgetData
   /** Saved daily cost, for the trend while API cost is in focus. */
   costDays?: SpendTrendDay[]
 }) {
-  const { focus, swapFocus } = useSpendFocus()
+  const focus: TotalSpendMetric = useUsagePresentationStore((s) => s.costFocusedCards.includes(providerId)) ? "cost" : "tokens"
+  const swapCardFocus = useUsagePresentationStore((s) => s.swapCardFocus)
+  const swapFocus = () => void swapCardFocus(providerId).catch((error) => console.error("Save card focus:", error))
   const reported = metrics.flatMap((metric) => {
     const amount = amountIn(metric, focus)
     return amount ? [{ metric, ...amount, period: PERIOD[keyOf(metric)]! }] : []

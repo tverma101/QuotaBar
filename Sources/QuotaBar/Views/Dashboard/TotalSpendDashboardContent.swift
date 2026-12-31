@@ -9,7 +9,7 @@ struct TotalSpendDashboardContent: View {
     let onSwap: () -> Void
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-    @State private var isExpanded = false
+    @AppStorage(TotalSpendSetting.breakdownKey) private var isExpanded = false
 
     var body: some View {
         let palette = TotalSpendPalette.palette(for: pair)

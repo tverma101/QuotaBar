@@ -95,10 +95,11 @@ final class ProviderCardRowsTests: XCTestCase {
         let suite = "quotabar.token-line.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(TotalSpendMetric.cost.rawValue, forKey: TotalSpendSetting.metricKey)
+        defaults.set("claude", forKey: CostFocusedCards.key)
         var amount = spend("30 Days", dollars: 808.68, tokens: 9)
         amount.values[0].isLowerBound = true
         let line = ProviderTokenLine(providerName: "Claude", spend: [amount], trend: chart)
+            .environment(\.dashboardCardID, "claude")
             .environment(\.hoverTooltipsDisabled, true)
             .defaultAppStorage(defaults)
         // The narrowest the card's content gets in the 320-point panel.
@@ -108,11 +109,22 @@ final class ProviderCardRowsTests: XCTestCase {
         XCTAssertLessThanOrEqual(narrowest, 256)
     }
 
+    func testSwitchingOneCardToCostLeavesTheOthersOnTokens() {
+        var cards = CostFocusedCards()
+        cards["claude@work"] = .cost
+        cards["capy"] = .cost
+        cards["capy"] = .tokens
+        let restored = CostFocusedCards(rawValue: cards.rawValue)
+        XCTAssertEqual(restored["claude@work"], .cost)
+        XCTAssertEqual(restored["claude"], .tokens)
+        XCTAssertEqual(restored["capy"], .tokens)
+    }
+
     func testLayoutSetsNeighborsSideBySideAndEverythingElseOnItsOwnLine() {
-        func height(_ columns: [Int]) -> CGFloat {
+        func height(_ columns: [Int], ideal: CGFloat = 10) -> CGFloat {
             let view = ProviderCardLayout(inset: 10, lineSpacing: 9, runPadding: 6) {
                 ForEach(Array(columns.enumerated()), id: \.offset) { _, columns in
-                    Color.red.frame(height: 20).layoutValue(key: ProviderCardLayout.Columns.self, value: columns)
+                    Color.red.frame(idealWidth: ideal).frame(height: 20).layoutValue(key: ProviderCardLayout.Columns.self, value: columns)
                 }
             }.frame(width: 300)
             return NSHostingView(rootView: view).fittingSize.height
@@ -122,5 +134,18 @@ final class ProviderCardRowsTests: XCTestCase {
         XCTAssertEqual(height([3, 3, 3, 3]), 61)
         XCTAssertEqual(height([2, 2, 0, 1]), 84, "A full-width row ends one run and starts the next")
         XCTAssertEqual(height([]), 0)
+        XCTAssertEqual(height([3, 3, 3], ideal: 100), 61, "Limits too wide for thirds share halves")
+        XCTAssertEqual(height([2, 2, 2], ideal: 200), 90, "A name that needs the line gets it")
+    }
+
+    /// "Cursor Models" was cut short beside "Total Usage".
+    func testEverydayLimitNamesFitTwoAcross() {
+        let half: CGFloat = (256 - 14) / 2
+        for title in ["Total Usage", "Cursor Models", "Other Models", "Spark Weekly"] {
+            for showsPace in [false, true] {
+                let row = limit(title, used: 0, showsPace: showsPace)
+                XCTAssertLessThanOrEqual(NSHostingView(rootView: LimitTile(data: row.data).fixedSize()).fittingSize.width, half, title)
+            }
+        }
     }
 }

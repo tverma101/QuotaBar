@@ -1,6 +1,6 @@
 import { useMemo } from "react"
 import { useRetainedSpend } from "@/hooks/app/use-retained-spend"
-import { useSpendFocus } from "@/hooks/app/use-spend-focus"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 import { dailySpendTrend } from "@/lib/spend-trend"
 import type { PluginMeta, PluginOutput } from "@/lib/plugin-types"
 import type { DisplayMode } from "@/lib/settings"
@@ -60,15 +60,15 @@ export function WidgetGroupedList({
   onFocusProvider,
   onOpenCustomize,
 }: WidgetGroupedListProps) {
-  const { focus } = useSpendFocus()
-  const { rows } = useRetainedSpend(focus === "cost", 30)
+  const showsCost = useUsagePresentationStore((s) => groups.some((group) => s.costFocusedCards.includes(group.pluginId)))
+  const { rows } = useRetainedSpend(showsCost, 30)
   const day = nowMs === undefined ? undefined : new Date(nowMs).setHours(0, 0, 0, 0)
   const costDays = useMemo(() => {
-    if (focus !== "cost" || !rows) return null
+    if (!showsCost || !rows) return null
     const now = day === undefined ? new Date() : new Date(day)
     return new Map([...new Set(rows.map((row) => row.instanceId))]
       .map((id) => [id, dailySpendTrend(rows.filter((row) => row.instanceId === id), "cost", 30, now)]))
-  }, [focus, rows, day])
+  }, [showsCost, rows, day])
   if (groups.length === 0) {
     return (
       <GroupCard className="px-4 py-6 text-center">

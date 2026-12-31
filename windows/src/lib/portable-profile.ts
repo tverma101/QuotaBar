@@ -90,6 +90,7 @@ export function exportProfilePreferences(prefs: ProfilePreferences, usage: Profi
     "reset-times": RESET[prefs.resetTimerDisplayMode],
     "always-show-pacing": toggle(usage.alwaysShowPacing),
     "show-turned-off-providers": toggle(usage.showTurnedOffUsage),
+    "show-provider-breakdown": toggle(usage.showProviderBreakdown),
     "show-total-spend": toggle(prefs.showTotalSpend),
     "spend-focus": prefs.totalSpendMetric === "tokens" ? "tokens" : "api-cost",
   }
@@ -141,6 +142,7 @@ export function previewProfilePreferences(
   boolean("reduce-animations", value => { preferences.reduceAnimations = value })
   boolean("always-show-pacing", value => { usage.alwaysShowPacing = value })
   boolean("show-turned-off-providers", value => { usage.showTurnedOffUsage = value })
+  boolean("show-provider-breakdown", value => { usage.showProviderBreakdown = value })
   boolean("show-total-spend", value => { preferences.showTotalSpend = value })
 
   for (const slot of SPEND_PERIOD_SLOTS) {

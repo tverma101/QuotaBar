@@ -16,8 +16,8 @@ struct UsageSparkline: View {
     private let points: [MetricChartPoint]
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-    /// Tokens (`#`) or API-rate dollars (`$`), the choice every spend figure shares.
-    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendSetting.metricFallback
+    /// Tokens (`#`) or API-rate dollars (`$`), as chosen on this card.
+    @CardSpendFocus private var metric
     @Environment(\.reduceAnimations) private var reduceAnimations
     @State private var hover = HoverPopoverState()
 

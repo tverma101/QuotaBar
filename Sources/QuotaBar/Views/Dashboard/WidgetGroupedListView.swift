@@ -145,6 +145,7 @@ struct ProviderSectionView: View {
                         pooledCodex: pooledCodex, needsCodexSignIn: needsCodexSignIn, codexRequiresBrowser: codexRequiresBrowser, codexNotice: codexNotice,
                         accountQuotas: accountQuotas, accountWindows: accountWindows,
                         requestsKeychainAccess: requestsKeychainAccess)
+                .environment(\.dashboardCardID, providerID)
         }
     }
 
@@ -421,7 +422,7 @@ struct ProviderSectionView: View {
         case .tokens(let spend, let trend):
             tokenRow(spend: spend, trend: trend, providerID: providerID)
         case .limit(let entry, let columns):
-            LimitTile(data: entry.data, isInline: columns == 1,
+            LimitTile(data: entry.data,
                       onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
                       onToggleMeterStyle: { dataStore.meterStyle.toggle() })
                 .modifier(managedMetric(entry, in: providerID))

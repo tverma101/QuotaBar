@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import type { ReactNode } from "react"
 import { ChevronDown } from "lucide-react"
 import { FocusFigures } from "@/components/modern/focus-figures"
 import { ProviderGlyph } from "@/components/modern/mac-ui"
@@ -10,6 +10,7 @@ import { formatSpendAmount, type SpendAmount, type SpendRow } from "@/lib/spend-
 import type { SpendTrendDay } from "@/lib/spend-trend"
 import { TOTAL_SPEND_METRIC_TITLE, otherMetric, type TotalSpendMetric } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 
 /**
  * The dashboard's spend card: the total beside a month of daily activity, a share bar, and a strip
@@ -29,7 +30,8 @@ export function SpendTrendHero({ focus, totals, rows, trend, exact, compact, ico
   onSwap: () => void
   children?: ReactNode
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const expanded = useUsagePresentationStore((s) => s.showProviderBreakdown)
+  const setExpanded = useUsagePresentationStore((s) => s.setShowProviderBreakdown)
   const companion = otherMetric(focus)
   const label = [focus, companion].map((metric) => `${formatSpendAmount(totals[metric], metric)} ${SPEND_UNIT[metric]}`).join(", ")
   return (
@@ -63,7 +65,7 @@ export function SpendTrendHero({ focus, totals, rows, trend, exact, compact, ico
         aria-expanded={expanded}
         aria-label={expanded ? "Hide Provider Breakdown" : "Show Provider Breakdown"}
         className="flex w-full items-center gap-2 rounded-[4px] text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => setExpanded((open) => !open)}
+        onClick={() => void setExpanded(!expanded).catch((error) => console.error("Save Show Provider Breakdown:", error))}
       >
         {expanded ? (
           <span className="flex-1 font-mono text-[9.5px] font-semibold uppercase tracking-[0.9px] text-muted-foreground">By Provider</span>

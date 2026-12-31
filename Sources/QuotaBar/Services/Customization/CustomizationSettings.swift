@@ -185,6 +185,7 @@ struct CustomizationSetting {
             toggle("Show Turned-Off Providers", get: { layout.showsDisabledProviderUsage },
                    set: { layout.showsDisabledProviderUsage = $0 }),
             savedToggle("Show Total Spend", TotalSpendSetting.key, true),
+            savedToggle("Show Provider Breakdown", TotalSpendSetting.breakdownKey, false),
             saved("Spend Focus", TotalSpendSetting.metricKey, TotalSpendSetting.metricFallback, label: \.title),
             choice("Spend Period Slot", label: { slot in
                 switch slot {
@@ -197,7 +198,7 @@ struct CustomizationSetting {
             spendPeriod("First Period", \.first),
             spendPeriod("Middle Period", \.middle),
             spendPeriod("Last Period", \.last),
-            // The trend follows Spend Focus now; this name stays so older exports still open.
+            // Each card's trend follows that card now; this name stays so older exports still open.
             choice("Usage Trend Unit", profile: .previouslyPortable, label: { $0 == .tokens ? "Tokens" : "Daily Cost" },
                    get: { defaults.enumValue(forKey: TotalSpendSetting.metricKey, default: TotalSpendSetting.metricFallback) },
                    set: { defaults.set($0.rawValue, forKey: TotalSpendSetting.metricKey) }),

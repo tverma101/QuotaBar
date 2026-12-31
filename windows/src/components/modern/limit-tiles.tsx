@@ -51,27 +51,28 @@ type LimitTilesProps = {
   onToggleResetTime?: () => void
 }
 
-/** A provider's limits side by side, each a name, a percent and a bar. One limit takes a single line. */
+/** A provider's limits side by side, each a name, a percent and a bar. A line takes fewer
+ * limits when a name would be cut short, and its limits always fill it. */
 export function LimitTiles({ metrics, displayMode = "left", nowMs = Date.now(), onToggleResetTime }: LimitTilesProps) {
   const alwaysShowPacing = useUsagePresentationStore((state) => state.alwaysShowPacing)
   if (metrics.length === 0) return null
   const columns = metrics.length === 1 ? 1 : metrics.length === 2 || metrics.length === 4 || alwaysShowPacing ? 2 : 3
   return (
     <div
-      className={cn("grid gap-x-[12px] gap-y-[8px]", columns === 3 ? "grid-cols-3" : columns === 2 ? "grid-cols-2" : "grid-cols-1")}
+      className="flex flex-wrap gap-x-[12px] gap-y-[8px]"
       data-limit-tiles={columns}
     >
       {metrics.map((metric) => (
-        <LimitTile key={metric.metricId} data={metric} inline={columns === 1} displayMode={displayMode} nowMs={nowMs}
+        <LimitTile key={metric.metricId} data={metric} columns={columns} displayMode={displayMode} nowMs={nowMs}
           alwaysShowPacing={alwaysShowPacing} onToggleResetTime={onToggleResetTime} />
       ))}
     </div>
   )
 }
 
-function LimitTile({ data, inline, displayMode, nowMs, alwaysShowPacing, onToggleResetTime }: {
+function LimitTile({ data, columns, displayMode, nowMs, alwaysShowPacing, onToggleResetTime }: {
   data: WidgetData
-  inline: boolean
+  columns: number
   displayMode: DisplayMode
   nowMs: number
   alwaysShowPacing: boolean
@@ -90,7 +91,7 @@ function LimitTile({ data, inline, displayMode, nowMs, alwaysShowPacing, onToggl
     ? [data.textValue, limit, meterWarningText(state), reset].filter((part) => part != null)
     : ["No data"]
 
-  const name = <span className={cn(MONO_LABEL, "truncate", inline ? "max-w-[96px] shrink-0" : "min-w-0")}>{label}</span>
+  const name = <span className={"max-w-[215px] truncate text-[11px] font-medium leading-[14px] text-muted-foreground"}>{label}</span>
   const value = (
     <span
       className={cn("min-w-0 truncate font-semibold leading-none tabular-nums", data.format === "percent" ? "shrink-0 text-[13px]" : "text-[12px]",
@@ -111,18 +112,13 @@ function LimitTile({ data, inline, displayMode, nowMs, alwaysShowPacing, onToggl
             {...props}
             type="button"
             aria-label={`${label}: ${details.join(". ")}${canToggle ? ". Switch reset time format" : ""}`}
-            className="block w-full min-w-0 cursor-default rounded-[3px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="block min-w-max flex-1 cursor-default rounded-[3px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-metric-row="bounded"
+            style={{ flexBasis: `calc((100% - ${12 * (columns - 1)}px) / ${columns})` }}
             onClick={canToggle ? onToggleResetTime : undefined}
           >
-            {inline ? (
-              <span className="flex items-center gap-[8px]">{name}<span className="min-w-[40px] flex-1">{meter}</span>{value}</span>
-            ) : (
-              <>
-                <span className="mb-[5px] flex items-baseline justify-between gap-1.5">{name}{value}</span>
-                {meter}
-              </>
-            )}
+            <span className="mb-[3px] flex items-baseline justify-between gap-1.5">{name}{value}</span>
+            {meter}
             {pace ? <span className="mt-[4px] block truncate text-[10.5px] leading-[13px] text-muted-foreground">{pace}</span> : null}
           </button>
         )}

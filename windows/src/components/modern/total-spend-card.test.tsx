@@ -5,12 +5,13 @@ import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import { TotalSpendCard } from "./total-spend-card"
 import type { PluginOutput } from "@/lib/plugin-types"
-import { saveTotalSpendMetric, saveTotalSpendPeriods } from "@/lib/settings"
+import { saveShowProviderBreakdown, saveTotalSpendMetric, saveTotalSpendPeriods } from "@/lib/settings"
 
 vi.mock("@/lib/settings", async (original) => ({
   ...(await original<typeof import("@/lib/settings")>()),
   saveTotalSpendMetric: vi.fn(async () => {}),
   saveTotalSpendPeriods: vi.fn(async () => {}),
+  saveShowProviderBreakdown: vi.fn(async () => {}),
 }))
 
 const today = (value: string): PluginOutput => ({
@@ -38,6 +39,7 @@ it("shows cost and tokens together, swaps them on click, and opens a family's ac
   expect(screen.getByRole("heading", { name: "API Cost" })).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "Show Provider Breakdown" }))
   expect(lines()).toEqual(["Cursor$9.00300K", "Codex$3.00700K"])
+  expect(saveShowProviderBreakdown).toHaveBeenCalledWith(true)
 
   await user.click(screen.getByRole("button", { name: "$12.00 API cost, 1M tokens. Swap Focus to Tokens" }))
   expect(saveTotalSpendMetric).toHaveBeenCalledWith("tokens")

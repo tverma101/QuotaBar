@@ -13,7 +13,7 @@ struct ResolvedMetricRow: Identifiable {
 enum ProviderCardRow: Identifiable {
     /// Today's amount beside the usage trend. Always first, wherever Customize places those metrics.
     case tokens(spend: [ResolvedMetricRow], trend: ResolvedMetricRow?)
-    /// A limit in a grid of `columns`.
+    /// A limit sharing its line with up to `columns` limits, fewer when their names need the room.
     case limit(ResolvedMetricRow, columns: Int)
     case metric(ResolvedMetricRow)
     case divider
@@ -57,10 +57,11 @@ enum ProviderCardRow: Identifiable {
     }
 }
 
-/// Stacks a card's rows, setting neighboring limits side by side. One flat container rather than a grid
+/// Stacks a card's rows, setting neighboring limits side by side. A line takes fewer limits when one of them
+/// would be cut short, and its limits always fill it, so no name is truncated and no gap is left. One flat container rather than a grid
 /// inside a stack, so a limit dragged past the More line keeps its identity and its drag.
 struct ProviderCardLayout: Layout {
-    /// How many limits share a line with this one; zero is an ordinary full-width row.
+    /// The most limits that share a line with this one; zero is an ordinary full-width row.
     struct Columns: LayoutValueKey {
         static let defaultValue = 0
     }
@@ -96,10 +97,14 @@ struct ProviderCardLayout: Layout {
                 continue
             }
             let end = (frames.count..<subviews.count).first { subviews[$0][Columns.self] == 0 } ?? subviews.count
-            let tileWidth = max(0, (width - 2 * inset - columnSpacing * CGFloat(columns - 1)) / CGFloat(columns))
             y += runPadding
             while frames.count < end {
-                let line = frames.count..<min(frames.count + columns, end)
+                var count = min(columns, end - frames.count)
+                while count > 1, (0..<count).contains(where: {
+                    subviews[frames.count + $0].sizeThatFits(.unspecified).width > tileWidth(count, in: width)
+                }) { count -= 1 }
+                let tileWidth = tileWidth(count, in: width)
+                let line = frames.count..<(frames.count + count)
                 let height = line.map {
                     subviews[$0].sizeThatFits(.init(width: tileWidth, height: nil)).height
                 }.max() ?? 0
@@ -111,5 +116,9 @@ struct ProviderCardLayout: Layout {
             }
         }
         return (frames, y)
+    }
+
+    private func tileWidth(_ count: Int, in width: CGFloat) -> CGFloat {
+        max(0, (width - 2 * inset - columnSpacing * CGFloat(count - 1)) / CGFloat(count))
     }
 }

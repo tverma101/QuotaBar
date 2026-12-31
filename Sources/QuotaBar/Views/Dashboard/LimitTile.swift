@@ -6,15 +6,10 @@ import SwiftUI
 /// Clicking the percentage flips Used/Left everywhere; clicking the rest flips the reset-time format.
 struct LimitTile: View {
     let data: WidgetData
-    /// Name, bar and percentage on one line, for a provider with a single limit.
-    var isInline = false
     var onToggleResetDisplay: (() -> Void)?
     var onToggleMeterStyle: (() -> Void)?
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-
-    /// A tile in the narrowest grid is under this; anything wider is the single full-width limit.
-    static let widestStacked: CGFloat = 190
 
     /// Whether a metric reads as a tile. Rows that carry live sessions or several lines of detail keep
     /// their full width.
@@ -34,20 +29,12 @@ struct LimitTile: View {
     private var content: some View {
         let state = data.meterState()
         return VStack(alignment: .leading, spacing: 5) {
-            if isInline {
-                HStack(spacing: 10) {
-                    name
-                    bar(state)
-                    value(state)
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    name
-                    Spacer(minLength: 0)
-                    value(state)
-                }
-                bar(state)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                name
+                Spacer(minLength: 0)
+                value(state)
             }
+            bar(state)
             if data.alwaysShowPacing, case .healthy = state, let pace = state.tooltip {
                 Text(pace)
                     .font(.system(size: density.supportingPointSize - 1.5))
@@ -73,7 +60,8 @@ struct LimitTile: View {
 
     private var name: some View {
         Text(data.title)
-            .microLabel(size: 9)
+            .font(.system(size: density.supportingPointSize - 1, weight: .medium))
+            .foregroundStyle(.secondary)
             .lineLimit(1)
             .truncationMode(.tail)
     }

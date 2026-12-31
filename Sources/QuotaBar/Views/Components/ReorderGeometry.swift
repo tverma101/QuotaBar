@@ -79,7 +79,7 @@ struct ReorderLiftPreview: View {
     @ViewBuilder
     private func dashboardMetricPreview(_ data: WidgetData) -> some View {
         if LimitTile.fits(data) {
-            LimitTile(data: data, isInline: lift.sourceFrame.width > LimitTile.widestStacked)
+            LimitTile(data: data)
                 .padding(6)
                 .liftedRowSurface()
                 .padding(-6)

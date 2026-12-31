@@ -125,7 +125,7 @@ export function ProviderCard({
         ) : null}
         {spend.some((metric) => metric.textValue) ? (
           <div className="mt-[4px] px-[12px]">
-            <TokenLine provider={group.name} metrics={spend} trend={trend} costDays={costDays} />
+            <TokenLine providerId={group.pluginId} provider={group.name} metrics={spend} trend={trend} costDays={costDays} />
           </div>
         ) : null}
         {limits.length > 0 ? (

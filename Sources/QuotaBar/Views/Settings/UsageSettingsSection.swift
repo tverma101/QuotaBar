@@ -6,6 +6,7 @@ struct UsageSettingsSection: View {
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(LayoutStore.self) private var layout
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
+    @AppStorage(TotalSpendSetting.breakdownKey) private var showProviderBreakdown = false
 
     var body: some View {
         @Bindable var store = dataStore
@@ -34,6 +35,8 @@ struct UsageSettingsSection: View {
             // The dashboard's cross-provider Total Spend card; at least one enabled spend-capable
             // provider must exist, so this toggle can't conjure it up alone.
             SettingsToggleRow("Show Total Spend", isOn: $showTotalSpend)
+            SettingsToggleRow("Show Provider Breakdown", isOn: $showProviderBreakdown)
+            SettingsCaption("Lists every provider by name on the Total Spend card. Off keeps them on compact lines.")
             periodRow("First Period", selection: $store.spendPeriods.first)
             periodRow("Middle Period", selection: $store.spendPeriods.middle)
             periodRow("Last Period", selection: $store.spendPeriods.last)

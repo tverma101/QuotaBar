@@ -3,12 +3,13 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, it, vi } from "vitest"
 import { ProviderCard } from "@/components/modern/provider-card"
 import type { ProviderWidgetGroup } from "@/components/modern/widget-grouped-list"
-import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+import { saveCostFocusedCards } from "@/lib/settings"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 import { placeholderWidgetData, type WidgetData } from "@/lib/widget-data"
 
 vi.mock("@/lib/settings", async (original) => ({
   ...(await original<typeof import("@/lib/settings")>()),
-  saveTotalSpendMetric: vi.fn(async () => {}),
+  saveCostFocusedCards: vi.fn(async () => {}),
 }))
 
 const base = (label: string, bounded = false) =>
@@ -17,7 +18,7 @@ const text = (label: string, value: string): WidgetData => ({ ...base(label), lo
 const group = (over: Partial<ProviderWidgetGroup>): ProviderWidgetGroup =>
   ({ pluginId: "claude", name: "Claude", status: "ready", metrics: [], onDemandMetrics: [], ...over })
 
-beforeEach(() => useAppPreferencesStore.setState({ totalSpendMetric: "tokens" }))
+beforeEach(() => useUsagePresentationStore.setState({ costFocusedCards: [] }))
 
 it("shows one token amount, flips it to API cost, and keeps other rows behind More", async () => {
   const user = userEvent.setup()
@@ -35,6 +36,18 @@ it("shows one token amount, flips it to API cost, and keeps other rows behind Mo
   expect(screen.queryByText("12 credits")).not.toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "Show more Claude metrics" }))
   expect(screen.getByText("12 credits")).toBeInTheDocument()
+})
+
+it("flips only the card that was clicked and remembers it", async () => {
+  const user = userEvent.setup()
+  const metrics = [text("Today", "$1.10 · 2.2M tokens")]
+  const { container } = render(<>
+    <ProviderCard group={group({ metrics })} />
+    <ProviderCard group={group({ pluginId: "codex", name: "Codex", metrics })} />
+  </>)
+  await user.click(screen.getByRole("button", { name: /^Codex: 2\.2M tokens/ }))
+  expect([...container.querySelectorAll("[data-token-line]")].map((line) => line.textContent)).toEqual(["2.2Mtoday", "$1.10today"])
+  expect(saveCostFocusedCards).toHaveBeenLastCalledWith(["codex"])
 })
 
 it("shows the 30-day amount beside today when there is no trend to hold it", () => {

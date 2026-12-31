@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// The first line of a provider's card: one amount beside its usage trend. Clicking the amount flips every
-/// spend figure in the app between tokens and API cost. The other periods wait in the trend's hover, or
+/// The first line of a provider's card: one amount beside its usage trend. Clicking the amount flips this
+/// card between tokens and API cost. The other periods wait in the trend's hover, or
 /// show beside the amount when there is no trend.
 struct ProviderTokenLine: View {
     let providerName: String
     let spend: [WidgetData]
     let trend: WidgetData?
 
-    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendSetting.metricFallback
+    @CardSpendFocus private var metric
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     @Environment(\.reduceAnimations) private var reduceAnimations

@@ -13,9 +13,8 @@ final class DashboardReviewImageTests: XCTestCase {
             (Provider(id: $0.0, displayName: $0.1, icon: .providerMark($0.0)), $0.2)
         }
         let descriptors = providers.flatMap { provider, _ -> [WidgetDescriptor] in
-            [.percent(id: "\(provider.id).session", provider: provider, title: "Session"),
-             .percent(id: "\(provider.id).weekly", provider: provider, title: "Weekly"),
-             .usageTrend(provider: provider)] + WidgetDescriptor.spendTiles(provider: provider)
+            Self.limits(provider).map { .percent(id: "\(provider.id).\($0)", provider: provider, title: $0) }
+                + [.usageTrend(provider: provider)] + WidgetDescriptor.spendTiles(provider: provider)
         }
         let registry = WidgetRegistry(providers: providers.map(\.0), descriptors: descriptors)
         let layout = LayoutStore(
@@ -70,6 +69,11 @@ final class DashboardReviewImageTests: XCTestCase {
         }
     }
 
+    /// The last card has an odd number of longer names, which once left one cut short beside a gap.
+    private static func limits(_ provider: Provider) -> [String] {
+        provider.id == "grok" ? ["Total Usage", "Cursor Models", "Other Models"] : ["Session", "Weekly"]
+    }
+
     private static func snapshot(_ provider: Provider, share: Double, now: Date) -> ProviderSnapshot {
         let calendar = Calendar.current
         let daily = (0..<30).compactMap { offset -> DailyUsageEntry? in
@@ -83,12 +87,13 @@ final class DashboardReviewImageTests: XCTestCase {
             )
         }
         let series = DailyUsageSeries(daily: daily)
-        var lines: [MetricLine] = [
-            .progress(label: "Session", used: 62 * share, limit: 100, format: .percent,
-                      resetsAt: now.addingTimeInterval(2 * 3_600), periodDurationMs: 5 * 3_600_000),
-            .progress(label: "Weekly", used: 81 * share, limit: 100, format: .percent,
-                      resetsAt: now.addingTimeInterval(3 * 86_400), periodDurationMs: 7 * 86_400_000)
-        ]
+        var lines: [MetricLine] = limits(provider).enumerated().map { index, title in
+            index == 0
+                ? .progress(label: title, used: 62 * share, limit: 100, format: .percent,
+                            resetsAt: now.addingTimeInterval(2 * 3_600), periodDurationMs: 5 * 3_600_000)
+                : .progress(label: title, used: 81 * share, limit: 100, format: .percent,
+                            resetsAt: now.addingTimeInterval(3 * 86_400), periodDurationMs: 7 * 86_400_000)
+        }
         SpendTileMapper.appendTokenUsage(series, to: &lines, now: now)
         SpendTileMapper.appendUsageTrend(series, to: &lines, now: now, note: "Sample data")
         var snapshot = ProviderSnapshot.make(
