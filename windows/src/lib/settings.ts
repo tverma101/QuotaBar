@@ -187,7 +187,7 @@ export const MODERN_DENSITY_OPTIONS: { value: ModernDensity; label: string }[] =
 export const DEFAULT_SHOW_TRAY_ICON = true;
 export const DEFAULT_SHOW_TRAY_INSIGHT = true;
 export const DEFAULT_SHOW_TOTAL_SPEND = true;
-export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
+export const DEFAULT_TOTAL_SPEND_METRIC = "tokens";
 export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
 export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
 

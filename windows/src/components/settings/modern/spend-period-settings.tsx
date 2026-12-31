@@ -6,6 +6,7 @@ import {
   retainedSpendDays,
   spendPeriodFromDays,
   SPEND_PERIOD_SLOTS,
+  withSpendPeriod,
   type SpendPeriod,
   type SpendPeriodSlot,
 } from "@/lib/spend-periods"
@@ -38,7 +39,7 @@ export function SpendPeriodSettings() {
   }
 
   function setPeriod(slot: SpendPeriodSlot, period: SpendPeriod) {
-    save(current => current && { ...current, [slot]: period })
+    save(current => current && withSpendPeriod(current, slot, period))
   }
 
   return (

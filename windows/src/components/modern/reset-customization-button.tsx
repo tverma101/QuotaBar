@@ -5,9 +5,9 @@ export function ResetCustomizationButton({ onReset, providerName }: { onReset: (
   const label = providerName ? `Reset ${providerName} Customization` : "Reset All Customization"
   return (
     <AlertDialog.Root>
-      <AlertDialog.Trigger className="grid size-7 place-items-center rounded-full bg-control text-foreground/90 hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring"
+      <AlertDialog.Trigger className="modern-control grid size-7 place-items-center text-foreground/90"
         aria-label={label}>
-        <RotateCcw className="size-4" aria-hidden="true" />
+        <RotateCcw className="size-[15px]" aria-hidden="true" />
       </AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />

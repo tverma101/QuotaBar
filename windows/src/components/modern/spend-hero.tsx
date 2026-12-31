@@ -6,12 +6,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { formatSpendAmount, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
 import { TOTAL_SPEND_METRIC_TITLE, otherMetric, type TotalSpendMetric } from "@/lib/total-spend"
 
-const UNIT: Record<TotalSpendMetric, string> = { cost: "API cost", tokens: "tokens" }
+export const SPEND_UNIT: Record<TotalSpendMetric, string> = { cost: "API cost", tokens: "tokens" }
 
 /**
  * Tokens and API cost together, with one in focus: the two figures (click to swap), the caller's
- * controls, a share bar, and a line per provider with both amounts. The dashboard's spend card and
- * Usage History's top card are both this view.
+ * controls, a share bar, and a line per provider with both amounts. Usage History's top card.
  */
 export function SpendHero({
   focus,
@@ -33,7 +32,7 @@ export function SpendHero({
   children?: ReactNode
 }) {
   const companion = otherMetric(focus)
-  const label = [focus, companion].map((metric) => `${formatSpendAmount(totals[metric], metric)} ${UNIT[metric]}`).join(", ")
+  const label = [focus, companion].map((metric) => `${formatSpendAmount(totals[metric], metric)} ${SPEND_UNIT[metric]}`).join(", ")
   return (
     <div className={compact ? "space-y-[10px]" : "space-y-[12px]"}>
       <Tooltip>
@@ -42,8 +41,8 @@ export function SpendHero({
             <FocusFigures
               {...props}
               figures={[
-                { main: formatSpendAmount(totals[focus], focus), unit: UNIT[focus] },
-                { main: formatSpendAmount(totals[companion], companion), unit: UNIT[companion] },
+                { main: formatSpendAmount(totals[focus], focus), unit: SPEND_UNIT[focus] },
+                { main: formatSpendAmount(totals[companion], companion), unit: SPEND_UNIT[companion] },
               ]}
               label={`${label}. Swap Focus to ${TOTAL_SPEND_METRIC_TITLE[companion]}`}
               compact={compact}
@@ -57,12 +56,19 @@ export function SpendHero({
       </Tooltip>
       {children}
       <ShareBar slices={rows.map((row) => ({ id: row.id, color: row.color, value: row[focus]?.value ?? 0 }))} />
-      <ul className="space-y-[6px]">
-        {rows.map((row) => (
-          <LegendRow key={row.id} row={row} focus={focus} />
-        ))}
-      </ul>
+      <SpendLegend rows={rows} focus={focus} />
     </div>
+  )
+}
+
+/** One line per provider with both amounts; a provider with several accounts opens to list them. */
+export function SpendLegend({ rows, focus }: { rows: SpendRow[]; focus: TotalSpendMetric }) {
+  return (
+    <ul className="space-y-[6px]">
+      {rows.map((row) => (
+        <LegendRow key={row.id} row={row} focus={focus} />
+      ))}
+    </ul>
   )
 }
 

@@ -16,6 +16,8 @@ Multiple account cards of one provider use the format `"Family — Account"`. Ac
 
 Each provider card leads with its **Always Visible** metrics. Any metrics you've moved below the **On Demand** line are tucked away behind the in-card caret — click it to reveal them below the caret, click again to collapse. Open cards stay open across popover closes and app restarts. A provider with neither On Demand metrics nor quick links shows no caret.
 
+On Windows Modern, each card shows today's tokens beside the usage trend, then its limits side by side. Click the token number to switch every card, the top card, and Usage History between tokens and API cost. Hover the trend for daily amounts plus yesterday and 30 days, and hover a limit for its reset time. The token line stays visible even when its rows are On Demand. Other On Demand rows sit behind **More**.
+
 When you expand a card, the tucked-away metrics open below the caret as a single-column list, so each detail row keeps the full card width.
 
 A provider card can also show **quick-link buttons** pinned at the bottom of its expanded section — Status, Console, Dashboard, and the like — that open the provider's own pages in your default browser. They're part of the expander, so collapsing the caret hides them along with the tucked-away metrics. Buttons lay out up to three across, wrapping to a second row when there are more.
@@ -36,7 +38,7 @@ identifies the model. A provider's unassigned charges stay with the provider.
 
 ## Total Spend
 
-When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** and its own **Show Saved Usage** are on. The card shows **API Cost** and **Tokens** together, with one in focus. Click the two amounts to swap them. The card remembers your choice across restarts and starts on API Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. The large amount, the breakdown bar, and the order of the list follow the metric in focus. The other total sits underneath it, and each provider's line shows both amounts.
+When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** and its own **Show Saved Usage** are on. The card shows **API Cost** and **Tokens** together, with one in focus. Click the two amounts to swap them. The card remembers your choice across restarts and starts on API Cost (Tokens on Windows). The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. On Windows, you can also press the selected period to change it. Picking a period another slot already shows makes the two trade places, so none repeats. The large amount, the breakdown bar, and the order of the list follow the metric in focus. The other total sits underneath it, and each provider's line shows both amounts.
 
 Claude and Codex each get one line when several accounts contribute. Expand that line to see the account breakdown.
 

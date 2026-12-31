@@ -24,9 +24,9 @@ export function SpeedPeriodPicker({
         if (next) setDays(isCustom ? String(speedPeriodDays(period)) : "")
         setOpen(next)
       }}>
-        <Popover.Trigger className="modern-control modern-button flex h-[30px] shrink-0 items-center gap-1 px-2 text-xs"
+        <Popover.Trigger className="modern-control modern-button flex h-[26px] shrink-0 items-center gap-1 px-2 text-xs"
           aria-label={isCustom ? `Custom Period, ${period}` : "Custom Period"}>
-          {isCustom ? period : <CalendarDays className="size-4" aria-hidden />}
+          {isCustom ? period : <CalendarDays className="size-3.5" aria-hidden />}
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Positioner align="end" sideOffset={5} className="z-[90]">

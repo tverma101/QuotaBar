@@ -15,11 +15,13 @@ export function UsageHistoryView({
   nowMs,
   onOpenSettings,
   providerName,
+  iconFor,
   enabledProviders,
 }: {
   nowMs: number
   onOpenSettings: () => void
   providerName?: (id: string) => string
+  iconFor?: (id: string) => string | undefined
   enabledProviders?: { meta: { id: string } }[]
 }) {
   const showTurnedOffUsage = useUsagePresentationStore((s) => s.showTurnedOffUsage)
@@ -88,7 +90,7 @@ export function UsageHistoryView({
   }
 
   return (
-    <div className="flex flex-col gap-[14px]">
+    <div className="flex flex-col gap-[10px]">
       {failedRefresh && <p role="status" className="px-2 text-[12px] text-muted-foreground">Couldn’t refresh. Showing the previous totals.</p>}
       {activeModel && (
         <div className="mx-1 flex min-w-0 items-baseline gap-2 text-left text-[12px]">
@@ -103,7 +105,7 @@ export function UsageHistoryView({
       )}
       <HistoryTokenTimeline rows={reportRows} day={day} providerName={providerName}>
         {(rows, title, pinned) => (
-          <UsageHistoryDetails rows={rows} day={day} title={title} pinned={pinned} onModel={activeModel ? undefined : setModel} />
+          <UsageHistoryDetails rows={rows} day={day} title={title} pinned={pinned} iconFor={iconFor} onModel={activeModel ? undefined : setModel} />
         )}
       </HistoryTokenTimeline>
     </div>

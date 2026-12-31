@@ -8,12 +8,15 @@ export function FocusFigures({
   figures,
   label,
   compact,
+  dense,
   onSwap,
   ...rest
 }: {
   figures: [FocusFigure, FocusFigure]
   label: string
   compact?: boolean
+  /** The dashboard card, where a chart sits beside the figures. */
+  dense?: boolean
   onSwap: () => void
 }) {
   return (
@@ -29,24 +32,25 @@ export function FocusFigures({
           const focused = index === 0
           return (
             <span
-              key={figure.unit}
+              key={index}
               data-figure={focused ? "focused" : "companion"}
               className={cn("flex items-baseline gap-1.5 truncate leading-tight", !focused && "text-muted-foreground")}
             >
               <span
                 className={cn(
                   "tabular-nums",
-                  focused ? cn("font-light tracking-[-0.03em]", compact ? "text-[28px]" : "text-[34px]") : "text-[16px]",
+                  focused ? cn("font-light tracking-[-0.03em]", dense ? "text-[27px]" : compact ? "text-[28px]" : "text-[34px]") : dense ? "text-[12px]" : "text-[16px]",
                 )}
               >
                 {figure.main}
               </span>
-              <span className={cn("text-muted-foreground", focused ? "text-[13px]" : "text-[12px]")}>{figure.unit}</span>
+              <span className={cn("text-muted-foreground", focused && !dense ? "text-[13px]" : "text-[12px]")}>{figure.unit}</span>
+              {dense && !focused ? <ArrowUpDown className="size-3 shrink-0 self-center" strokeWidth={2} aria-hidden /> : null}
             </span>
           )
         })}
       </span>
-      <ArrowUpDown className="mb-[3px] size-3.5 shrink-0 text-muted-foreground" strokeWidth={2} aria-hidden />
+      {dense ? null : <ArrowUpDown className="mb-[3px] size-3.5 shrink-0 text-muted-foreground" strokeWidth={2} aria-hidden />}
     </button>
   )
 }

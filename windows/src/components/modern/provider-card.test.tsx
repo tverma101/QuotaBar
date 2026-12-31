@@ -1,0 +1,57 @@
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, expect, it, vi } from "vitest"
+import { ProviderCard } from "@/components/modern/provider-card"
+import type { ProviderWidgetGroup } from "@/components/modern/widget-grouped-list"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+import { placeholderWidgetData, type WidgetData } from "@/lib/widget-data"
+
+vi.mock("@/lib/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/settings")>()),
+  saveTotalSpendMetric: vi.fn(async () => {}),
+}))
+
+const base = (label: string, bounded = false) =>
+  placeholderWidgetData({ metricId: `p:${label}`, label, displayName: "Claude", bounded })
+const text = (label: string, value: string): WidgetData => ({ ...base(label), loading: false, textValue: value })
+const group = (over: Partial<ProviderWidgetGroup>): ProviderWidgetGroup =>
+  ({ pluginId: "claude", name: "Claude", status: "ready", metrics: [], onDemandMetrics: [], ...over })
+
+beforeEach(() => useAppPreferencesStore.setState({ totalSpendMetric: "tokens" }))
+
+it("shows one token amount, flips it to API cost, and keeps other rows behind More", async () => {
+  const user = userEvent.setup()
+  const { container } = render(<ProviderCard group={group({
+    metrics: [text("Session note", "fine")],
+    onDemandMetrics: [text("Today", "$68.71 · 120.6M tokens"), text("Last 30 Days", "≥$3,512.40 · 6.5B tokens"),
+      text("Credits", "12 credits"),
+      { ...base("Usage Trend"), loading: false, kind: "barChart", barChartPoints: [{ label: "Dec 30", value: 5 }] }],
+  })} />)
+  const line = () => container.querySelector("[data-token-line]")?.textContent
+  expect(line()).toBe("120.6MtodayUsage Trend")
+  expect(screen.getByRole("button", { name: /^Usage Trend/ })).toHaveAccessibleName(/30 days 6\.5B tokens/)
+  await user.click(screen.getByRole("button", { name: "Claude: 120.6M tokens today. Swap Focus to API Cost" }))
+  expect(line()).toBe("$69todayUsage Trend")
+  expect(screen.queryByText("12 credits")).not.toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Show more Claude metrics" }))
+  expect(screen.getByText("12 credits")).toBeInTheDocument()
+})
+
+it("shows the 30-day amount beside today when there is no trend to hold it", () => {
+  const { container } = render(<ProviderCard group={group({
+    metrics: [text("Today", "$1.10 · 2.2M tokens"), text("Last 30 Days", "$20.00 · 44M tokens")],
+  })} />)
+  expect(container.querySelector("[data-token-line]")?.textContent).toBe("2.2Mtoday44M 30 days")
+})
+
+it("lets the error explain missing limits instead of listing empty ones", () => {
+  render(<ProviderCard group={group({ status: "error", error: "Not logged in", metrics: [base("Session", true), base("Today")] })} />)
+  expect(screen.getByRole("alert")).toHaveTextContent("Not logged in")
+  expect(screen.queryByText("Session")).not.toBeInTheDocument()
+})
+
+it("keeps empty limits visible while a provider first loads", () => {
+  render(<ProviderCard group={group({ status: "loading", metrics: [base("Session", true)] })} />)
+  expect(screen.getByText("Session")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Session: No data" })).toHaveTextContent("—")
+})

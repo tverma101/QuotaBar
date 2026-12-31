@@ -2,7 +2,7 @@ import layoutCatalog from "../../../Sources/QuotaBar/Resources/portable_layout.j
 import { PANEL_STYLES, SHADOW_COLORS } from "@/lib/modern-appearance"
 import type { ProfilePreferences, ProfileUsagePreferences } from "@/lib/settings"
 import {
-  DEFAULT_CUSTOM_SPEND_PERIODS, SPEND_PERIOD_SLOTS, spendPeriodFromDays,
+  DEFAULT_CUSTOM_SPEND_PERIODS, SPEND_PERIOD_SLOTS, spendPeriodFromDays, uniqueSpendPeriods,
 } from "@/lib/spend-periods"
 
 export const PROFILE_SCHEMA = "quotabar.layout.v1"
@@ -157,6 +157,7 @@ export function previewProfilePreferences(
     usage.spendPeriods = { ...(usage.spendPeriods ?? currentUsage.spendPeriods ?? DEFAULT_CUSTOM_SPEND_PERIODS), [slot]: period }
     supported++
   }
+  if (usage.spendPeriods) usage.spendPeriods = uniqueSpendPeriods(usage.spendPeriods)
   if (profile.windowsDefaultSpendPeriods === true) {
     if (SPEND_PERIOD_SLOTS.some(slot => profile.settings?.[`${slot}-period`] !== undefined)) {
       throw new Error("The profile mixes fixed and custom spend periods.")

@@ -5,6 +5,10 @@
 ### Windows
 
 - Say why limits are missing when Grok is signed out but still shows local tokens.
+- Match the Mac panel in Modern: Usage, History and Speed tabs, calmer provider cards, and a spend card with a 30-day chart.
+- Click a card's token number to switch between tokens and API cost. Tokens now lead unless you chose API Cost before.
+- Start the spend card on Today, 7 Days and 30 Days. Press the selected period to change it; no period can appear twice.
+- Group Customize into Enabled and Available providers.
 
 ## v0.7.11
 

@@ -1,3 +1,4 @@
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
@@ -60,6 +61,7 @@ describe("UsageHistoryView cost copy", () => {
 
 describe("UsageHistoryView accounts", () => {
   it("shares one card between Codex accounts and opens each account's total", async () => {
+    useAppPreferencesStore.setState({ totalSpendMetric: "apiSpend" })
     const user = userEvent.setup()
     retainedRows.splice(0, retainedRows.length,
       { ...row("codex_logs", 2), instanceId: "codex", displayName: "Codex — Home" },
