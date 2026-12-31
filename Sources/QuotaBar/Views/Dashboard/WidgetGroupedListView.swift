@@ -78,6 +78,8 @@ struct ProviderSectionView: View {
 
     @State private var activeMetricID: String?
     @State private var isPoolExpanded = true
+    /// Whether this card's limit tiles read their reset times instead of their pace lines.
+    @State private var showsLimitResets = false
     @State private var isProviderQuotaPoolExpanded = true
 
     var body: some View {
@@ -372,7 +374,8 @@ struct ProviderSectionView: View {
             tokenRow(spend: spend, trend: trend, providerID: providerID)
         case .limit(let entry, let columns):
             LimitTile(data: entry.data,
-                      onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
+                      showsReset: showsLimitResets,
+                      onToggleReset: { showsLimitResets.toggle() },
                       onToggleMeterStyle: { dataStore.meterStyle.toggle() })
                 .modifier(managedMetric(entry, in: providerID, targetIDs: targetIDs))
                 .layoutValue(key: ProviderCardLayout.Columns.self, value: columns)
