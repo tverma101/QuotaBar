@@ -101,9 +101,9 @@ struct ProviderCardLayout: Layout {
             while frames.count < end {
                 var count = min(columns, end - frames.count)
                 while count > 1, (0..<count).contains(where: {
-                    subviews[frames.count + $0].sizeThatFits(.unspecified).width > tileWidth(count, in: width)
+                    subviews[frames.count + $0].sizeThatFits(.unspecified).width > widthForTiles(count, in: width)
                 }) { count -= 1 }
-                let tileWidth = tileWidth(count, in: width)
+                let tileWidth = widthForTiles(count, in: width)
                 let line = frames.count..<(frames.count + count)
                 let height = line.map {
                     subviews[$0].sizeThatFits(.init(width: tileWidth, height: nil)).height
@@ -118,7 +118,7 @@ struct ProviderCardLayout: Layout {
         return (frames, y)
     }
 
-    private func tileWidth(_ count: Int, in width: CGFloat) -> CGFloat {
+    private func widthForTiles(_ count: Int, in width: CGFloat) -> CGFloat {
         max(0, (width - 2 * inset - columnSpacing * CGFloat(count - 1)) / CGFloat(count))
     }
 }
