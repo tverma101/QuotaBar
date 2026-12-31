@@ -104,14 +104,15 @@ impl Drop for InFlight {
     }
 }
 
-/// The engine's side of a probe, with the daily rows the plugin would save to Usage History.
+/// The engine's side of a probe. Usage History keeps the larger count for a day and the engine also
+/// adds reasoning tokens, so daily rows aren't saved until both count the same (#346).
 pub(crate) fn probe(
     plugin: &LoadedPlugin,
     instance_id: &str,
     display_name: &str,
     timeout: Duration,
-) -> (PluginOutput, Option<String>) {
-    let failed = |message: String| (probe_fault_output(plugin, instance_id, display_name, message), None);
+) -> PluginOutput {
+    let failed = |message: String| probe_fault_output(plugin, instance_id, display_name, message);
     let name = &plugin.manifest.name;
     // Every provider in `PROVIDERS` reads this PC's own history, so a second account would repeat it.
     if instance_id != plugin.manifest.id {
@@ -128,27 +129,7 @@ pub(crate) fn probe(
     if snapshot.error_category == Some(ErrorCategory::Cancelled) && Instant::now() >= deadline {
         return failed(format!("probe timed out after {}s", timeout.as_secs()));
     }
-    let usage = usage_daily_payload(&snapshot, display_name);
-    (plugin_output(snapshot, instance_id, display_name, &plugin.icon_data_url), usage)
-}
-
-/// The `usageDaily.ingest` payload for the snapshot's history, or `None` without any.
-pub fn usage_daily_payload(snapshot: &ProviderSnapshot, display_name: &str) -> Option<String> {
-    let daily = &snapshot.usage_history.as_ref()?.series.daily;
-    if daily.is_empty() {
-        return None;
-    }
-    let daily: Vec<_> = daily
-        .iter()
-        .map(|day| {
-            serde_json::json!({
-                "date": day.date,
-                "totalTokens": day.total_tokens,
-                "totalCost": day.cost_usd.filter(|_| day.cost_is_complete),
-            })
-        })
-        .collect();
-    Some(serde_json::json!({ "displayName": display_name, "daily": daily }).to_string())
+    plugin_output(snapshot, instance_id, display_name, &plugin.icon_data_url)
 }
 
 /// Converts an engine snapshot to plugin output. Errors stay what they are in both: an `Error` badge.

@@ -53,13 +53,14 @@ the built-in providers are created, so their scanners use the configured locatio
 
 `windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values
 and saved credentials. `engine_bridge.rs` runs a refresh and converts the snapshot to plugin output,
-so the app, CLI and local API read it as before. `plugin.json` and the icon still describe the
+so the app, CLI and local API read it in the same shape. `plugin.json` and the icon still describe the
 provider, and one refresh uses the engine or the plugin, never both.
 
 Every provider stays on its plugin by default. To try Hermes in the engine, set
-`QUOTABAR_ENGINE_PROVIDERS=hermes` before starting the app or CLI. The value is a comma-separated list,
-limited to `PROVIDERS` in `engine_bridge.rs`. The checked input and output for each such provider is in
-`fixtures/providers/<id>/`.
+`QUOTABAR_ENGINE_PROVIDERS=hermes` before starting the app or CLI, and `HERMES_HOME` if Hermes keeps
+its data outside `~/.hermes`. The value is a comma-separated list, limited to `PROVIDERS` in
+`engine_bridge.rs`. Results from the engine aren't added to Usage History yet. The checked input and
+output for each such provider is in `fixtures/providers/<id>/`.
 
 ## What runs in Rust
 

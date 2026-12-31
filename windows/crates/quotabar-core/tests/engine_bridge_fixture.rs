@@ -6,7 +6,7 @@ use quotabar_core::plugin_engine::manifest::{LoadedPlugin, load_plugins_from_dir
 use quotabar_core::plugin_engine::runtime::{MetricLine, PluginOutput, run_probe, run_probe_with_account};
 use quotabar_core::provider_accounts::ProviderAccountContext;
 use quotabar_engine::context::{RefreshContext, Scope};
-use serde_json::{Value, json};
+use serde_json::Value;
 use serial_test::serial;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -83,11 +83,8 @@ fn hermes_history_matches_the_checked_output() {
         let mut ctx = RefreshContext::new(Scope::Full);
         ctx.now = NOW;
         let snapshot = engine_bridge::refresh("hermes", "hermes", ctx).unwrap();
-        let usage = engine_bridge::usage_daily_payload(&snapshot, "Hermes").unwrap();
-        let actual = json!({
-            "output": engine_bridge::plugin_output(snapshot, "hermes", "Hermes", "icon.svg"),
-            "usageDaily": serde_json::from_str::<Value>(&usage).unwrap(),
-        });
+        let output = engine_bridge::plugin_output(snapshot, "hermes", "Hermes", "icon.svg");
+        let actual = serde_json::to_value(output).unwrap();
         assert!(actual == expected, "{}", serde_json::to_string_pretty(&actual).unwrap());
     }
 }

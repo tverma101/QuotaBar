@@ -195,7 +195,6 @@ fn a_cancelled_refresh_returns_no_partial_result() {
 
 #[test]
 fn a_refresh_that_runs_out_of_time_says_so() {
-    let (output, usage) = probe(&hermes(), "hermes", "Hermes", Duration::ZERO);
+    let output = probe(&hermes(), "hermes", "Hermes", Duration::ZERO);
     assert_eq!(crate::limits_export::probe_error_message(&output), Some("probe timed out after 0s"));
-    assert!(usage.is_none());
 }
