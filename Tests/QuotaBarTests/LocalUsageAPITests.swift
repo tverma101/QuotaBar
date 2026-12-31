@@ -346,6 +346,71 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
         XCTAssertEqual(String(data: data, encoding: .utf8), "[]")
     }
 
+    /// Regression: a response that takes longer to build than the head timeout must still be
+    /// delivered once the complete request head arrived; the timeout guards only the head read.
+    @MainActor
+    func testSlowResponseOutlivesHeadTimeout() async throws {
+        let testPort: UInt16 = 19861
+        let server = LocalUsageServer(
+            port: testPort,
+            retryDelay: .milliseconds(25),
+            headTimeout: .milliseconds(150),
+            state: {
+                Thread.sleep(forTimeInterval: 0.35)
+                return LocalUsageAPI.State(enabledOrderedIDs: [], knownIDs: [], snapshots: [:])
+            }
+        )
+        server.start()
+        defer { server.stop() }
+        let listening = try await waitUntil { Self.accepts(port: testPort) }
+        XCTAssertTrue(listening)
+
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(testPort)/v1/usage"))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 5))
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(String(data: data, encoding: .utf8), "[]")
+    }
+
+    /// Regression: a connection that sends no request head is still closed by the head timeout.
+    @MainActor
+    func testIdleConnectionTimesOutWaitingForHead() async throws {
+        let testPort: UInt16 = 19862
+        let server = LocalUsageServer(
+            port: testPort,
+            retryDelay: .milliseconds(25),
+            headTimeout: .milliseconds(150),
+            state: {
+                LocalUsageAPI.State(enabledOrderedIDs: [], knownIDs: [], snapshots: [:])
+            }
+        )
+        server.start()
+        defer { server.stop() }
+        let listening = try await waitUntil { Self.accepts(port: testPort) }
+        XCTAssertTrue(listening)
+
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = testPort.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+        XCTAssertTrue(connected)
+        let accepted = try await waitUntil { server.activeConnectionCount == 1 }
+        XCTAssertTrue(accepted)
+        let closed = try await waitUntil { server.activeConnectionCount == 0 }
+        XCTAssertTrue(closed, "the head timeout must close idle connections")
+    }
+
     @MainActor
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
         let deadline = ContinuousClock.now + .seconds(TestLimit.hang)

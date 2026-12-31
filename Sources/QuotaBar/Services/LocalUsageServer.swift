@@ -14,12 +14,19 @@ final class LocalUsageServer {
     private static let bindRetries = 5
 
     let port: UInt16
+    private struct ActiveConnection {
+        let connection: NWConnection
+        let timeout: DispatchWorkItem
+        var headReceived = false
+    }
+
     private let retryDelay: Duration
+    private let headTimeout: DispatchTimeInterval
     private let state: @MainActor () -> LocalUsageAPI.State
     private let queue = DispatchQueue(label: "openusage.local-api")
     private var listener: NWListener?
     private var retry: Task<Void, Never>?
-    private var activeConnections: [ObjectIdentifier: (connection: NWConnection, timeout: DispatchWorkItem)] = [:]
+    private var activeConnections: [ObjectIdentifier: ActiveConnection] = [:]
 
     var activeConnectionCount: Int {
         activeConnections.count
@@ -28,10 +35,12 @@ final class LocalUsageServer {
     init(
         port: UInt16 = LocalUsageServer.port,
         retryDelay: Duration = .seconds(1),
+        headTimeout: DispatchTimeInterval = .seconds(5),
         state: @escaping @MainActor () -> LocalUsageAPI.State
     ) {
         self.port = port
         self.retryDelay = retryDelay
+        self.headTimeout = headTimeout
         self.state = state
     }
 
@@ -94,9 +103,9 @@ final class LocalUsageServer {
         retry = nil
         listener?.cancel()
         listener = nil
-        for (_, (conn, timeout)) in activeConnections {
-            timeout.cancel()
-            conn.cancel()
+        for (_, active) in activeConnections {
+            active.timeout.cancel()
+            active.connection.cancel()
         }
         activeConnections.removeAll()
     }
@@ -108,16 +117,16 @@ final class LocalUsageServer {
             return
         }
         let connID = ObjectIdentifier(connection)
-        let timeout = DispatchWorkItem { [weak self, weak connection] in
+        let timeout = DispatchWorkItem { @Sendable [weak self, weak connection] in
             Task { @MainActor in
                 guard let self, let connection else { return }
-                guard self.activeConnections[connID] != nil else { return }
+                guard let active = self.activeConnections[connID], !active.headReceived else { return }
                 AppLog.debug(.localAPI, "connection timed out waiting for request head")
                 self.finish(connection, with: nil)
             }
         }
-        activeConnections[connID] = (connection, timeout)
-        queue.asyncAfter(deadline: .now() + .seconds(5), execute: timeout)
+        activeConnections[connID] = ActiveConnection(connection: connection, timeout: timeout)
+        queue.asyncAfter(deadline: .now() + headTimeout, execute: timeout)
         receiveHead(connection, buffered: Data())
     }
 
@@ -151,9 +160,15 @@ final class LocalUsageServer {
     }
 
     private func respond(to head: String, over connection: NWConnection) {
-        // The request head is complete, so the 5-second head timeout must not cancel a large
-        // response while its JSON is still being encoded off the main actor.
-        activeConnections[ObjectIdentifier(connection)]?.timeout.cancel()
+        // The request head is complete, so the head timeout must not cancel a large response while
+        // its JSON is still being encoded off the main actor. Mark the phase before cancelling so a
+        // timeout task that was already queued on the main actor also leaves the connection alone.
+        let connID = ObjectIdentifier(connection)
+        if var active = activeConnections[connID] {
+            active.headReceived = true
+            active.timeout.cancel()
+            activeConnections[connID] = active
+        }
         guard LocalAPIAccessPolicy.allows(head, port: port) else {
             finish(connection, with: LocalUsageAPI.forbidden)
             return
@@ -190,8 +205,8 @@ final class LocalUsageServer {
 
     private func finish(_ connection: NWConnection, with response: LocalUsageAPI.Response?) {
         let connID = ObjectIdentifier(connection)
-        guard let (_, timeout) = activeConnections.removeValue(forKey: connID) else { return }
-        timeout.cancel()
+        guard let active = activeConnections.removeValue(forKey: connID) else { return }
+        active.timeout.cancel()
         if let response {
             Self.send(response, over: connection)
         } else {
