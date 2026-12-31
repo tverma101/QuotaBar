@@ -205,12 +205,26 @@ pub fn usage_scan_result_key(
 }
 
 pub fn usage_scan_file_token(path: &Path, size: u64, mtime: SystemTime) -> String {
-    format!(
-        "{}:{}:{:?}:{:x}",
-        path.to_string_lossy(),
+    usage_scan_file_token_with_fingerprint(
+        path,
         size,
         mtime,
-        usage_file_fingerprint(path, size)
+        usage_file_fingerprint(path, size),
+    )
+}
+
+/// Same token as `usage_scan_file_token`, for callers that already fingerprinted the file.
+pub fn usage_scan_file_token_with_fingerprint(
+    path: &Path,
+    size: u64,
+    mtime: SystemTime,
+    fingerprint: u64,
+) -> String {
+    format!(
+        "{}:{}:{:?}:{fingerprint:x}",
+        path.to_string_lossy(),
+        size,
+        mtime
     )
 }
 
@@ -256,7 +270,27 @@ impl<T> UsageFileCache<T> {
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
-        self.get_or_parse_cached(&path.to_string_lossy(), path, size, mtime, parse)
+        self.get_or_parse_cached(&path.to_string_lossy(), path, size, mtime, None, parse)
+    }
+
+    /// Like `get_or_parse`, when the caller already computed the file's fingerprint for its
+    /// scan-result key. Avoids a second open and sample read for every scanned file.
+    pub fn get_or_parse_with_fingerprint(
+        &mut self,
+        path: &Path,
+        size: u64,
+        mtime: SystemTime,
+        fingerprint: u64,
+        parse: impl FnOnce() -> Vec<T>,
+    ) -> Arc<Vec<T>> {
+        self.get_or_parse_cached(
+            &path.to_string_lossy(),
+            path,
+            size,
+            mtime,
+            Some(fingerprint),
+            parse,
+        )
     }
 
     /// Include any external parser inputs in `key` (for example, the default model).
@@ -268,7 +302,19 @@ impl<T> UsageFileCache<T> {
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
-        self.get_or_parse_cached(&key, path, size, mtime, parse)
+        self.get_or_parse_cached(&key, path, size, mtime, None, parse)
+    }
+
+    pub fn get_or_parse_with_key_and_fingerprint(
+        &mut self,
+        key: String,
+        path: &Path,
+        size: u64,
+        mtime: SystemTime,
+        fingerprint: u64,
+        parse: impl FnOnce() -> Vec<T>,
+    ) -> Arc<Vec<T>> {
+        self.get_or_parse_cached(&key, path, size, mtime, Some(fingerprint), parse)
     }
 
     fn get_or_parse_cached(
@@ -277,15 +323,20 @@ impl<T> UsageFileCache<T> {
         path: &Path,
         size: u64,
         mtime: SystemTime,
+        known_fingerprint: Option<u64>,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
-        let fingerprint = usage_file_fingerprint(path, size);
+        let mut fingerprint = known_fingerprint;
         if let Some(cached) = self.files.get(key) {
-            if cached.size == size && cached.mtime == mtime && cached.fingerprint == fingerprint {
-                return Arc::clone(&cached.entries);
+            if cached.size == size && cached.mtime == mtime {
+                let current = *fingerprint.get_or_insert_with(|| usage_file_fingerprint(path, size));
+                if cached.fingerprint == current {
+                    return Arc::clone(&cached.entries);
+                }
             }
             self.remove(key);
         }
+        let fingerprint = *fingerprint.get_or_insert_with(|| usage_file_fingerprint(path, size));
 
         let entries = Arc::new(parse());
         let fixed = std::mem::size_of::<CachedUsageFile<T>>()
@@ -434,6 +485,34 @@ mod tests {
         let second = cache.get_or_parse(&path, 10, mtime, || vec![2u8]);
         assert_eq!(first.as_slice(), &[1]);
         assert_eq!(second.as_slice(), &[2]);
+    }
+
+    #[test]
+    fn usage_file_cache_uses_precomputed_fingerprint_and_matching_token() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("usage.jsonl");
+        std::fs::write(&path, b"abcdefghij").unwrap();
+        let mut cache = UsageFileCache::default();
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        let fingerprint = usage_file_fingerprint(&path, 10);
+        assert_eq!(
+            usage_scan_file_token(&path, 10, mtime),
+            usage_scan_file_token_with_fingerprint(&path, 10, mtime, fingerprint)
+        );
+        let first = cache.get_or_parse_with_fingerprint(&path, 10, mtime, fingerprint, || vec![1u8]);
+        let same = cache.get_or_parse_with_fingerprint(
+            &path,
+            10,
+            mtime,
+            usage_file_fingerprint(&path, 10),
+            || panic!("unchanged fingerprint must reuse the cached parse"),
+        );
+        assert!(Arc::ptr_eq(&first, &same));
+
+        std::fs::write(&path, b"bbcdefghij").unwrap();
+        let changed = usage_file_fingerprint(&path, 10);
+        let reparsed = cache.get_or_parse_with_fingerprint(&path, 10, mtime, changed, || vec![2u8]);
+        assert_eq!(reparsed.as_slice(), &[2]);
     }
 
     #[test]

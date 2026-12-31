@@ -4,7 +4,8 @@
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime, contains_bytes, expand_tilde,
-    local_day_key_from_offset, warn_unreadable_usage_file, UsageFileCache, ScanResultCache, usage_scan_file_token, usage_scan_result_key,
+    local_day_key_from_offset, warn_unreadable_usage_file, UsageFileCache, ScanResultCache,
+    usage_file_fingerprint, usage_scan_file_token_with_fingerprint, usage_scan_result_key,
     USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
@@ -86,14 +87,19 @@ fn scan(card_id: &str, since: DateTime<Utc>, pricing: &ModelPricing) -> Option<V
     if files.is_empty() {
         return None;
     }
+    let fingerprinted: Vec<_> = files
+        .iter()
+        .filter(|file| !file_mtime_before(&file.mtime, since))
+        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
+        .collect();
     let result_key = format!(
         "{}:{}",
         card_id,
         usage_scan_result_key(
             since,
             pricing.revision(),
-            files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
-                usage_scan_file_token(&file.path, file.size, file.mtime)
+            fingerprinted.iter().map(|(file, fingerprint)| {
+                usage_scan_file_token_with_fingerprint(&file.path, file.size, file.mtime, *fingerprint)
             }),
         )
     );
@@ -110,14 +116,15 @@ fn scan(card_id: &str, since: DateTime<Utc>, pricing: &ModelPricing) -> Option<V
             })
         });
         let mut scanned_paths = HashSet::new();
-        for file in &files {
-            if file_mtime_before(&file.mtime, since) {
-                continue;
-            }
+        for (file, fingerprint) in &fingerprinted {
             scanned_paths.insert(file.path.to_string_lossy().to_string());
-            let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
-                parse_file(&file.path)
-            });
+            let file_entries = cache.get_or_parse_with_fingerprint(
+                &file.path,
+                file.size,
+                file.mtime,
+                *fingerprint,
+                || parse_file(&file.path),
+            );
             cached_entry_files.push(file_entries);
         }
         cache.finish_scan(

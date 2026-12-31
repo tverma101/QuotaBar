@@ -46,7 +46,11 @@ encoded blobs first. The [memory and SSD audit](memory-ssd-audit.md) records the
 sizes and the remaining opportunities.
 OpenCode v2 SQLite sessions keep a frozen prefix plus a bounded tail, verified by row counts, rowids,
 file identity, and `time_updated`/`time_created` aggregates; only changed tail rows are decoded.
-Cursor's usage CSV parser streams records instead of materializing the whole file. Local non-release
+Cursor's usage CSV parser streams records instead of materializing the whole file. Windows local
+usage scanners fingerprint each in-window log file once on the normal scan path and reuse that
+value for both the scan-result key and the per-file parse cache, so the fingerprint pass no longer
+opens and samples each file twice before parsing. OpenCode rechecks fingerprints when it verifies
+fresh SQLite sources after a completed scan. Local non-release
 builds and ordinary CI skip fat LTO for parallel incremental codegen; shipping builds and the
 benchmark scripts use the LTO profile.
 
