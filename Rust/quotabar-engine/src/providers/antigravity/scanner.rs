@@ -10,7 +10,9 @@ pub mod projection;
 pub(super) mod roots;
 
 use super::proto::{self, GenerationEvent, StepIdentity};
-use crate::accounting::{format_day, DailyUsageAccumulator, DayZone, LogUsageScan};
+use crate::accounting::{
+    format_day, DailyUsageAccumulator, DayZone, LogUsageScan, SAVED_TOTALS_LAYOUT,
+};
 use crate::context::CancelToken;
 use crate::host;
 use crate::pricing::{ModelPricing, TokenBreakdown};
@@ -124,6 +126,7 @@ fn whole_fold_fingerprint(
     pricing_token: &str,
 ) -> Vec<u8> {
     let mut hasher = Sha256::new();
+    hasher.update(SAVED_TOTALS_LAYOUT);
     match zone {
         DayZone::Local => {
             hasher.update([0u8]);
@@ -781,6 +784,8 @@ fn accumulate(
         true,
     );
     accumulator.record_api_estimate(day, estimate, total);
+    let timestamp = event.timestamp_seconds as f64;
+    accumulator.place_in_hour(day, timestamp, zone, total, estimate, true);
     match estimate {
         Some(cost) => accumulator.add(day, total, Some(cost), &event.model),
         None => {

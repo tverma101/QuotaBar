@@ -680,7 +680,8 @@ struct OpenCodeUsageScanner: Sendable {
                 day: day,
                 tokens: row.tokens, cost: row.cost, model: row.model,
                 tokenCountSaturated: row.tokenCountSaturated,
-                reportedCost: row.cost
+                reportedCost: row.cost,
+                at: date
             )
         }
 
@@ -1520,7 +1521,9 @@ struct OpenCodeUsageScanner: Sendable {
             if let cost {
                 accumulator.add(
                     day: day, tokens: row.tokens, cost: cost, model: row.model,
-                    tokenCountSaturated: row.tokenCountSaturated
+                    tokenCountSaturated: row.tokenCountSaturated,
+                    // A session total has one date for many hours of work.
+                    at: row.isAggregated ? nil : row.date
                 )
                 accumulator.markEstimatedCost(day: day)
                 if hasIncompleteRouterAccounting {
@@ -1539,7 +1542,9 @@ struct OpenCodeUsageScanner: Sendable {
                 }
                 accumulator.add(
                     day: day, tokens: row.tokens, cost: nil, model: row.model,
-                    tokenCountSaturated: row.tokenCountSaturated
+                    tokenCountSaturated: row.tokenCountSaturated,
+                    // A session total has one date for many hours of work.
+                    at: row.isAggregated ? nil : row.date
                 )
             }
             if row.isInProgress {

@@ -110,7 +110,8 @@ extension FreebuffDesktopUsageScanner {
                     applyLongContextRates: false
                 )
                 accumulator.add(day: day, tokens: total, cost: cost, model: model,
-                                canonical: identity?.group, costIsComplete: cost != nil)
+                                canonical: identity?.group, costIsComplete: cost != nil,
+                                at: date, calendar: calendar)
                 if let cost {
                     accumulator.markEstimatedCost(day: day)
                     accumulator.addApiEstimate(day: day, cost: cost)

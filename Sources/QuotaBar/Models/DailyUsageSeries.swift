@@ -28,6 +28,8 @@ struct DailyUsageEntry: Hashable, Sendable, Codable {
     /// True when the source token total exceeded `Int.max` and was clipped to a lower bound.
     var tokenCountSaturated: Bool
     var reportedCost: ReportedUsageCost?
+    /// The day hour by hour, kept for recent days whose source records exact times.
+    var hours: HourlyUsage?
 
     /// Named unknowns or an active session can explain a legacy gap, not an explicit mismatch.
     func hasUnexplainedCostGap(hasUnknownModels: Bool, isPartial: Bool) -> Bool {
@@ -42,7 +44,8 @@ struct DailyUsageEntry: Hashable, Sendable, Codable {
         costIsComplete: Bool = true,
         hasUnexplainedIncompleteCost: Bool? = nil,
         tokenCountSaturated: Bool? = nil,
-        reportedCost: ReportedUsageCost? = nil
+        reportedCost: ReportedUsageCost? = nil,
+        hours: HourlyUsage? = nil
     ) {
         self.date = date
         self.totalTokens = totalTokens
@@ -51,11 +54,12 @@ struct DailyUsageEntry: Hashable, Sendable, Codable {
         self.hasUnexplainedIncompleteCost = hasUnexplainedIncompleteCost
         self.tokenCountSaturated = tokenCountSaturated ?? (totalTokens == .max)
         self.reportedCost = reportedCost
+        self.hours = hours
     }
 
     private enum CodingKeys: String, CodingKey {
         case date, totalTokens, costUSD, costIsComplete, hasUnexplainedIncompleteCost, tokenCountSaturated
-        case reportedCost
+        case reportedCost, hours
     }
 
     init(from decoder: Decoder) throws {
@@ -73,6 +77,7 @@ struct DailyUsageEntry: Hashable, Sendable, Codable {
         tokenCountSaturated = try values.decodeIfPresent(Bool.self, forKey: .tokenCountSaturated)
             ?? (totalTokens == .max)
         reportedCost = try values.decodeIfPresent(ReportedUsageCost.self, forKey: .reportedCost)
+        hours = try values.decodeIfPresent(HourlyUsage.self, forKey: .hours)
     }
 }
 

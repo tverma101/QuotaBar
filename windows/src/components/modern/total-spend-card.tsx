@@ -24,7 +24,7 @@ import {
   type TotalSpendProvider,
 } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
-import { dailySpendTrend } from "@/lib/spend-trend"
+import { spendTrendBars } from "@/lib/spend-trend"
 import { spendShareCard } from "@/lib/usage-share-card"
 import { providerFamily } from "@/lib/provider-family"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
@@ -47,7 +47,7 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
   const updateSpendPeriods = useUsagePresentationStore((s) => s.updateSpendPeriods)
   const showAccountIdentity = useAppPreferencesStore((s) => s.showAccountIdentity)
   const { focus, swapFocus } = useSpendFocus()
-  // At least the 30 days the chart draws.
+  // At least the 30 days the chart draws for a single day.
   const days = Math.max(30, ...SPEND_PERIOD_SLOTS.map(slot => retainedSpendDays(periods[slot])))
   const { rows: savedRows, failed: savedFailed } = useRetainedSpend(showTotalSpend, days)
 
@@ -72,8 +72,11 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
   )
   const rows = useMemo(() => totalSpendRows(total, focus), [total, focus])
   const trend = useMemo(
-    () => dailySpendTrend(dailyRows, focus, 30, day === undefined ? new Date() : new Date(day)),
-    [dailyRows, focus, day],
+    () => {
+      const now = day === undefined ? new Date() : new Date(day)
+      return { tokens: spendTrendBars(dailyRows, "tokens", period, now), cost: spendTrendBars(dailyRows, "cost", period, now) }
+    },
+    [dailyRows, period, day],
   )
   const totals = {
     tokens: sumAmounts(rows.map((row) => row.tokens)),

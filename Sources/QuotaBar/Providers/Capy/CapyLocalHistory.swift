@@ -289,7 +289,8 @@ struct CapyLocalHistory: Sendable {
             let day = DailyUsageAccumulator.dayKey(from: date, calendar: calendar)
             let (model, price) = rates(model)
             let cost = usage.flatMap { price?.costDollars(for: $0, at: date) }
-            days.add(day: day, tokens: tokens, cost: cost, model: model, costIsComplete: cost != nil)
+            days.add(day: day, tokens: tokens, cost: cost, model: model, costIsComplete: cost != nil,
+                     at: date, calendar: calendar)
             days.recordApiEstimate(day: day, cost: cost, tokens: tokens)
             if cost != nil { days.markEstimatedCost(day: day) }
             if price == nil { days.addUnknownModel(day: day, model: model) }

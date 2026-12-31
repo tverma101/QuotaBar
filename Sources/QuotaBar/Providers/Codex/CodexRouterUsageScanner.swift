@@ -605,7 +605,9 @@ actor CodexRouterUsageScanner {
                     cost: nil,
                     model: model,
                     canonical: model,
-                    tokenCountSaturated: event.tokenCountSaturated == true
+                    tokenCountSaturated: event.tokenCountSaturated == true,
+                    at: event.timestamp,
+                    calendar: calendar
                 )
                 return
             }
@@ -662,7 +664,9 @@ actor CodexRouterUsageScanner {
                 model: model,
                 canonical: resolvedPricing.canonicalModel,
                 costIsComplete: hasCompleteCostBreakdown,
-                tokenCountSaturated: event.tokenCountSaturated == true
+                tokenCountSaturated: event.tokenCountSaturated == true,
+                at: event.timestamp,
+                calendar: calendar
             )
             if !hasCompleteCostBreakdown {
                 fold.accumulator.markCostIncomplete(
@@ -1929,7 +1933,9 @@ actor CodexRouterUsageScanner {
                     cost: nil,
                     model: event.model,
                     canonical: event.model,
-                    tokenCountSaturated: event.tokenCountSaturated == true
+                    tokenCountSaturated: event.tokenCountSaturated == true,
+                    at: event.timestamp,
+                    calendar: calendar
                 )
                 return
             }
@@ -1978,7 +1984,9 @@ actor CodexRouterUsageScanner {
                 model: event.model,
                 canonical: resolvedPricing.canonicalModel,
                 costIsComplete: hasCompleteCostBreakdown,
-                tokenCountSaturated: event.tokenCountSaturated == true
+                tokenCountSaturated: event.tokenCountSaturated == true,
+                at: event.timestamp,
+                calendar: calendar
             )
             if !hasCompleteCostBreakdown {
                 fold.accumulator.markCostIncomplete(

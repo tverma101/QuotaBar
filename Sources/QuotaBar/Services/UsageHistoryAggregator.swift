@@ -113,6 +113,7 @@ enum UsageHistoryAggregator {
         )] = [:]
         var apiEstimates: [String: Double] = [:]
         var reportedCosts = ReportedUsageCostAccumulator()
+        var hours = HourlyUsageAccumulator()
         var apiEstimateOverflowedDays: Set<String> = []
         var apiEstimateIncompleteDays: Set<String> = []
         var estimatedCostDays: Set<String> = []
@@ -166,6 +167,7 @@ enum UsageHistoryAggregator {
                 if day.totalTokens > 0, history.apiEstimateByDay?[day.date] == nil {
                     apiEstimateIncompleteDays.insert(day.date)
                 }
+                if let placed = day.hours { hours.add(day: day.date) { $0.add(placed) } }
                 days[day.date] = value
             }
             for (day, estimate) in history.apiEstimateByDay ?? [:] where includedDays.contains(day) {
@@ -219,7 +221,8 @@ enum UsageHistoryAggregator {
                     ? true
                     : (value.hasKnownIncompleteCostCause ? false : value.hasUnexplainedIncompleteCost),
                 tokenCountSaturated: value.tokenCountSaturated,
-                reportedCost: reportedCosts.byDay[date]
+                reportedCost: reportedCosts.byDay[date],
+                hours: hours.byDay[date]
             )
         }.sorted { $0.date > $1.date })
 

@@ -303,6 +303,26 @@ pub struct DailyUsageEntry {
     pub token_count_saturated: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reported_cost: Option<ReportedUsageCost>,
+    /// The day hour by hour, kept for recent days whose source records exact times.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hours: Option<HourlyUsage>,
+}
+
+/// One day's usage keyed by whole hours since the day began.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HourlyUsage {
+    pub by_hour: BTreeMap<u8, HourAmount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HourAmount {
+    pub tokens: i64,
+    #[serde(rename = "costUSD", skip_serializing_if = "Option::is_none", default)]
+    pub cost_usd: Option<f64>,
+    /// False when some of the hour's tokens have no price, so the cost is a lower bound.
+    pub cost_is_complete: bool,
 }
 
 /// Decode shape of [`DailyUsageEntry`] with the Swift decoder's legacy defaults: a persisted day
@@ -323,6 +343,8 @@ struct DailyUsageEntryWire {
     token_count_saturated: Option<bool>,
     #[serde(default)]
     reported_cost: Option<ReportedUsageCost>,
+    #[serde(default)]
+    hours: Option<HourlyUsage>,
 }
 
 impl From<DailyUsageEntryWire> for DailyUsageEntry {
@@ -337,6 +359,7 @@ impl From<DailyUsageEntryWire> for DailyUsageEntry {
             cost_usd: wire.cost_usd,
             has_unexplained_incomplete_cost: wire.has_unexplained_incomplete_cost,
             reported_cost: wire.reported_cost,
+            hours: wire.hours,
         }
     }
 }
@@ -679,6 +702,7 @@ mod tests {
             has_unexplained_incomplete_cost: None,
             token_count_saturated: false,
             reported_cost: None,
+            hours: None,
         };
         let json = serde_json::to_value(&entry).unwrap();
         assert_eq!(json["costUSD"], 1.0);

@@ -27,7 +27,7 @@ use super::gateway::is_hosted_gateway_model;
 use super::log_parse::ClaudeLineParser;
 use super::ownership::OwnershipLookup;
 use super::util::{since_date, stable_fingerprint, zone_signature};
-use crate::accounting::LogUsageScan;
+use crate::accounting::{LogUsageScan, SAVED_TOTALS_LAYOUT};
 use crate::context::CancelToken;
 use crate::host::{self, diagnostic_gate};
 use crate::pricing::ModelPricing;
@@ -683,6 +683,7 @@ impl ClaudeLogScanner {
     ) -> Vec<String> {
         vec![
             kind.to_string(),
+            SAVED_TOTALS_LAYOUT.to_string(),
             identity.to_string(),
             since.to_string(),
             zone_signature(since, now),

@@ -9,7 +9,7 @@
 use super::mapper::{compute_windows, GoWindows};
 use super::native_fold::{database_revision, DatabaseRevision, FoldCheckpoint, NativeFold};
 use crate::accounting::{
-    day_key, DailyUsageAccumulator, LogUsageScan, RowOptions, UsageHistoryWindow,
+    day_key, DailyUsageAccumulator, DayZone, LogUsageScan, RowOptions, UsageHistoryWindow,
 };
 use crate::context::CancelToken;
 use crate::host;
@@ -145,6 +145,8 @@ impl FoldState {
             self.partial_days.insert(day.clone());
         }
         if router_total.is_some() && incomplete_accounting {
+            self.accumulator
+                .place_in_hour(&day, timestamp, DayZone::Local, total, None, false);
             self.accumulator.record_api_estimate(&day, None, total);
             self.accumulator.add_with(
                 &day,
@@ -176,6 +178,11 @@ impl FoldState {
         } else {
             self.accumulator
                 .record_api_estimate(&day, api_estimate, total);
+        }
+        if !is_aggregated {
+            let complete = !incomplete_accounting && !token_count_saturated;
+            self.accumulator
+                .place_in_hour(&day, timestamp, DayZone::Local, total, cost, complete);
         }
         match cost {
             Some(cost) => {
@@ -555,6 +562,15 @@ fn fold_native_with_store(
         if row.ms / 1000.0 < since {
             continue;
         }
+        let at = row.ms / 1000.0;
+        combined_accumulator.place_in_hour(
+            &row.day,
+            at,
+            DayZone::Local,
+            row.tokens,
+            row.cost,
+            true,
+        );
         combined_accumulator.add_with(
             &row.day,
             row.tokens,

@@ -371,7 +371,8 @@ actor DevinTranscriptUsageScanner {
                 cost: estimate,
                 model: model,
                 canonical: canonical,
-                costIsComplete: estimate != nil
+                costIsComplete: estimate != nil,
+                at: entry.timestamp
             )
             if estimate != nil {
                 accumulator.markEstimatedCost(day: day)

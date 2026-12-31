@@ -237,7 +237,7 @@ enum SpendTileMapper {
         lines.append(.chart(label: "Usage Trend", points: points, note: trendNote))
     }
 
-    /// Per-day token points across the queried window (today + the previous 30 days), oldest first.
+    /// Per-day token points for the last `days` calendar days, today included, oldest first.
     /// Tokens are summed per calendar day, so two source rows that normalize to the same date (mixed
     /// formats) become one bar carrying their total rather than two bars splitting it. Idle days are
     /// zero-filled, not dropped, so the sparkline stays calendar-true: a gap shows as a short bar in
@@ -247,7 +247,8 @@ enum SpendTileMapper {
     static func trendPoints(
         _ usage: DailyUsageSeries,
         now: Date,
-        partialDays: Set<String> = []
+        partialDays: Set<String> = [],
+        days: Int = UsageHistoryWindow.totalDays
     ) -> [MetricChartPoint] {
         var tokensByDay: [String: Int] = [:]
         var saturatedDays: Set<String> = []
@@ -273,7 +274,7 @@ enum SpendTileMapper {
 
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
-        return (0..<UsageHistoryWindow.totalDays).reversed().compactMap { offset -> MetricChartPoint? in
+        return (0..<days).reversed().compactMap { offset -> MetricChartPoint? in
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
             let key = dayKey(from: day)
             let tokens = tokensByDay[key] ?? 0

@@ -59,9 +59,11 @@ extension ProviderUsageHistory {
             }
             estimatedCostDays = estimatedDays(in: scanned).union(estimatedDays(in: retained))
         }
+        let scannedDays = Dictionary(series.daily.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
+        let retainedEntries = retained.series.daily.map { $0.keepingHours(from: scannedDays[$0.date]) }
         let history = ProviderUsageHistory(
             series: DailyUsageSeries(
-                daily: (scanned.series.daily + retained.series.daily).sorted { $0.date > $1.date }
+                daily: (scanned.series.daily + retainedEntries).sorted { $0.date > $1.date }
             ),
             modelUsage: modelDays.isEmpty ? nil : ModelUsageSeries(daily: modelDays.sorted { $0.date > $1.date }),
             unknownModelsByDay: scanned.unknownModelsByDay

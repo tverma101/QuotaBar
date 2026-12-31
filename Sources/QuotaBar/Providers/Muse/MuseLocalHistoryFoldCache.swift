@@ -10,7 +10,7 @@ import Foundation
 /// token, bridge root, and next future-dated receipt timestamp, so a warm restart returns the
 /// completed `LogUsageScan` after directory discovery alone.
 enum MuseLocalHistoryFoldCache {
-    static let namespace = "muse-native-fold-v1"
+    static let namespace = "muse-native-fold-v2"
 
     struct Inputs: Codable, Equatable, Sendable {
         var since: Date

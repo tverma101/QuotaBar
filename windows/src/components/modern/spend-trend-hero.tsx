@@ -5,15 +5,14 @@ import { ProviderGlyph } from "@/components/modern/mac-ui"
 import { ShareBar } from "@/components/modern/share-bar"
 import { SpendLegend, SPEND_UNIT } from "@/components/modern/spend-hero"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { getDateTimeFormatter } from "@/lib/locale-format"
 import { formatSpendAmount, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
-import type { SpendTrendDay } from "@/lib/spend-trend"
+import { SpendTrendChart, type SpendTrendBars } from "@/components/modern/spend-trend-chart"
 import { TOTAL_SPEND_METRIC_TITLE, otherMetric, type TotalSpendMetric } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
 import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 
 /**
- * The dashboard's spend card: the total beside a month of daily activity, a share bar, and a strip
+ * The dashboard's spend card: the total beside the period's daily activity, a share bar, and a strip
  * of providers that opens into the full breakdown.
  */
 export function SpendTrendHero({ focus, totals, rows, trend, exact, compact, iconFor, onSwap, children }: {
@@ -21,8 +20,7 @@ export function SpendTrendHero({ focus, totals, rows, trend, exact, compact, ico
   totals: Record<TotalSpendMetric, SpendAmount>
   /** Already in display order. */
   rows: SpendRow[]
-  /** Empty without saved history. */
-  trend: SpendTrendDay[]
+  trend: SpendTrendBars
   /** Exact amounts for the figures' tooltip. */
   exact: string
   compact?: boolean
@@ -57,7 +55,7 @@ export function SpendTrendHero({ focus, totals, rows, trend, exact, compact, ico
             <TooltipContent side="top" className="max-w-[240px] text-xs">{exact}</TooltipContent>
           </Tooltip>
         </div>
-        {trend.some((day) => day.value > 0) ? <SpendTrend days={trend} focus={focus} compact={compact} /> : null}
+        {trend[focus].some((bar) => bar.value > 0) ? <SpendTrendChart trend={trend} focus={focus} compact={compact} /> : null}
       </div>
       <ShareBar className="h-[4px]" slices={rows.map((row) => ({ id: row.id, color: row.color, value: row[focus]?.value ?? 0 }))} />
       <button
@@ -82,33 +80,6 @@ export function SpendTrendHero({ focus, totals, rows, trend, exact, compact, ico
         <ChevronDown className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-180")} strokeWidth={2} aria-hidden />
       </button>
       {expanded ? <SpendLegend rows={rows} focus={focus} /> : null}
-    </div>
-  )
-}
-
-function SpendTrend({ days, focus, compact }: { days: SpendTrendDay[]; focus: TotalSpendMetric; compact?: boolean }) {
-  const max = Math.max(...days.map((day) => day.value))
-  const peak = days.find((day) => day.value === max)!
-  const date = (day: SpendTrendDay) => getDateTimeFormatter({ month: "short", day: "numeric" }).format(day.date)
-  return (
-    <div
-      role="img"
-      aria-label={`${TOTAL_SPEND_METRIC_TITLE[focus]} over ${days.length} days, peak ${formatSpendAmount({ value: max }, focus)} on ${date(peak)}`}
-      className="w-[132px] shrink-0"
-    >
-      <div className={cn("flex items-end gap-[1.5px]", compact ? "h-[30px]" : "h-[36px]")}>
-        {days.map((day, index) => (
-          <span
-            key={day.date.getTime()}
-            className={cn("min-w-0 flex-1 rounded-[1px] bg-meter-normal", index < days.length - 1 && "opacity-60")}
-            style={{ height: day.value > 0 ? `${Math.max(6, (day.value / max) * 100)}%` : "1px" }}
-          />
-        ))}
-      </div>
-      <div className="mt-[3px] flex justify-between font-mono text-[9px] leading-none text-muted-foreground">
-        <span>{date(days[0]!)}</span>
-        <span>Today</span>
-      </div>
     </div>
   )
 }

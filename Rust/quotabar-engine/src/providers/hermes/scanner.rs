@@ -462,6 +462,7 @@ fn parse_daily(json_text: &str) -> Option<(DailyUsageSeries, BTreeSet<String>)> 
                 has_unexplained_incomplete_cost: None,
                 token_count_saturated: false,
                 reported_cost: None,
+                hours: None,
             });
         }
     }

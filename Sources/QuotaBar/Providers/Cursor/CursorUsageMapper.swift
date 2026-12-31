@@ -322,6 +322,7 @@ enum CursorUsageMapper {
         let calendar = Calendar.current
         var costByDay: [String: Double] = [:]
         var reportedCosts = ReportedUsageCostAccumulator()
+        var hours = DailyUsageAccumulator()
         var tokensByDay: [String: Int] = [:]
         var apiEstimateByDay: [String: Double] = [:]
         var apiEstimateIncompleteDays: Set<String> = []
@@ -348,6 +349,7 @@ enum CursorUsageMapper {
             let model = row.model.trimmingCharacters(in: .whitespacesAndNewlines)
             let modelName = model.isEmpty ? ModelUsageEntry.unattributedModelName : model
             reportedCosts.add(day: day, dollars: row.reportedCostDollars, tokens: row.tokens.totalTokens)
+            hours.addHour(at: row.date, tokens: row.tokens.totalTokens, cost: row.imputedCostDollars, calendar: calendar)
             // Public-API-rate comparison for the row's tokens (regardless of how the CSV cost was
             // imputed — Cursor's own dollars are the displayed estimate).
             let apiEstimate = row.tokens.totalTokens == 0 || model.isEmpty
@@ -434,7 +436,8 @@ enum CursorUsageMapper {
                     ? true : (overflowedCostDays.contains(day) || productLabeledIncompleteCostDays.contains(day)
                         ? false : nil),
                 tokenCountSaturated: tokenCountSaturatedDays.contains(day),
-                reportedCost: reportedCosts.byDay[day]
+                reportedCost: reportedCosts.byDay[day],
+                hours: hours.hoursByDay[day]
             )
         }
         let series = DailyUsageSeries(daily: daily)

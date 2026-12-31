@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The dashboard's cross-provider Total Spend card: tokens and API cost together, one in focus.
-/// The period control leads; under it sit both combined figures (tap them to swap) beside a month of daily
+/// The period control leads; under it sit both combined figures (tap them to swap) beside the period's daily
 /// activity, a segmented share bar (each provider's share of the focused metric), and a strip of providers
 /// that opens into a ranked legend (`TotalSpendDashboardContent`). Data comes from `TotalSpendAggregator` over
 /// the same snapshots the provider cards render. Shown whenever any enabled provider tracks spend
@@ -64,10 +64,11 @@ struct TotalSpendCard: View {
         )
     }
 
-    private func trend(now: Date) -> [MetricChartPoint] {
+    private func trend(selection: SpendPeriodSettings.Selection, now: Date) -> SpendTrend {
         let dormant = dataStore.dormantUsageHistories(for: dormantProviders.map(\.id))
-        return trendCache.points(
-            providers.compactMap { dormant[$0.id] ?? dataStore.snapshots[$0.id]?.usageHistory }, now: now
+        return trendCache.chart(
+            providers.compactMap { dormant[$0.id] ?? dataStore.snapshots[$0.id]?.usageHistory }, now: now,
+            selection: selection
         )
     }
 
@@ -76,7 +77,7 @@ struct TotalSpendCard: View {
             let slot = period
             let selection = dataStore.spendPeriods.selection(for: slot)
             card(total: total(for: slot, selection: selection, now: now),
-                 trend: trend(now: now), focusedMetric: metric, selection: selection)
+                 trend: trend(selection: selection, now: now), focusedMetric: metric, selection: selection)
         }
     }
 
@@ -135,7 +136,7 @@ struct TotalSpendCard: View {
     // MARK: - Card
 
     private func card(
-        total: TotalSpend, trend: [MetricChartPoint], focusedMetric: TotalSpendMetric,
+        total: TotalSpend, trend: SpendTrend, focusedMetric: TotalSpendMetric,
         selection: SpendPeriodSettings.Selection
     ) -> some View {
         let pair = total.pair(focusing: focusedMetric)

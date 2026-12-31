@@ -653,7 +653,8 @@ actor CodexLogUsageScanner {
             if let cached = inodeAggregates[key],
                cached.size == file.size,
                Self.timestampsMatch(cached.mtime, file.mtime),
-               Self.timestampsMatch(cached.attributeMtime, file.attributeMtime) {
+               Self.timestampsMatch(cached.attributeMtime, file.attributeMtime),
+               !cached.scan.lacksHours(now: now) {
                 guard Self.sourceRevisionStillMatches(file, key: key) else {
                     Self.logScanFailure(
                         identity: context.identity,
@@ -2550,7 +2551,8 @@ actor CodexLogUsageScanner {
                 tokens: event.total,
                 cost: nil,
                 model: model,
-                canonical: GatewaySlug.identity(of: model, resolvedPricingModel: rateModel)
+                canonical: GatewaySlug.identity(of: model, resolvedPricingModel: rateModel),
+                at: event.timestamp
             )
             if !event.hasCompleteCostBreakdown {
                 accumulator.markCostIncomplete(
@@ -2582,7 +2584,8 @@ actor CodexLogUsageScanner {
             tokens: event.total,
             cost: eventCost,
             model: model,
-            canonical: GatewaySlug.identity(of: model, resolvedPricingModel: rateModel)
+            canonical: GatewaySlug.identity(of: model, resolvedPricingModel: rateModel),
+            at: event.timestamp
         )
         if !event.hasCompleteCostBreakdown {
             accumulator.markCostIncomplete(

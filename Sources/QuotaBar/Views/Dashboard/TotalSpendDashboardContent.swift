@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// The dashboard spend card's body: the total beside a month of daily activity, a share bar, and a strip
+/// The dashboard spend card's body: the total beside the period's daily activity, a share bar, and a strip
 /// of providers that opens into the full breakdown.
 struct TotalSpendDashboardContent: View {
     let pair: TotalSpendPair
-    /// Every provider's last 30 days added up, oldest first; empty without saved history.
-    let trend: [MetricChartPoint]
+    /// Every provider's usage over the period added up (`TotalSpendTrend`); empty without saved history.
+    let trend: SpendTrend
     let onSwap: () -> Void
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
@@ -14,10 +14,11 @@ struct TotalSpendDashboardContent: View {
     var body: some View {
         let palette = TotalSpendPalette.palette(for: pair)
         VStack(alignment: .leading, spacing: density == .compact ? 8 : 10) {
-            HStack(alignment: .bottom, spacing: 12) {
-                figures
-                if trend.contains(where: { $0.value > 0 }) {
-                    SpendTrendChart(points: trend, metric: pair.focused.metric, density: density)
+            HStack(alignment: .bottom, spacing: 8) {
+                // The total keeps its full size; the chart fills what's left.
+                figures.layoutPriority(1)
+                if trend.points.contains(where: { $0.value > 0 }) {
+                    SpendTrendChart(trend: trend, metric: pair.focused.metric, density: density)
                 }
             }
             TotalSpendShareBarView(projection: pair.focused, palette: palette, height: 4)
@@ -32,15 +33,19 @@ struct TotalSpendDashboardContent: View {
         FocusSwapButton(
             label: "\(pair.focused.accessibilitySummary). \(pair.companion.accessibilitySummary)",
             hint: "Swaps focus to \(pair.companion.metric.title)",
+            showsGlyph: false,
             action: onSwap
         ) {
             // Keyed by metric, so a swap moves and resizes each figure instead of rewriting its digits.
             VStack(alignment: .leading, spacing: 0) {
                 ForEach([pair.focused, pair.companion], id: \.metric) { item in
                     let isFocused = item.metric == pair.focused.metric
-                    FocusFigure(main: item.compactTotal, minor: isFocused ? nil : item.metric.unit,
-                                isFocused: isFocused, density: density, sharesLine: true)
-                        .hoverTooltip(item.exactTotalNote)
+                    HStack(spacing: 6) {
+                        FocusFigure(main: item.compactTotal, minor: isFocused ? nil : item.metric.unit,
+                                    isFocused: isFocused, density: density)
+                            .hoverTooltip(item.exactTotalNote)
+                        if !isFocused { FocusSwapGlyph() }
+                    }
                 }
             }
         }
@@ -79,41 +84,6 @@ struct TotalSpendDashboardContent: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isExpanded ? "Hide Provider Breakdown" : "Show Provider Breakdown")
-    }
-}
-
-/// A month of daily totals in the focused metric, today in full strength.
-private struct SpendTrendChart: View {
-    let points: [MetricChartPoint]
-    let metric: TotalSpendMetric
-    let density: DensitySetting
-
-    var body: some View {
-        let shown = metric == .cost ? points.map(\.asCostPoint) : points
-        let peak = shown.max { $0.value < $1.value }
-        let height: CGFloat = density == .compact ? 32 : 38
-        VStack(spacing: 4) {
-            HStack(alignment: .bottom, spacing: 1.5) {
-                ForEach(Array(shown.enumerated()), id: \.element.label) { index, point in
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(Theme.activityMark)
-                        .opacity(index == shown.count - 1 ? 1 : 0.6)
-                        .frame(height: point.value > 0
-                            ? max(height * 0.06, height * point.value / max(peak?.value ?? 1, .leastNonzeroMagnitude)) : 1)
-                }
-            }
-            .frame(height: height, alignment: .bottom)
-            HStack {
-                Text(shown.first?.label ?? "")
-                Spacer(minLength: 0)
-                Text("Today")
-            }
-            .font(Theme.monoFont(size: 9))
-            .foregroundStyle(.secondary)
-        }
-        .frame(width: 132)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(metric.title) over \(shown.count) days, peak \(peak.map { "\($0.readout) on \($0.label)" } ?? "none")")
     }
 }
 

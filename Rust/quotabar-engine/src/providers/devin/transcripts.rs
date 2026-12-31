@@ -5,7 +5,7 @@ use super::native_pricing::DevinNativePricing;
 use super::session_logs::SessionLogs;
 use super::sessions::{DevinSessionEntry, DevinSessionUsageReader};
 pub use super::transcript_file::{parse_bytes, parse_file};
-use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan, RowOptions};
+use crate::accounting::{day_key, DailyUsageAccumulator, DayZone, LogUsageScan, RowOptions};
 use crate::context::CancelToken;
 use crate::host::diagnostic_gate;
 use crate::model::ModelUsageEntry;
@@ -486,6 +486,14 @@ fn accumulate<'a>(
                 accumulator.add_named_unpriced_model(&day, &model);
             }
         }
+        accumulator.place_in_hour(
+            &day,
+            entry.timestamp,
+            DayZone::Local,
+            entry.tokens.total_tokens(),
+            estimate,
+            true,
+        );
         accumulator.add_with(
             &day,
             entry.tokens.total_tokens(),

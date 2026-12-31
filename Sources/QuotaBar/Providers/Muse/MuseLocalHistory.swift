@@ -311,6 +311,7 @@ struct MuseLocalHistory: Sendable {
         var counted = Set<Receipt.ID>()
         var days = DayLookup(calendar: calendar)
         var totals: [String: [String: TokenTotal]] = [:]
+        var result = DailyUsageAccumulator()
         // One lookup per model. Each request is still priced on its own prompt size and time.
         var rates: [String: ModelRates?] = [:]
         guard JSONLAccountingWorkPacer.shared.forEach(rows, { row in
@@ -323,11 +324,11 @@ struct MuseLocalHistory: Sendable {
                     return resolved
                 }()
                 let usage = row.usage
-                totals[day, default: [:]][row.model, default: TokenTotal()]
-                    .add(usage, cost: modelRates?.costDollars(for: usage, at: row.timestamp))
+                let cost = modelRates?.costDollars(for: usage, at: row.timestamp)
+                totals[day, default: [:]][row.model, default: TokenTotal()].add(usage, cost: cost)
+                result.addHour(at: row.timestamp, tokens: usage.totalTokens, cost: cost, calendar: calendar)
             }
         }) else { return nil }
-        var result = DailyUsageAccumulator()
         for (day, models) in totals {
             for (model, total) in models {
                 let cost = rates[model].flatMap { $0 } == nil ? nil : total.cost

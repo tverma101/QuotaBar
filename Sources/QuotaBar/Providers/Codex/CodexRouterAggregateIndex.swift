@@ -18,7 +18,8 @@ final class CodexRouterAggregateIndex: @unchecked Sendable {
     /// rows no longer flag the day; old aggregates must re-fold to drop those false partial days.
     /// v17: cached-input selection now checks explicit lanes before falling back to input.
     /// v18 combines both re-fold reasons so aggregates written before either change are invalidated.
-    static let schema = 18
+    /// v19: days carry their hours.
+    static let schema = 19
     static let maxResidentRecords = 32
 
     struct Key: Codable, Equatable, Sendable {
