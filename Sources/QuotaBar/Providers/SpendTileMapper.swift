@@ -244,7 +244,7 @@ enum SpendTileMapper {
     /// place instead of collapsing two non-adjacent days into neighbors, and the cap is calendar days,
     /// not active ones. Returns empty when nothing was used in the window — there's no trend to draw.
     /// Each point carries a "Jun 21" axis label and a pre-formatted "222M tokens" readout.
-    private static func trendPoints(
+    static func trendPoints(
         _ usage: DailyUsageSeries,
         now: Date,
         partialDays: Set<String> = []

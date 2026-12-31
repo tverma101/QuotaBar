@@ -502,7 +502,7 @@ final class AppContainer {
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
             TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, GenerationSpeedFocus.key,
             GenerationSpeedPeriodSettings.key, GenerationSpeedPeriodSettings.slotKey, GenerationSpeedPeriodSettings.legacyPeriodKey,
-            UsageTrendUnit.key, HistoryTimelineRange.key, PopoverOpeningScreen.key,
+            HistoryTimelineRange.key, PopoverOpeningScreen.key,
             UsagePresentationSettings.fullModelIDsKey, UsagePresentationSettings.historyModelLimitKey,
             UsagePresentationSettings.speedModelLimitKey,
             AccountNamePrivacySetting.key, CodexAccountPoolSetting.key,

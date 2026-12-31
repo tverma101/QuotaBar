@@ -582,6 +582,9 @@ final class WidgetDataStore {
 
     var spendPeriods: SpendPeriodSettings {
         didSet {
+            // Every editor (the card, Settings, profile import) writes here, so no period can repeat.
+            let distinct = spendPeriods.withoutRepeats(replacing: oldValue)
+            if distinct != spendPeriods { spendPeriods = distinct }
             spendWindowCache.removeAll(keepingCapacity: true)
             defaults.set(try? JSONEncoder().encode(spendPeriods), forKey: SpendPeriodSettings.key)
         }
@@ -678,7 +681,7 @@ final class WidgetDataStore {
         self.alwaysShowPacing = defaults.bool(forKey: Self.alwaysShowPacingKey)
         self.spendPeriods = defaults.data(forKey: SpendPeriodSettings.key).flatMap {
             try? JSONDecoder().decode(SpendPeriodSettings.self, from: $0)
-        } ?? SpendPeriodSettings()
+        }?.withoutRepeats() ?? SpendPeriodSettings()
         // Stale-while-revalidate: load whatever was cached (expired included) so the menu bar and
         // dashboard show last-known values immediately at launch instead of "—"; the refresh loop
         // replaces them as soon as fresh data lands.

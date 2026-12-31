@@ -16,7 +16,7 @@ Multiple account cards of one provider use the format `"Family — Account"`. Ac
 
 Each provider card leads with its **Always Visible** metrics. Any metrics you've moved below the **On Demand** line are tucked away behind the in-card caret — click it to reveal them below the caret, click again to collapse. Open cards stay open across popover closes and app restarts. A provider with neither On Demand metrics nor quick links shows no caret.
 
-On Windows Modern, each card shows today's tokens beside the usage trend, then its limits side by side. Click the token number to switch every card, the top card, and Usage History between tokens and API cost. Hover the trend for daily amounts plus yesterday and 30 days, and hover a limit for its reset time. The token line stays visible even when its rows are On Demand. Other On Demand rows sit behind **More**.
+Each card shows today's tokens beside the usage trend, then its limits side by side. Click the token number to switch every card, the top card, and Usage History between tokens and API cost. Hover the trend for daily amounts plus your other periods, and hover a limit for its reset time. The token line stays visible even when its rows are On Demand. Other On Demand rows sit behind **More**. On the Mac, clicking a limit's percentage switches between used and left, and clicking the rest of it changes how reset times read.
 
 When you expand a card, the tucked-away metrics open below the caret as a single-column list, so each detail row keeps the full card width.
 
@@ -38,7 +38,7 @@ identifies the model. A provider's unassigned charges stay with the provider.
 
 ## Total Spend
 
-When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** and its own **Show Saved Usage** are on. The card shows **API Cost** and **Tokens** together, with one in focus. Click the two amounts to swap them. The card remembers your choice across restarts and starts on API Cost (Tokens on Windows). The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. On Windows, you can also press the selected period to change it. Picking a period another slot already shows makes the two trade places, so none repeats. The large amount, the breakdown bar, and the order of the list follow the metric in focus. The other total sits underneath it, and each provider's line shows both amounts.
+When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** and its own **Show Saved Usage** are on. The card shows **API Cost** and **Tokens** together, with one in focus. Click the two amounts to swap them. The card remembers your choice across restarts and starts on Tokens. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. You can also press the selected period to change it. Picking a period another slot already shows makes the two trade places, so none repeats. The large amount, the breakdown bar, and the order of the list follow the metric in focus. The other total sits underneath it, beside a chart of the last 30 days. Under the bar, each provider shows its amount; click that line to list every provider by name with both amounts.
 
 Claude and Codex each get one line when several accounts contribute. Expand that line to see the account breakdown.
 
@@ -56,7 +56,8 @@ subscriptions into one row and receive timing records from a coding agent or pro
 
 Choose a period by clicking a segment or pressing, sliding, and releasing. Hold a segment in
 place or choose **Edit Period** from its context menu to customize it: pick a preset or enter a
-custom number of days (Token Speed keeps up to 90). The same gesture works on the dashboard’s
+custom number of days (Token Speed keeps up to 90). Pressing the segment that is already
+selected opens the same choices. The same gesture works on the dashboard’s
 spend periods, where the setting also applies to the corresponding period on provider spend
 rows. Use the [macOS CLI settings](cli.md#settings-on-macos) to change the saved periods,
 focused measurement, and number of model rows shown before expanding a card.

@@ -43,7 +43,7 @@ struct GenerationSpeedDashboardView: View {
                                 get: { slot },
                                 set: { slotRaw = $0.rawValue }
                             ),
-                            onHold: { editingSlot = $0 }
+                            onEdit: { editingSlot = $0 }
                         ) {
                             settings[$0].shortTitle
                         }

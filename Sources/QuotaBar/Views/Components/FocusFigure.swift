@@ -6,10 +6,14 @@ struct FocusFigure: View {
     let minor: String?
     let isFocused: Bool
     let density: DensitySetting
+    /// Steps both figures down for a card that puts a chart beside them.
+    var sharesLine = false
 
     var body: some View {
         let compact = density == .compact
-        let mainSize: CGFloat = isFocused ? (compact ? 32 : 40) : (compact ? 15 : 18)
+        let mainSize: CGFloat = isFocused
+            ? (sharesLine ? (compact ? 27 : 31) : (compact ? 32 : 40))
+            : (sharesLine ? (compact ? 12 : 13) : (compact ? 15 : 18))
         let minorSize: CGFloat = isFocused ? (compact ? 13 : 15) : (compact ? 11 : 12)
         HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(main)

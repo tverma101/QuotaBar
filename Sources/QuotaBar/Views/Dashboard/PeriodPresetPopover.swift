@@ -9,15 +9,16 @@ struct PeriodPresetPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(SpendPeriodSettings.Preset.allCases.filter { $0 != .custom }) { preset in
+            ForEach(SpendPeriodSettings.choices.filter { dayRange.contains($0.days) }, id: \.title) { choice in
+                let isSelected = selection.isSamePeriod(as: choice)
                 Button {
-                    selection.preset = preset
+                    selection = choice
                     dismiss()
                 } label: {
                     HStack {
-                        Text(preset.displayTitle)
+                        Text(choice.title)
                         Spacer()
-                        if selection.preset == preset {
+                        if isSelected {
                             Image(systemName: "checkmark")
                                 .accessibilityHidden(true)
                         }
@@ -28,7 +29,7 @@ struct PeriodPresetPopover: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(selection.preset == preset ? .isSelected : [])
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
 
             Divider()

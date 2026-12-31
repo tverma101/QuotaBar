@@ -2,9 +2,9 @@ import AppKit
 import SwiftUI
 
 /// The dashboard's cross-provider Total Spend card: tokens and API cost together, one in focus.
-/// A mono title names the focus; under it sit both combined figures (tap them to swap), the period
-/// control, a segmented share bar (each provider's share of the focused metric), and a ranked legend
-/// with both amounts (`TotalSpendHeroContent`). Data comes from `TotalSpendAggregator` over
+/// The period control leads; under it sit both combined figures (tap them to swap) beside a month of daily
+/// activity, a segmented share bar (each provider's share of the focused metric), and a strip of providers
+/// that opens into a ranked legend (`TotalSpendDashboardContent`). Data comes from `TotalSpendAggregator` over
 /// the same snapshots the provider cards render. Shown whenever any enabled provider tracks spend
 /// (`LayoutStore.hasSpendCapableProvider`) and the toggle at the top of Settings is on; a period
 /// with nothing to show uses a quiet empty state instead of hiding the card.
@@ -17,9 +17,10 @@ struct TotalSpendCard: View {
     /// The selected period survives popover closes and relaunches, like the meter-style toggles.
     @AppStorage(TotalSpendSetting.periodKey) private var periodRawValue = TotalSpendPeriod.today.rawValue
     /// The focused metric (API Cost / Tokens) survives the same way.
-    @AppStorage(TotalSpendSetting.metricKey) private var metricRawValue = TotalSpendMetric.cost.rawValue
+    @AppStorage(TotalSpendSetting.metricKey) private var metricRawValue = TotalSpendSetting.metricFallback.rawValue
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @State private var aggregationCache = TotalSpendAggregationCache()
+    @State private var trendCache = TotalSpendTrendCache()
     @State private var editingPeriod: TotalSpendPeriod?
 
     private var period: TotalSpendPeriod {
@@ -27,7 +28,7 @@ struct TotalSpendCard: View {
     }
 
     private var metric: TotalSpendMetric {
-        TotalSpendMetric(rawValue: metricRawValue) ?? .cost
+        TotalSpendMetric(rawValue: metricRawValue) ?? TotalSpendSetting.metricFallback
     }
 
     /// The spend-tile providers the card may aggregate — capability-based (see
@@ -63,32 +64,34 @@ struct TotalSpendCard: View {
         )
     }
 
+    private func trend(now: Date) -> [MetricChartPoint] {
+        let dormant = dataStore.dormantUsageHistories(for: dormantProviders.map(\.id))
+        return trendCache.points(
+            providers.compactMap { dormant[$0.id] ?? dataStore.snapshots[$0.id]?.usageHistory }, now: now
+        )
+    }
+
     var body: some View {
         VisibilityGatedPeriodicTimeline(every: 30) { now in
             let slot = period
             let selection = dataStore.spendPeriods.selection(for: slot)
             card(total: total(for: slot, selection: selection, now: now),
-                 focusedMetric: metric, selection: selection)
+                 trend: trend(now: now), focusedMetric: metric, selection: selection)
         }
     }
 
     // MARK: - Header
 
-    /// Top row inside the card: the focused metric as a mono label and the info mark on the left, the
-    /// share control on the right. The period control sits under the figure, on its own row.
+    /// Top row inside the card: the period control, the info mark and the share control.
     private func header(
         total: TotalSpend, focusedMetric: TotalSpendMetric, selection: SpendPeriodSettings.Selection
     ) -> some View {
-        HStack(spacing: 6) {
-            Text(focusedMetric.title)
-                .microLabel()
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 8) {
+            periodPicker
             Image(systemName: "info.circle")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .hoverTooltip { infoTooltip }
-            Spacer(minLength: 6)
             shareButton(total: total, focusedMetric: focusedMetric, selection: selection)
         }
     }
@@ -132,21 +135,21 @@ struct TotalSpendCard: View {
     // MARK: - Card
 
     private func card(
-        total: TotalSpend, focusedMetric: TotalSpendMetric, selection: SpendPeriodSettings.Selection
+        total: TotalSpend, trend: [MetricChartPoint], focusedMetric: TotalSpendMetric,
+        selection: SpendPeriodSettings.Selection
     ) -> some View {
         let pair = total.pair(focusing: focusedMetric)
         return VStack(alignment: .leading, spacing: 10) {
             header(total: total, focusedMetric: focusedMetric, selection: selection)
             if pair.isEmpty {
-                periodPicker
                 emptyState
             } else {
-                TotalSpendHeroContent(pair: pair, onSwap: { metricRawValue = focusedMetric.other.rawValue }) {
-                    periodPicker
+                TotalSpendDashboardContent(pair: pair, trend: trend) {
+                    metricRawValue = focusedMetric.other.rawValue
                 }
             }
         }
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: .infinity)
         .cardSurface()
         .animation(Motion.spring, value: periodRawValue)
@@ -164,8 +167,8 @@ struct TotalSpendCard: View {
         }
     }
 
-    /// Full-width segmented control (Today · Yesterday · 30 days); pressing, dragging, and releasing
-    /// selects a period, while holding one edits its date range.
+    /// Three periods (Today, 7 Days, 30 Days at first). Pressing or dragging selects one; pressing the
+    /// selected one, or holding any, changes what it shows.
     private var periodPicker: some View {
         PeriodSegmentedControl(
             periods: TotalSpendPeriod.allCases,
@@ -173,7 +176,7 @@ struct TotalSpendCard: View {
                 get: { period },
                 set: { periodRawValue = $0.rawValue }
             ),
-            onHold: { editingPeriod = $0 }
+            onEdit: { editingPeriod = $0 }
         ) {
             dataStore.spendPeriods.selection(for: $0).shortTitle
         }

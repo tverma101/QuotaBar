@@ -7,6 +7,8 @@ enum TotalSpendSetting {
     static let key = "showTotalSpend"
     /// The card's selected period (Today / Yesterday / 30 Days), persisted by `TotalSpendCard`.
     static let periodKey = "openusage.totalSpend.period"
-    /// The card's focused metric (API Cost / Tokens), persisted by `TotalSpendCard`.
+    /// The metric every spend figure leads with (Tokens / API Cost): the spend card, provider cards, trends
+    /// and Usage History all read and flip this one choice.
     static let metricKey = "openusage.totalSpend.metric"
+    static let metricFallback = TotalSpendMetric.tokens
 }

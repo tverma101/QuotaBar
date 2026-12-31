@@ -51,7 +51,8 @@ To choose which providers use the snooze threshold, open **Customize → Provide
 The default periods are
 **Today**, **Last 7 Days**, and **Last 30 Days**. Each slot can use a preset, including **Yesterday**,
 or a custom length from 1 to 3,653 days. Multi-day periods include today and use the saved history
-available for each provider. Changes take effect immediately.
+available for each provider. Changes take effect immediately. The three periods are always
+different: choosing one that is already shown swaps the two.
 
 ## Notifications
 

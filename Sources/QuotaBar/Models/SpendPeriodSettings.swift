@@ -49,6 +49,9 @@ struct SpendPeriodSettings: Codable, Equatable {
 
         var shortTitle: String { title }
 
+        /// Whether both show the same days, however they were picked ("7 Days" or a custom 7).
+        func isSamePeriod(as other: Self) -> Bool { title == other.title }
+
         func dayKeys(through now: Date, calendar: Calendar = .current) -> Set<String> {
             let end = preset == .yesterday ? calendar.date(byAdding: .day, value: -1, to: now) : now
             guard let end else { return [] }
@@ -60,6 +63,38 @@ struct SpendPeriodSettings: Codable, Equatable {
     var first = Selection(preset: .today)
     var middle = Selection(preset: .week)
     var last = Selection(preset: .month)
+
+    /// The choices offered when editing a period, shortest first.
+    static let choices: [Selection] = [
+        .init(preset: .today), .init(preset: .yesterday), .init(preset: .week),
+        .init(preset: .custom, customDays: 14), .init(preset: .month), .init(preset: .custom, customDays: 90)
+    ]
+
+    private static var slots: [WritableKeyPath<Self, Selection>] { [\.first, \.middle, \.last] }
+
+    /// Keeps the three periods different. When an edit picks a period another slot already shows, the two
+    /// trade places. A repeat with no earlier value to trade, from older settings, becomes an unused default.
+    func withoutRepeats(replacing previous: Self? = nil) -> Self {
+        var next = self
+        if let previous {
+            for slot in Self.slots where !next[keyPath: slot].isSamePeriod(as: previous[keyPath: slot]) {
+                for other in Self.slots where other != slot
+                    && next[keyPath: other].isSamePeriod(as: next[keyPath: slot])
+                    && next[keyPath: other] == previous[keyPath: other] {
+                    next[keyPath: other] = previous[keyPath: slot]
+                }
+            }
+        }
+        for (index, slot) in Self.slots.enumerated()
+        where Self.slots[..<index].contains(where: { next[keyPath: $0].isSamePeriod(as: next[keyPath: slot]) }) {
+            let shown = Self.slots.map { next[keyPath: $0] }
+            let defaults = Self.slots.map { Self()[keyPath: $0] }
+            if let unused = defaults.first(where: { candidate in !shown.contains { $0.isSamePeriod(as: candidate) } }) {
+                next[keyPath: slot] = unused
+            }
+        }
+        return next
+    }
 
     static func slot(for period: TotalSpendPeriod) -> WritableKeyPath<Self, Selection> {
         switch period {

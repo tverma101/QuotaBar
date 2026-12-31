@@ -7,13 +7,17 @@ import SwiftUI
 struct UsageSparkline: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let data: WidgetData
+    /// Only the bars, as wide as they fit, for a line that already names its amount.
+    private let barsOnly: Bool
+    /// Other periods' totals, read above the source note in the detail.
+    private let totals: String?
     /// The row's per-day points (the producer already validated and capped them); held directly so the
     /// bars, the popover, and the accessibility label all read one list.
     private let points: [MetricChartPoint]
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-    /// Tokens (`#`) or API-rate dollars (`$`); one app-wide choice so every trend row compares alike.
-    @AppStorage(UsageTrendUnit.key) private var unit = UsageTrendUnit.tokens
+    /// Tokens (`#`) or API-rate dollars (`$`), the choice every spend figure shares.
+    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendSetting.metricFallback
     @Environment(\.reduceAnimations) private var reduceAnimations
     @State private var hover = HoverPopoverState()
 
@@ -23,34 +27,38 @@ struct UsageSparkline: View {
     /// Per-bar floor (matches the original app) so a dense window never squashes bars below visibility.
     private static let minBarWidth: CGFloat = 2
 
-    init(data: WidgetData) {
+    init(data: WidgetData, barsOnly: Bool = false, totals: String? = nil) {
         self.data = data
+        self.barsOnly = barsOnly
+        self.totals = totals
         self.points = data.chartPoints
     }
 
     /// Whether any day carries a price — without one the `$` side would be an empty chart, so the
     /// switch is hidden and the row keeps showing tokens.
     private var canShowCost: Bool { points.contains { ($0.costUSD ?? 0) > 0 } }
-    private var showsCost: Bool { unit == .cost && canShowCost }
+    private var showsCost: Bool { metric == .cost && canShowCost }
     /// The points the bars, popover, and accessibility label draw for the current unit.
     private var shown: [MetricChartPoint] { showsCost ? points.map(\.asCostPoint) : points }
     private var shownNote: String? {
-        guard showsCost else { return data.chartNote }
-        let rates = "Daily Cost Can Include Estimates. Not a Bill."
-        guard let note = data.chartNote, !note.isEmpty else { return rates }
-        return "\(rates) \(note)"
+        let rates = showsCost ? "Daily Cost Can Include Estimates. Not a Bill." : nil
+        let source = [rates, data.chartNote].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        let note = [totals ?? "", source].filter { !$0.isEmpty }.joined(separator: "\n")
+        return note.isEmpty ? nil : note
     }
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(data.title)
-                .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            if canShowCost {
-                UsageTrendUnitSwitch(unit: $unit)
+            if !barsOnly {
+                Text(data.title)
+                    .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if canShowCost {
+                    UsageTrendUnitSwitch(metric: $metric)
+                }
+                Spacer(minLength: 8)
             }
-            Spacer(minLength: 8)
             // Anchor the popover to the bar strip (not the whole row), so its arrow points straight up
             // at the chart rather than at the row's center, off to the left of the bars.
             bars
@@ -104,18 +112,20 @@ struct UsageSparkline: View {
             ForEach(points, id: \.label) { point in
                 Rectangle()
                     .fill(Theme.activityMark)
-                    .frame(minWidth: Self.minBarWidth, maxWidth: .infinity)
+                    .frame(minWidth: barsOnly ? 1 : Self.minBarWidth, maxWidth: .infinity)
                     .frame(height: barHeight(point.value, max: maxValue))
             }
         }
-        .frame(minWidth: Self.minChartWidth, maxWidth: Self.maxChartWidth)
-        .frame(height: density.trendChartHeight, alignment: .bottom)
+        .frame(minWidth: barsOnly ? 60 : Self.minChartWidth, maxWidth: barsOnly ? .infinity : Self.maxChartWidth)
+        .frame(height: chartHeight, alignment: .bottom)
     }
+
+    private var chartHeight: CGFloat { density.trendChartHeight + (barsOnly ? 4 : 0) }
 
     /// A bar's height: proportional to the window's peak, with a visible floor so a small non-zero day
     /// never collapses to nothing, and a thin stub for a true zero so gaps still read as days.
     private func barHeight(_ value: Double, max maxValue: Double) -> CGFloat {
-        let height = density.trendChartHeight
+        let height = chartHeight
         guard value > 0 else { return 2 }
         let ratio = min(1, value / maxValue)
         return max(height * 0.18, height * ratio)
@@ -129,25 +139,15 @@ struct UsageSparkline: View {
     }
 }
 
-/// What the Usage Trend bars measure.
-enum UsageTrendUnit: String, CaseIterable {
-    case tokens
-    case cost
-
-    static let key = "usageTrendUnit"
-
-    var label: String { self == .tokens ? "Tokens" : "Daily Cost" }
-}
-
 /// A two-glyph mono switch (`#` tokens / `$` cost) sized to sit beside the row title.
 private struct UsageTrendUnitSwitch: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
-    @Binding var unit: UsageTrendUnit
+    @Binding var metric: TotalSpendMetric
 
     var body: some View {
         HStack(spacing: 0) {
-            segment("#", .tokens, label: UsageTrendUnit.tokens.label)
-            segment("$", .cost, label: UsageTrendUnit.cost.label)
+            segment("#", .tokens, label: "Tokens")
+            segment("$", .cost, label: "Daily Cost")
         }
         .padding(1.5)
         .background(panelStyle.shape(cornerRadius: 999).fill(panelStyle.isSquare ? Theme.traySurface : Theme.insetFill))
@@ -157,10 +157,10 @@ private struct UsageTrendUnitSwitch: View {
         .accessibilityLabel("Usage Trend Unit")
     }
 
-    private func segment(_ glyph: String, _ value: UsageTrendUnit, label: String) -> some View {
-        let selected = unit == value
+    private func segment(_ glyph: String, _ value: TotalSpendMetric, label: String) -> some View {
+        let selected = metric == value
         return Button {
-            unit = value
+            metric = value
         } label: {
             Text(glyph)
                 .font(Theme.monoFont(size: 9))

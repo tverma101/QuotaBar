@@ -30,44 +30,6 @@ struct DashboardProviderDisclosure: View {
     }
 }
 
-/// A run of spend cells. Align them to the other metrics, but wrap cells rather than compress
-/// their contents into a fixed number of columns at every width.
-struct DashboardSpendStrip<Content: View>: View {
-    let count: Int
-    let density: DensitySetting
-    let followsDisclosure: Bool
-    private let content: Content
-
-    init(count: Int, density: DensitySetting, followsDisclosure: Bool, @ViewBuilder content: () -> Content) {
-        self.count = count
-        self.density = density
-        self.followsDisclosure = followsDisclosure
-        self.content = content()
-    }
-
-    var body: some View {
-        LazyVGrid(
-            columns: [
-                GridItem(.adaptive(minimum: density.spendTileMinimumWidth(count: count), maximum: 160),
-                         spacing: 10, alignment: .topLeading)
-            ],
-            alignment: .leading,
-            spacing: density.spendStripPadding
-        ) { content }
-        .padding(.horizontal, WidgetRowView.horizontalInset)
-        .padding(.top, followsDisclosure ? density.rowInnerSpacing : density.spendStripPadding)
-        .padding(.bottom, density.spendStripPadding)
-        .overlay(alignment: .top) {
-            // The disclosure already divides the card. A second line here creates a visually
-            // empty band in front of the first row of expanded spend values.
-            if !followsDisclosure {
-                DashboardDetailsRule()
-                    .padding(.horizontal, WidgetRowView.horizontalInset)
-            }
-        }
-    }
-}
-
 private struct DashboardDetailsRule: View {
     var body: some View {
         Rectangle()
