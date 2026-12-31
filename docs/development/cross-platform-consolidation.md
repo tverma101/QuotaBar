@@ -4,8 +4,8 @@
 
 Use a **shared Rust core with two native shells** so both platforms can consume the same provider,
 customization, and accounting logic. The [Rust engine](rust-core.md) already serves macOS through a C ABI.
-Windows uses the shared engine directly for OpenCode-billed Hermes sessions and, in its Rust backend,
-for settings validation and customization Tauri commands (`Rust/quotabar-engine/src/customization/`);
+Windows uses the shared engine directly for pricing, for OpenCode-billed Hermes sessions and, in its Rust
+backend, for settings validation and customization Tauri commands (`Rust/quotabar-engine/src/customization/`);
 its React frontend consumes the canonical `customization_catalog.json` and runs synchronous TypeScript
 mirrors verified against the cross-platform golden fixtures in `fixtures/customization/cases/`. Its
 QuickJS provider runtime, standalone Hermes provider, and other scanners remain platform-owned.

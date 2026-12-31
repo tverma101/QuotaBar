@@ -275,7 +275,6 @@ pub fn saved_daily_since(since: &str) -> Vec<serde_json::Value> {
 }
 
 fn saved_daily(home: &Path, since: NaiveDate, now: f64) -> Vec<serde_json::Value> {
-    use crate::log_usage_types::TokenBreakdown;
     use quotabar_engine::context::CancelToken;
     use quotabar_engine::pricing::ModelPricing;
     use serde_json::json;
@@ -324,7 +323,6 @@ fn saved_daily(home: &Path, since: NaiveDate, now: f64) -> Vec<serde_json::Value
     };
 
     let pricing = crate::model_pricing::default_pricing();
-    let clamp = |n: i64| n.min(i32::MAX as i64) as i32;
     let first = since.to_string();
     let mut days: BTreeMap<String, (Totals, BTreeMap<String, Totals>)> = BTreeMap::new();
     for row in rows {
@@ -338,17 +336,15 @@ fn saved_daily(home: &Path, since: NaiveDate, now: f64) -> Vec<serde_json::Value
             .then(|| pricing.resolve_cursor(&row.model))
             .flatten()
             .map(|rates| {
-                rates.cost_dollars_with_options(
-                    &TokenBreakdown {
-                        input: clamp(t.input),
-                        cache_write5m: clamp(t.cache_write_5m),
-                        cache_write1h: 0,
-                        cache_read: clamp(t.cache_read),
-                        output: clamp(t.output),
-                        is_fast: false,
-                    },
-                    false,
-                )
+                let tokens = quotabar_engine::pricing::TokenBreakdown {
+                    input: t.input,
+                    cache_write_5m: t.cache_write_5m,
+                    cache_write_1h: 0,
+                    cache_read: t.cache_read,
+                    output: t.output,
+                    is_fast: false,
+                };
+                rates.cost_dollars(&tokens, None, false)
             });
         let (total, models) = days.entry(day).or_default();
         total.add(input, t.output, cost);

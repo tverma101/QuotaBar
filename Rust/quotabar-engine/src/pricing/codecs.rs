@@ -524,9 +524,12 @@ struct CompactModel {
 
 pub fn catalog_from_compact(data: &[u8]) -> Result<PricingCatalog, String> {
     let file: CompactFile = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+    let authoritative = file.retired.is_some();
+    let retired: HashSet<String> = file.retired.unwrap_or_default().into_iter().collect();
     let entries = file
         .models
         .into_iter()
+        .filter(|(key, _)| !retired.contains(key))
         .map(|(key, m)| {
             let mut rates = ModelRates::new(m.i, m.o, m.cw, m.cr);
             rates.cache_write_1h_per_million = m.cw1;
@@ -541,11 +544,10 @@ pub fn catalog_from_compact(data: &[u8]) -> Result<PricingCatalog, String> {
             (key, rates)
         })
         .collect();
-    let authoritative = file.retired.is_some();
     Ok(PricingCatalog::new(
         entries,
         file.retrieved_at,
-        file.retired.unwrap_or_default().into_iter().collect(),
+        retired,
         authoritative,
     ))
 }

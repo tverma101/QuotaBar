@@ -15,7 +15,7 @@ use crate::{paths, qlog, time};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -847,72 +847,99 @@ impl PricingStore {
         paths::write_atomic(&self.cache_file(source), data).map_err(|e| e.to_string())
     }
 
-    /// `state.json` is Swift's encoding of `[SourceID: SourceState]`: a flat `[key, value, ...]` array
-    /// with dates as seconds since 2001-01-01.
     fn read_source_states(&self) -> HashMap<SourceId, SourceState> {
-        let Ok(data) = std::fs::read(self.cache_dir().join("state.json")) else {
-            return HashMap::new();
-        };
-        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&data) else {
-            return HashMap::new();
-        };
-        let date = |v: Option<&Value>| {
-            v.and_then(Value::as_f64)
-                .map(|s| s + time::REFERENCE_DATE_UNIX)
-        };
-        items
-            .chunks(2)
-            .filter_map(|pair| {
-                let source = SourceId::from_raw(pair.first()?.as_str()?)?;
-                let value = pair.get(1)?.as_object()?;
-                Some((
-                    source,
-                    SourceState {
-                        etag: value
-                            .get("etag")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        fetched_at: date(value.get("fetchedAt")),
-                        failed_at: date(value.get("failedAt")),
-                    },
-                ))
-            })
-            .collect()
+        read_source_states(&self.cache_dir())
     }
 
     pub(super) fn write_source_states(&self, state: &StoreState) {
-        let mut items = Vec::new();
-        for source in SourceId::ALL {
-            let Some(entry) = state.source_states.get(&source) else {
-                continue;
-            };
-            let mut value = serde_json::Map::new();
-            if let Some(etag) = &entry.etag {
-                value.insert("etag".into(), json!(etag));
-            }
-            if let Some(at) = entry.fetched_at {
-                value.insert("fetchedAt".into(), json!(at - time::REFERENCE_DATE_UNIX));
-            }
-            if let Some(at) = entry.failed_at {
-                value.insert("failedAt".into(), json!(at - time::REFERENCE_DATE_UNIX));
-            }
-            items.push(json!(source.raw()));
-            items.push(Value::Object(value));
-        }
-        let result = std::fs::create_dir_all(self.cache_dir()).and_then(|()| {
-            paths::write_atomic(
-                &self.cache_dir().join("state.json"),
-                &serde_json::to_vec(&items).unwrap_or_default(),
-            )
-        });
-        if let Err(error) = result {
-            qlog!(
-                Warn,
-                "pricing",
-                "could not persist pricing fetch state: {error}"
-            );
-        }
+        write_source_states(&self.cache_dir(), &state.source_states);
     }
+}
+
+/// `state.json` is Swift's encoding of `[SourceID: SourceState]`: a flat `[key, value, ...]` array
+/// with dates as seconds since 2001-01-01.
+fn read_source_states(cache_dir: &Path) -> HashMap<SourceId, SourceState> {
+    let Ok(data) = std::fs::read(cache_dir.join("state.json")) else {
+        return HashMap::new();
+    };
+    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&data) else {
+        return HashMap::new();
+    };
+    let date = |v: Option<&Value>| {
+        v.and_then(Value::as_f64)
+            .map(|s| s + time::REFERENCE_DATE_UNIX)
+    };
+    items
+        .chunks(2)
+        .filter_map(|pair| {
+            let source = SourceId::from_raw(pair.first()?.as_str()?)?;
+            let value = pair.get(1)?.as_object()?;
+            Some((
+                source,
+                SourceState {
+                    etag: value
+                        .get("etag")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    fetched_at: date(value.get("fetchedAt")),
+                    failed_at: date(value.get("failedAt")),
+                },
+            ))
+        })
+        .collect()
+}
+
+fn write_source_states(cache_dir: &Path, states: &HashMap<SourceId, SourceState>) {
+    let mut items = Vec::new();
+    for source in SourceId::ALL {
+        let Some(entry) = states.get(&source) else {
+            continue;
+        };
+        let mut value = serde_json::Map::new();
+        if let Some(etag) = &entry.etag {
+            value.insert("etag".into(), json!(etag));
+        }
+        if let Some(at) = entry.fetched_at {
+            value.insert("fetchedAt".into(), json!(at - time::REFERENCE_DATE_UNIX));
+        }
+        if let Some(at) = entry.failed_at {
+            value.insert("failedAt".into(), json!(at - time::REFERENCE_DATE_UNIX));
+        }
+        items.push(json!(source.raw()));
+        items.push(Value::Object(value));
+    }
+    let result = std::fs::create_dir_all(cache_dir).and_then(|()| {
+        paths::write_atomic(
+            &cache_dir.join("state.json"),
+            &serde_json::to_vec(&items).unwrap_or_default(),
+        )
+    });
+    if let Err(error) = result {
+        qlog!(
+            Warn,
+            "pricing",
+            "could not persist pricing fetch state: {error}"
+        );
+    }
+}
+
+/// Add migrated legacy source states without replacing shared states written by an earlier store.
+pub(super) fn merge_migrated_source_states(
+    cache_dir: &Path,
+    migrated: &[(SourceId, Option<String>, f64)],
+) {
+    if migrated.is_empty() {
+        return;
+    }
+    let mut states = read_source_states(cache_dir);
+    for (source, etag, fetched_at) in migrated {
+        states.entry(*source).or_insert_with(|| SourceState {
+            etag: etag.clone(),
+            fetched_at: Some(*fetched_at),
+            failed_at: None,
+        });
+    }
+    write_source_states(cache_dir, &states);
 }
 
 /// Older writers omitted `retrieved_at`; a dated bundle is newer than those caches. When both are

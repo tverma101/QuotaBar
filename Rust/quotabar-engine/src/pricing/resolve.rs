@@ -14,8 +14,11 @@
 //!    so fuzzy matching against it risks wrong dollars.
 
 use super::catalog::{normalized_key, PricingCatalog};
+use super::codecs;
 use super::rates::{ModelRates, TokenBreakdown};
+use super::store::{bundled_data, SourceId};
 use super::supplement::PricingSupplement;
+use crate::qlog;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -23,6 +26,11 @@ use std::sync::{Arc, OnceLock, RwLock};
 /// Called once per distinct name lacking a curated rate and an exact OpenRouter rate (including
 /// fallback-priced names), so discovery can revalidate the public catalogue.
 pub type RecheckHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Bound the resolution memos so long-lived scanners with many arbitrary model names cannot grow
+/// memory without limit. This matches the cache bounds Windows used before sharing the engine.
+const MAX_CACHED_MODELS: usize = 1024;
+const MAX_CACHED_MODEL_BYTES: usize = 256;
 
 #[derive(Clone)]
 enum MemoEntry {
@@ -96,12 +104,46 @@ impl ModelPricing {
         }
     }
 
+    /// A snapshot loaded only from the bundled supplement and compact catalogues.
+    pub fn from_bundled() -> ModelPricing {
+        let supplement = bundled_data(SourceId::Supplement)
+            .and_then(|data| match PricingSupplement::decode(data) {
+                Ok(supplement) => Some(supplement),
+                Err(error) => {
+                    qlog!(
+                        Error,
+                        "pricing",
+                        "bundled pricing_supplement.json unreadable: {error}"
+                    );
+                    None
+                }
+            })
+            .unwrap_or_default();
+        let catalog = |source: SourceId, label: &str| match bundled_data(source) {
+            Some(data) => codecs::catalog_from_compact(data).unwrap_or_else(|error| {
+                qlog!(Error, "pricing", "bundled {label} unreadable: {error}");
+                PricingCatalog::default()
+            }),
+            None => {
+                qlog!(Error, "pricing", "bundled {label} missing");
+                PricingCatalog::default()
+            }
+        };
+        ModelPricing::new(
+            supplement,
+            catalog(SourceId::Litellm, "pricing_litellm_snapshot.json"),
+            catalog(SourceId::ModelsDev, "pricing_models_dev_snapshot.json"),
+            PricingCatalog::default(),
+            None,
+        )
+    }
+
     /// Rates for `model`, or `None` when no source can price it (the caller flags the unknown model
     /// and counts its tokens at $0).
     pub fn resolve(&self, model: &str) -> Option<Arc<ModelRates>> {
         let entry = self.memoized_entry(model);
         if entry.wants_report() {
-            self.report_recheck(model);
+            self.report_recheck(model, &entry);
         }
         match entry {
             MemoEntry::Rates { rates, .. } => Some(rates),
@@ -125,6 +167,19 @@ impl ModelPricing {
             .map(|r| r.cost_dollars(tokens, timestamp, apply_long_context_rates))
     }
 
+    /// Cursor's scoped lookup: `cursor_alias_rules` may select Cursor-specific rates
+    /// (`cursor-<canonical>`); every other model goes through the shared lookup.
+    pub fn resolve_cursor(&self, model: &str) -> Option<Arc<ModelRates>> {
+        match self.cursor_canonical_name(model) {
+            Some(canonical) => self
+                .lookup(&format!("cursor-{canonical}"))
+                .or_else(|| self.lookup(&canonical))
+                .map(Arc::new)
+                .or_else(|| self.resolve(model)),
+            None => self.resolve(model),
+        }
+    }
+
     /// Cursor's usage CSV: scoped aliases may select Cursor-specific rates (`cursor-<canonical>`);
     /// every other model goes through the shared lookup.
     pub fn estimated_cursor_cost_dollars(
@@ -133,14 +188,7 @@ impl ModelPricing {
         tokens: &TokenBreakdown,
         apply_long_context_rates: bool,
     ) -> Option<f64> {
-        let rates = match self.cursor_canonical_name(model) {
-            Some(canonical) => self
-                .lookup(&format!("cursor-{canonical}"))
-                .or_else(|| self.lookup(&canonical))
-                .map(Arc::new)
-                .or_else(|| self.resolve(model)),
-            None => self.resolve(model),
-        }?;
+        let rates = self.resolve_cursor(model)?;
         Some(rates.cost_dollars(tokens, None, apply_long_context_rates))
     }
 
@@ -309,17 +357,20 @@ impl ModelPricing {
             None => MemoEntry::Unresolved { reported: false },
         };
         // Concurrent scans may resolve the same name at once; the first memoized result wins.
-        self.memo
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(model.to_string())
-            .or_insert(candidate)
-            .clone()
+        if model.len() > MAX_CACHED_MODEL_BYTES {
+            return candidate;
+        }
+        let mut memo = self.memo.write().unwrap_or_else(|e| e.into_inner());
+        if memo.len() < MAX_CACHED_MODELS || memo.contains_key(model) {
+            memo.entry(model.to_string()).or_insert(candidate).clone()
+        } else {
+            candidate
+        }
     }
 
     /// Flip the entry to reported under the lock, then call the hook outside it, so a name is handed
     /// to discovery at most once per snapshot.
-    fn report_recheck(&self, model: &str) {
+    fn report_recheck(&self, model: &str, entry: &MemoEntry) {
         let Some(hook) = &self.on_recheck else { return };
         let report = {
             let mut memo = self.memo.write().unwrap_or_else(|e| e.into_inner());
@@ -335,7 +386,8 @@ impl ModelPricing {
                     *reported = true;
                     true
                 }
-                _ => false,
+                Some(_) => false,
+                None => entry.wants_report(),
             }
         };
         if report {
@@ -524,8 +576,11 @@ fn memoized(
         return hit.clone();
     }
     let value = compute();
-    memo.write()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key.to_string(), value.clone());
+    if key.len() <= MAX_CACHED_MODEL_BYTES {
+        let mut memo = memo.write().unwrap_or_else(|e| e.into_inner());
+        if memo.len() < MAX_CACHED_MODELS || memo.contains_key(key) {
+            memo.insert(key.to_string(), value.clone());
+        }
+    }
     value
 }

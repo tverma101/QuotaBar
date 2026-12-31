@@ -1545,7 +1545,9 @@ fn fetch_cursor_usage_rows_via_events(
             };
             let cost_usd = pricing
                 .resolve_cursor(model)
-                .map(|r| r.cost_dollars_with_options(&tb, false))
+                .map(|r| {
+                    r.cost_dollars(&crate::model_pricing::pricing_tokens(&tb), None, false)
+                })
                 .unwrap_or(0.0);
             rows.push(CsvUsageRow {
                 day_key: day_key.clone(),

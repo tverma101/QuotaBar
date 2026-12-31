@@ -16,11 +16,12 @@ Keychain/environment host shim, and telemetry); they are listed below.
   incremental JSONL scanner, pricing, the accounting fold, and the shared `customization` core
   (canonical catalog, non-destructive layout/order reconciliation, identity migration, checksummed
   backup envelopes, and portable layout profiles). Windows uses the engine directly for OpenCode-billed
-  Hermes history and, in its Rust backend, for settings schema validation (`settings_persistence.rs`)
+  Hermes history, for the shared pricing store, resolver, feed merge, and caches and, in its Rust
+  backend, for settings schema validation (`settings_persistence.rs`)
   plus thin Tauri commands (`windows/src-tauri/src/customization.rs`); its React frontend reads the
   same canonical `customization_catalog.json` / `portable_layout.json` files and runs synchronous
   TypeScript mirrors pinned against the shared golden fixtures (`fixtures/customization/cases/`). Its
-  QuickJS provider runtime, standalone Hermes provider, pricing fallback, and account storage stay
+  QuickJS provider runtime, standalone Hermes provider, and account storage stay
   platform-owned. See [the consolidation proposal](cross-platform-consolidation.md).
 
 `Sources/CQuotabarCore/` is a clang target whose header declares the ABI; the `.c` shim is a link

@@ -6,12 +6,14 @@
 pub mod catalog;
 pub mod codecs;
 mod discovery;
+mod migration;
 pub mod rates;
 pub mod resolve;
 pub mod store;
 pub mod supplement;
 
 pub use catalog::{normalized_key, PricingCatalog};
+pub use migration::migrate_legacy_windows_caches;
 pub use rates::{ModelRates, PromptRateTier, TokenBreakdown, UtcPriceRateOverride};
 pub use resolve::ModelPricing;
 pub use store::{shared, shared_if_initialized, PricingStore, SourceId, StoreConfig};

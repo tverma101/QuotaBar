@@ -2,32 +2,12 @@
 //! shipped supplement and snapshots, loaded offline the way Swift's `TestPricing.bundled` does.
 
 use super::*;
-use crate::pricing::codecs::catalog_from_compact;
 use crate::pricing::gateway_identity;
-use crate::pricing::store::{bundled_data, SourceId};
 use std::sync::{Arc, OnceLock};
 
 pub(super) fn pricing() -> &'static ModelPricing {
     static BUNDLED: OnceLock<ModelPricing> = OnceLock::new();
-    BUNDLED.get_or_init(|| {
-        let supplement = PricingSupplement::decode(
-            bundled_data(SourceId::Supplement).expect("bundled supplement"),
-        )
-        .expect("bundled supplement decodes");
-        let primary =
-            catalog_from_compact(bundled_data(SourceId::Litellm).expect("bundled litellm"))
-                .expect("litellm decodes");
-        let secondary =
-            catalog_from_compact(bundled_data(SourceId::ModelsDev).expect("bundled models.dev"))
-                .expect("models.dev decodes");
-        ModelPricing::new(
-            supplement,
-            primary,
-            secondary,
-            PricingCatalog::default(),
-            None,
-        )
-    })
+    BUNDLED.get_or_init(ModelPricing::from_bundled)
 }
 
 pub(super) fn r(model: &str) -> Option<Arc<ModelRates>> {
