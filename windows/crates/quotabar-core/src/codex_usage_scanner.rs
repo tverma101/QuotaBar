@@ -3,11 +3,10 @@
 use crate::claude_usage_scanner;
 use crate::codex_pricing::{self, CodexCostInput};
 use crate::log_usage_types::{
-    DailyUsageRow, LogScanStatus, ModelDayUsage, cap_log_files_by_mtime,
-    expand_tilde, for_each_line, host_query_response, local_day_key_from_offset, merge_daily_rows,
-    since_from_compact, warn_unreadable_usage_file, UsageFileCache,
-    USAGE_FILE_CACHE_MAX_FILES, ScanResultCache, contains_bytes, usage_file_fingerprint,
-    usage_scan_file_token_with_fingerprint, usage_scan_result_key,
+    DailyUsageRow, DiscoveredFile, LogScanStatus, ModelDayUsage, ScanResultCache, USAGE_FILE_CACHE_MAX_FILES,
+    UsageFileCache, UsageScanFiles, cap_log_files_by_mtime, contains_bytes, expand_tilde,
+    file_mtime_in_window, for_each_line, host_query_response, local_day_key_from_offset,
+    merge_daily_rows, since_from_compact, warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, Utc};
@@ -35,12 +34,6 @@ struct CodexEvent {
     total: i32,
     is_fast: bool,
     is_ultrafast: bool,
-}
-
-struct DiscoveredFile {
-    path: PathBuf,
-    size: u64,
-    mtime: SystemTime,
 }
 
 pub fn query_daily_since(since_compact: &str, home_path: Option<&str>) -> (LogScanStatus, Vec<DailyUsageRow>) {
@@ -92,18 +85,8 @@ fn scan_homes_since(homes: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPric
     if files.is_empty() {
         return None;
     }
-    let fingerprinted: Vec<_> = files
-        .iter()
-        .filter(|file| !file_mtime_before(&file.mtime, since))
-        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
-        .collect();
-    let result_key = usage_scan_result_key(
-        since,
-        pricing.revision(),
-        fingerprinted.iter().map(|(file, fingerprint)| {
-            usage_scan_file_token_with_fingerprint(&file.path, file.size, file.mtime, *fingerprint)
-        }),
-    );
+    let scan_files = UsageScanFiles::new(&files, since);
+    let result_key = scan_files.result_key(pricing.revision());
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
         return Some(rows);
     }
@@ -116,20 +99,21 @@ fn scan_homes_since(homes: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPric
             })
         });
         let mut scanned_paths = HashSet::new();
-        for (file, fingerprint) in &fingerprinted {
+        for entry in scan_files.files() {
+            let file = entry.file;
             scanned_paths.insert(file.path.to_string_lossy().to_string());
             let file_events = cache.get_or_parse_with_fingerprint(
                 &file.path,
                 file.size,
                 file.mtime,
-                *fingerprint,
+                entry.fingerprint,
                 || parse_file(&file.path),
             );
             cached_event_files.push(file_events);
         }
         cache.finish_scan(
             &scanned_paths,
-            |mtime| !file_mtime_before(mtime, since),
+            |mtime| file_mtime_in_window(mtime, since),
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
@@ -269,16 +253,6 @@ fn collect_session_files(
             }
         }
     }
-}
-
-fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
-    let Ok(duration) = mtime.duration_since(SystemTime::UNIX_EPOCH) else {
-        return false;
-    };
-    let Some(file_dt) = DateTime::<Utc>::from_timestamp(duration.as_secs() as i64, 0) else {
-        return false;
-    };
-    file_dt < since
 }
 
 #[derive(Clone, Default)]
