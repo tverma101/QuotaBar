@@ -255,6 +255,31 @@ final class ProviderCardRowsTests: XCTestCase {
         XCTAssertEqual(height([2, 2, 2], ideal: 200), 90, "A name that needs the line gets it")
     }
 
+    /// Clicking a tile only changed a format the tile never displayed, so nothing happened.
+    func testFlippedLimitTileShowsItsResetTimeAndFlipsBack() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var data = limit("Weekly", used: 20, showsPace: true).data
+        data.alwaysShowPacing = true
+        data.resetsAt = now.addingTimeInterval(3.5 * 86_400)
+        data.periodDurationMs = 7 * 86_400_000
+        XCTAssertEqual(LimitTile.footer(for: data, showsReset: false, now: now)?.text, "~60% left at reset")
+        XCTAssertEqual(LimitTile.footer(for: data, showsReset: true, now: now)?.text, "Resets in 3d 12h")
+
+        // A spent limit still gives way to the reset, and a limit without one keeps its own line.
+        var spent = limit("Weekly", used: 100, showsPace: true).data
+        spent.resetsAt = data.resetsAt
+        spent.periodDurationMs = data.periodDurationMs
+        XCTAssertEqual(LimitTile.footer(for: spent, showsReset: false, now: now)?.text, "Limit reached")
+        XCTAssertEqual(LimitTile.footer(for: spent, showsReset: true, now: now)?.text, "Resets in 3d 12h")
+        data.resetsAt = nil
+        data.periodDurationMs = 5 * 3_600_000
+        XCTAssertNil(LimitTile.footer(for: data, showsReset: false, now: now))
+        XCTAssertEqual(LimitTile.footer(for: data, showsReset: true, now: now)?.text, "Resets in 5h")
+        data.periodDurationMs = nil
+        XCTAssertEqual(LimitTile.footer(for: data, showsReset: true, now: now),
+                       LimitTile.paceLine(for: data, now: now))
+    }
+
     /// "Cursor Models" was cut short beside "Total Usage".
     func testEverydayLimitNamesFitTwoAcross() {
         let half: CGFloat = (256 - 14) / 2

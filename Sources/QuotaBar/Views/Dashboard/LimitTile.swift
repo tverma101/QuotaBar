@@ -1,12 +1,14 @@
 import SwiftUI
 
 /// One limit as a small tile: its name, how much is left (or used), and a thin bar in the pace color with
-/// the even-pace tick. Everything timed, such as the reset and a projected run-out, waits for hover.
+/// the even-pace tick. Hovering reads everything at once.
 ///
-/// Clicking the percentage flips Used/Left everywhere; clicking the rest flips the reset-time format.
+/// Clicking the percentage flips Used/Left everywhere; clicking the rest flips every tile on the card
+/// between its pace line and its reset time.
 struct LimitTile: View {
     let data: WidgetData
-    var onToggleResetDisplay: (() -> Void)?
+    var showsReset = false
+    var onToggleReset: (() -> Void)?
     var onToggleMeterStyle: (() -> Void)?
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
@@ -47,6 +49,24 @@ struct LimitTile: View {
         }
     }
 
+    /// The line under the bar: the pace verdict, or the reset time while the card is flipped to resets.
+    /// A limit without a reset keeps its pace line either way.
+    nonisolated static func footer(
+        for data: WidgetData,
+        showsReset: Bool,
+        state: WidgetData.MeterState? = nil,
+        now: Date = Date()
+    ) -> PaceLine? {
+        // An unstarted window has no reset date yet, only its length: "Resets in 5h".
+        let hasReset = data.hasData && data.subtitleOverride == nil
+            && (data.resetsAt != nil || data.periodDurationMs != nil || data.isFreshSessionWindow(now: now))
+        if showsReset, hasReset,
+           let reset = data.boundedTrailingText(now: now) {
+            return PaceLine(text: reset, severity: nil, showsFlame: false)
+        }
+        return paceLine(for: data, state: state, now: now)
+    }
+
     var body: some View {
         if data.resetsAt != nil {
             // The pace color and tick move with the clock, not only with a refresh.
@@ -65,7 +85,7 @@ struct LimitTile: View {
                 value(state)
             }
             bar(state)
-            if let pace = Self.paceLine(for: data, state: state) {
+            if let pace = Self.footer(for: data, showsReset: showsReset, state: state) {
                 HStack(spacing: 3) {
                     if pace.showsFlame {
                         Image(systemName: "flame.fill")
@@ -82,7 +102,7 @@ struct LimitTile: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle().inset(by: -3))
-        .onTapGesture { if data.hasResetLabel() { onToggleResetDisplay?() } }
+        .onTapGesture { onToggleReset?() }
         .hoverTooltip { Self.details(for: data).joined(separator: "\n") }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(data.title): \(Self.details(for: data).joined(separator: ". "))")
@@ -90,8 +110,8 @@ struct LimitTile: View {
             if data.hasMeterStyleToggle, let onToggleMeterStyle {
                 Button("Switch Between Used and Left", action: onToggleMeterStyle)
             }
-            if data.hasResetLabel(), let onToggleResetDisplay {
-                Button("Switch Reset Time Format", action: onToggleResetDisplay)
+            if let onToggleReset {
+                Button(showsReset ? "Show Pacing" : "Show Reset Times", action: onToggleReset)
             }
         }
     }
