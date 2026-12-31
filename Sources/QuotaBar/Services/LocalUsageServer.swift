@@ -151,6 +151,9 @@ final class LocalUsageServer {
     }
 
     private func respond(to head: String, over connection: NWConnection) {
+        // The request head is complete, so the 5-second head timeout must not cancel a large
+        // response while its JSON is still being encoded off the main actor.
+        activeConnections[ObjectIdentifier(connection)]?.timeout.cancel()
         guard LocalAPIAccessPolicy.allows(head, port: port) else {
             finish(connection, with: LocalUsageAPI.forbidden)
             return
