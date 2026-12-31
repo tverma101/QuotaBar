@@ -160,4 +160,39 @@ final class ReorderGeometryTests: XCTestCase {
             orderedIDs: ["above", "divider", "dragged"],
         ), "divider")
     }
+
+    func testCrossingThresholdHorizontallyForSideBySideLimitTiles() {
+        let frames = [
+            "left": CGRect(x: 14, y: 50, width: 100, height: 36),
+            "right": CGRect(x: 128, y: 50, width: 100, height: 36)
+        ]
+
+        // Dragging right along the top edge (within top 20% of y) still crosses horizontally at 20% of x.
+        XCTAssertNil(reorderTarget(
+            at: CGPoint(x: 140, y: 52),
+            in: frames,
+            excluding: "left",
+            orderedIDs: ["left", "right"]
+        ))
+        XCTAssertEqual(reorderTarget(
+            at: CGPoint(x: 150, y: 52),
+            in: frames,
+            excluding: "left",
+            orderedIDs: ["left", "right"]
+        ), "right")
+
+        // Dragging left along the bottom edge (within bottom 20% of y) still crosses horizontally.
+        XCTAssertNil(reorderTarget(
+            at: CGPoint(x: 104, y: 84),
+            in: frames,
+            excluding: "right",
+            orderedIDs: ["left", "right"]
+        ))
+        XCTAssertEqual(reorderTarget(
+            at: CGPoint(x: 92, y: 84),
+            in: frames,
+            excluding: "right",
+            orderedIDs: ["left", "right"]
+        ), "left")
+    }
 }

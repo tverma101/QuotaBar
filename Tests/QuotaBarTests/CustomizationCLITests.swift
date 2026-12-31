@@ -74,7 +74,7 @@ final class CustomizationCLITests: XCTestCase {
 
         let exported = try PortableLayoutProfile.export(from: stores)
         let restored = try CustomizationDocument.read(exported)
-        XCTAssertEqual(restored.providers?.map(\.id), ["claude"])
+        XCTAssertEqual(restored.providers?.map(\.id), ["claude", "zai"])
         XCTAssertNil(restored.allCodexAccountsHidden)
         XCTAssertNil(restored.menuBarUsageShown)
         XCTAssertNil(restored.settings?["hide-account-names"])
@@ -99,7 +99,10 @@ final class CustomizationCLITests: XCTestCase {
         let exported = try PortableLayoutProfile.export(from: stores)
         let document = try CustomizationDocument.read(exported)
         let codex = try XCTUnwrap(document.providers?.first { $0.id == "codex" })
-        XCTAssertEqual(codex.metrics.map(\.id), ["codex.session", "codex.weekly"])
+        XCTAssertEqual(
+            codex.metrics.map(\.id),
+            ["codex.session", "codex.weekly", "codex.today", "codex.yesterday", "codex.last30"]
+        )
         let text = String(decoding: exported, as: UTF8.self)
         XCTAssertFalse(text.contains(account))
         XCTAssertFalse(text.contains("example.com"))

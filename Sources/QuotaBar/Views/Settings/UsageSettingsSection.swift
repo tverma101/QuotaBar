@@ -27,10 +27,10 @@ struct UsageSettingsSection: View {
                     .settingsSwitchStyle()
                     .hoverTooltip("Show how you're pacing on every metric with a reset window, not just ones near their limit")
             }
-            // Turned-off providers keep their last-known rows, spend share, and history by default;
-            // they are never refreshed either way.
+            // Turned-off providers keep their spend share and history by default; they are hidden
+            // from the dashboard and never refreshed either way.
             SettingsToggleRow("Show Turned-Off Providers", isOn: $layoutStore.showsDisabledProviderUsage)
-            SettingsCaption("Keeps a turned-off provider's last-known usage in the dashboard, Total Spend and History. Turned-off providers are not refreshed.")
+            SettingsCaption("Keeps a turned-off provider's saved usage in Total Spend and History. Turned-off providers are hidden from the dashboard and not refreshed.")
             SettingsDivider()
             // The dashboard's cross-provider Total Spend card; at least one enabled spend-capable
             // provider must exist, so this toggle can't conjure it up alone.

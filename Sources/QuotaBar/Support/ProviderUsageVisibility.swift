@@ -4,9 +4,29 @@ import Foundation
 /// the dashboard, Total Spend and Usage History all decide from the same inputs, and the on/off
 /// behavior is unit-testable without hosting SwiftUI.
 ///
-/// These decide only what is *shown*. Refresh selection, notifications, the menu-bar strip and
-/// account pooling keep reading provider enablement directly.
+/// Turning a provider off in Customize always hides its dashboard card; Show Turned-Off Providers
+/// keeps its saved usage in Total Spend and Usage History only. Refresh selection, notifications,
+/// the menu-bar strip and account pooling keep reading provider enablement directly.
 enum ProviderUsageVisibility {
+    /// One card on the dashboard (and in Options → Share Screenshot), after pooling combined Codex
+    /// accounts and folding Claude history-only sources into their host.
+    struct DashboardCard: Identifiable {
+        let group: ProviderGroup
+        let codexPoolIDs: [String]
+        let additionalClaudeHistoryIDs: [String]
+        var id: ProviderGroup.ID { group.id }
+
+        /// The pooled Codex host speaks for the whole family, not the single account its card was
+        /// discovered as.
+        var displayProvider: Provider {
+            if !codexPoolIDs.isEmpty {
+                return Provider(id: group.provider.id, displayName: "Codex",
+                                icon: group.provider.icon, links: group.provider.links)
+            }
+            return group.provider
+        }
+    }
+
     /// A saved-usage exclusion applies only while the provider is off. Enabling it must always
     /// restore ordinary live visibility, regardless of its dormant preference.
     static func includesProvider(
@@ -20,23 +40,46 @@ enum ProviderUsageVisibility {
 
     /// Provider groups the dashboard (and its share menu) show, in the caller's order.
     ///
-    /// `groups` is `LayoutStore.displayGroups`, which already includes turned-off providers while
-    /// the setting is on. A turned-off provider stays only when it has a last-known snapshot to
-    /// render: every registered provider has placed metrics, so without that check the dashboard
-    /// would fill with empty cards for providers that never ran.
+    /// Only enabled providers appear as dashboard cards. Turned-off providers never render cards on
+    /// the dashboard; `Show Turned-Off Providers` applies to Total Spend and Usage History instead.
     static func dashboardGroups(
         _ groups: [ProviderGroup],
-        showsDisabledProviderUsage: Bool,
-        excludedSavedUsageIDs: Set<String> = [],
-        isProviderEnabled: (String) -> Bool,
-        hasSnapshot: (String) -> Bool
+        isProviderEnabled: (String) -> Bool
     ) -> [ProviderGroup] {
-        groups.filter { group in
-            if isProviderEnabled(group.provider.id) { return true }
-            return includesProvider(group.provider.id, showsDisabledProviderUsage: showsDisabledProviderUsage,
-                                    excludedSavedUsageIDs: excludedSavedUsageIDs, isProviderEnabled: isProviderEnabled)
-                && hasSnapshot(group.provider.id)
-        }
+        groups.filter { isProviderEnabled($0.provider.id) }
+    }
+
+    /// Dashboard cards in display order after removing turned-off providers, pooling combined Codex
+    /// accounts onto one host card, and folding Claude history-only sources into their host. Shared
+    /// by `WidgetGroupedListView` and `HeaderView`'s Share Screenshot menu so both always agree.
+    @MainActor
+    static func dashboardCards(
+        from groups: [ProviderGroup],
+        combinesCodexAccounts: Bool,
+        isProviderEnabled: (String) -> Bool,
+        isClaudeHistoryOnly: (String) -> Bool,
+        hasVisibleHistoryRow: (ProviderGroup) -> Bool
+    ) -> [DashboardCard] {
+        let enabled = dashboardGroups(groups, isProviderEnabled: isProviderEnabled)
+        let codexPool = CodexAccountPool.poolIDs(in: enabled.map(\.provider.id), enabled: combinesCodexAccounts)
+        let pooledSiblingIDs = Set(codexPool.dropFirst())
+        let claudeGroups = enabled.filter { ProviderAccountID.family(of: $0.id) == "claude" }
+        let claudeHost = claudeCombinedHistoryHost(
+            claudeGroups: claudeGroups,
+            isProviderEnabled: isProviderEnabled,
+            isHistoryOnly: isClaudeHistoryOnly,
+            hasVisibleHistoryRow: hasVisibleHistoryRow
+        )
+        let extraHistoryIDs = Set(claudeHost.extraHistoryIDs)
+        return enabled
+            .filter { !pooledSiblingIDs.contains($0.id) && !extraHistoryIDs.contains($0.id) }
+            .map { group in
+                DashboardCard(
+                    group: group,
+                    codexPoolIDs: group.provider.id == codexPool.first ? codexPool : [],
+                    additionalClaudeHistoryIDs: group.id == claudeHost.host?.id ? claudeHost.extraHistoryIDs : []
+                )
+            }
     }
 
     /// Which Claude group hosts the combined history card, and the history-only groups folded into

@@ -37,7 +37,7 @@ export function collectTrayIssues(args: {
   if (!pluginSettings) return []
 
   const out: TrayIssueEntry[] = []
-  for (const instanceId of getEnabledPluginIds(pluginSettings)) {
+  for (const instanceId of getEnabledPluginIds(pluginSettings, pluginsMeta)) {
     const state = pluginStates[instanceId]
     if (!state?.error) continue
     const displayName = getProviderDisplayName(instanceId, pluginSettings, pluginsMeta)

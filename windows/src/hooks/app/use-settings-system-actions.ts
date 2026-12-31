@@ -11,6 +11,7 @@ import {
   type PluginSettings,
 } from "@/lib/settings"
 
+import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 type UseSettingsSystemActionsArgs = {
@@ -40,7 +41,10 @@ export function useSettingsSystemActions({
     setAutoUpdateInterval(value)
 
     if (pluginSettings) {
-      const enabledIds = getEnabledPluginIds(pluginSettings)
+      const enabledIds = getEnabledPluginIds(
+        pluginSettings,
+        useAppPluginStore.getState().pluginsMeta,
+      )
       if (enabledIds.length > 0) {
         setAutoUpdateNextAt(Date.now() + value * 60_000)
       } else {

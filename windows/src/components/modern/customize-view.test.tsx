@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, it, vi } from "vitest"
-import { CustomizeProviderDetail, type CustomizeMetric } from "@/components/modern/customize-view"
+import { CustomizeProviderDetail, CustomizeProviderList, type CustomizeMetric } from "@/components/modern/customize-view"
 import { metricId } from "@/lib/metric-id"
 import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
 import { saveModernLayout } from "@/lib/settings"
@@ -52,4 +52,50 @@ it("shows feedback when a third pin would exceed the provider limit", async () =
   await user.click(thirdPin)
   expect(thirdPin).toHaveAttribute("aria-pressed", "true")
   expect(screen.queryByText("Up to 2 pins per provider")).not.toBeInTheDocument()
+})
+
+it("explains auto-promotion when every enabled metric sits in On Demand", () => {
+  const onlyOnDemand: CustomizeMetric[] = [
+    { id: metricId("claude", "Session"), lineLabel: "Session", pinnable: true, placed: false, onDemand: false },
+    { id: metricId("claude", "Today"), lineLabel: "Today", pinnable: false, placed: true, onDemand: true },
+  ]
+  render(<CustomizeProviderDetail metrics={onlyOnDemand} onTogglePlaced={vi.fn()} onArrange={vi.fn()} />)
+  expect(screen.getByText(/At least one metric stays visible on the dashboard card/i)).toBeInTheDocument()
+})
+
+it("summarizes multi-account enablement in the Customize provider list", () => {
+  render(
+    <CustomizeProviderList
+      providers={[
+        {
+          id: "codex",
+          name: "Codex",
+          family: "Codex",
+          enabled: true,
+          metricCount: 2,
+          accounts: [
+            { id: "codex", label: "Personal", enabled: true },
+            { id: "codex:work", label: "Work", enabled: false },
+          ],
+        },
+        {
+          id: "claude",
+          name: "Claude",
+          family: "Claude",
+          enabled: true,
+          metricCount: 3,
+          accounts: [
+            { id: "claude", label: "Personal", enabled: true },
+            { id: "claude:work", label: "Work", enabled: true },
+          ],
+        },
+      ]}
+      onToggleProvider={vi.fn()}
+      onReorder={vi.fn()}
+      onOpenProvider={vi.fn()}
+      onOpenSettings={vi.fn()}
+    />,
+  )
+  expect(screen.getByText("1 of 2 accounts enabled")).toBeInTheDocument()
+  expect(screen.getByText("2 of 2 sources enabled")).toBeInTheDocument()
 })

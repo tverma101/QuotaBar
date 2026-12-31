@@ -4,6 +4,7 @@ import SwiftUI
 struct QuickActionsView: View {
     @Environment(LayoutStore.self) private var layout
     @AppStorage(AccountNamePrivacySetting.key) private var maskNames = AccountNamePrivacySetting.defaultValue
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     @State private var query = ""
     @State private var cursor = 0
 
@@ -96,7 +97,7 @@ struct QuickActionsView: View {
             .font(.system(size: 13))
             .padding(.horizontal, 8)
             .frame(height: 34)
-            .background(.primary.opacity(selected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 7))
+            .background(.primary.opacity(selected ? 0.1 : 0), in: panelStyle.shape(cornerRadius: 7))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

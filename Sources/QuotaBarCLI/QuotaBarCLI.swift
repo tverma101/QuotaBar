@@ -25,7 +25,7 @@ struct QuotaBarCLI {
             if commandLine.first == "headless-panel" {
                 let arguments = Array(commandLine.dropFirst())
                 if arguments.isEmpty || ["help", "--help", "-h"].contains(arguments[0]) {
-                    print(await HeadlessPanelCommand.help)
+                    print(HeadlessPanelCommand.help)
                     return
                 }
                 try await HeadlessPanelCommand.run(arguments, settingsDomain: AppBundleLocator.locate().bundleIdentifier)

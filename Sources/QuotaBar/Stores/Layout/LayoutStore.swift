@@ -124,17 +124,22 @@ final class LayoutStore {
 
     var showsMenuBarUsage: Bool {
         didSet {
-            if showsMenuBarUsage != oldValue { persistence.saveShowsMenuBarUsage(showsMenuBarUsage) }
+            if showsMenuBarUsage != oldValue {
+                persistence.saveShowsMenuBarUsage(showsMenuBarUsage)
+                if !isApplyingUndo { persistDurableEnvelope() }
+            }
         }
     }
 
-    /// Whether turned-off providers keep their dashboard cards (with last-known data), their slice of
-    /// Total Spend, and their Usage History. They are still never refreshed — this only governs what
-    /// is shown. Persisted; defaults to on so disabling a provider doesn't erase the usage it recorded.
+    /// Whether turned-off providers keep their slice of Total Spend and their Usage History. Turned-off
+    /// providers are hidden from the dashboard and never refreshed — this only governs whether saved
+    /// history stays counted in Total Spend and History. Persisted; defaults to on so disabling a
+    /// provider doesn't erase the usage it recorded.
     var showsDisabledProviderUsage: Bool {
         didSet {
             guard showsDisabledProviderUsage != oldValue else { return }
             persistence.saveShowsDisabledProviderUsage(showsDisabledProviderUsage)
+            if !isApplyingUndo { persistDurableEnvelope() }
             invalidateDerivedCaches()
             onShowsDisabledProviderUsageChange?()
         }
@@ -156,6 +161,7 @@ final class LayoutStore {
         guard value != suppressCodexMenuBar else { return }
         suppressCodexMenuBar = value
         persistence.saveSuppressCodexMenuBar(value)
+        if !isApplyingUndo { persistDurableEnvelope() }
     }
 
     /// Descriptor ids that sit below the per-provider "Shown on expand" divider: the dashboard hides
@@ -218,12 +224,20 @@ final class LayoutStore {
 
     /// Menu-bar display style (Text strip vs. compact Bars). Persisted; defaults to `.text`.
     var menuBarStyle: MenuBarStyle {
-        didSet { persistence.saveMenuBarStyle(menuBarStyle) }
+        didSet {
+            guard menuBarStyle != oldValue else { return }
+            persistence.saveMenuBarStyle(menuBarStyle)
+            if !isApplyingUndo { persistDurableEnvelope() }
+        }
     }
 
     let registry: WidgetRegistry
     let backendOnlyProviderIDs: Set<String>
     private let persistence: LayoutPersistence
+    /// Saved customizations for providers, accounts, or metrics not currently registered in
+    /// `registry`. Excluded from active UI state and merged back on every persist so transient
+    /// catalog gaps or build switches never destroy saved customizations.
+    @ObservationIgnored private var preserved: PreservedLayoutState
     private let defaultMetricIDs: [String]
     private let defaultPinnedMetricIDs: [String]
     private let defaultExpandedMetricIDs: [String]
@@ -346,12 +360,14 @@ final class LayoutStore {
         expandedMetricIDs = initial.expandedMetricIDs
         expandedProviderIDs = initial.expandedProviderIDs
         defaultExpandedOnEnableIDs = initial.defaultExpandedOnEnableIDs
-        // Filtered through the registry, like every other persisted id set here (pins, expanded metrics,
-        // expanded providers). This one was loaded raw, so a descriptor id that a later version renamed or
-        // removed stayed in the blob forever: the set grew without bound across upgrades, and an id that
-        // ever reappeared would silently re-arm the opt-in for a row the user had never chosen. The stale
-        // entry is also unreachable from Customize, because that switch reads `placed` rather than the
-        // opt-in, so nothing could clear it.
+        preserved = initial.preserved
+
+        // Active opt-ins stay filtered through the registry so only live descriptors take effect.
+        // Dormant opt-ins whose `PlacedWidget` is still preserved on disk survive alongside it so
+        // customizations for temporarily absent providers/metrics return intact; unreachable dead
+        // opt-ins with no matching placement are pruned cleanly.
+        let retired = LayoutOrdering.retiredDescriptorIDs
+        let preservedPlacedIDs = Set(preserved.placed.map(\.descriptorID))
         let hadStoredMetricOptIns = persistence.hasStoredExplicitlyEnabledMetrics
         let savedExplicitlyEnabled = persistence.loadExplicitlyEnabledMetrics()
         let inferredLegacyOptIns: Set<String>
@@ -376,23 +392,21 @@ final class LayoutStore {
             )
         }
         let loadedExplicitlyEnabled = savedExplicitlyEnabled.union(inferredLegacyOptIns)
-        explicitlyEnabledMetricIDs = loadedExplicitlyEnabled.filter { registry.descriptor(id: $0) != nil }
+        explicitlyEnabledMetricIDs = loadedExplicitlyEnabled.filter {
+            registry.descriptor(id: $0) != nil && !retired.contains($0)
+        }
+        preserved.explicitlyEnabledMetricIDs = savedExplicitlyEnabled.filter {
+            preservedPlacedIDs.contains($0) && !retired.contains($0)
+        }
         menuBarStyle = initial.menuBarStyle
 
-        // Write the pruned set back so the blob cannot keep accumulating dead ids.
-        if !hadStoredMetricOptIns || explicitlyEnabledMetricIDs != savedExplicitlyEnabled {
+        // Write back only when inferring legacy opt-ins or pruning unreachable/retired entries.
+        if !hadStoredMetricOptIns
+            || explicitlyEnabledMetricIDs.union(preserved.explicitlyEnabledMetricIDs) != savedExplicitlyEnabled
+        {
             persistExplicitlyEnabledMetrics()
         }
-        // Prune deprecated redundant zai.zcodeTokens if present in saved placements
-        if placed.contains(where: { $0.descriptorID == "zai.zcodeTokens" }) {
-            placed.removeAll { $0.descriptorID == "zai.zcodeTokens" }
-            persist()
-        }
-        if expandedMetricIDs.contains("zai.zcodeTokens") {
-            expandedMetricIDs.remove("zai.zcodeTokens")
-            persistExpanded()
-        }
-        defaultExpandedOnEnableIDs.remove("zai.zcodeTokens")
+        if initial.shouldPersistMetricOrder { persistMetricOrder() }
         if initial.shouldPersistExpandOnEnable {
             persistExpandOnEnable()
         }
@@ -402,6 +416,9 @@ final class LayoutStore {
         if let seededAccountPins = initial.seededAccountPinsToPersist {
             persistSeededAccountPins(seededAccountPins)
         }
+        if let seededAccountLayouts = initial.seededAccountLayoutsToPersist {
+            persistence.saveSeededAccountLayouts(seededAccountLayouts)
+        }
         if let seededDefaultPins = initial.seededDefaultPinsToPersist {
             persistence.saveSeededDefaultPins(seededDefaultPins)
         }
@@ -409,6 +426,16 @@ final class LayoutStore {
             persistence.saveSeededExpandOnEnable(seededExpandOnEnable)
         }
         syncPlacedOrder(persistChanges: initial.shouldPersistPlaced)
+        if persistence.hasStoredLayout && persistence.loadRecoverableSnapshot() == nil
+            && persistence.loadPlaced() != nil {
+            persistDurableEnvelope()
+        } else if initial.seededAccountLayoutsToPersist != nil
+            || initial.seededDefaultsToPersist != nil
+            || initial.seededAccountPinsToPersist != nil
+            || initial.seededDefaultPinsToPersist != nil
+            || initial.seededExpandOnEnableToPersist != nil {
+            if persistence.hasStoredLayout { persistDurableEnvelope() }
+        }
     }
 
     func isProviderExpanded(_ providerID: String) -> Bool {
@@ -482,8 +509,41 @@ final class LayoutStore {
             pinnedMetricIDs: pinnedMetricIDs,
             expandedMetricIDs: expandedMetricIDs,
             defaultExpandedOnEnableIDs: defaultExpandedOnEnableIDs,
-            explicitlyEnabledMetricIDs: explicitlyEnabledMetricIDs
+            explicitlyEnabledMetricIDs: explicitlyEnabledMetricIDs,
+            preserved: preserved,
+            hiddenMenuBarProviderIDs: hiddenMenuBarProviderIDs,
+            showsMenuBarUsage: showsMenuBarUsage,
+            suppressCodexMenuBar: suppressCodexMenuBar,
+            showsDisabledProviderUsage: showsDisabledProviderUsage,
+            seededDefaults: persistence.loadSeededDefaults().map(Set.init),
+            seededAccountPins: persistence.loadSeededAccountPins().map(Set.init),
+            seededAccountLayouts: persistence.loadSeededAccountLayouts().map(Set.init),
+            seededDefaultPins: persistence.loadSeededDefaultPins().map(Set.init),
+            seededExpandOnEnable: persistence.loadSeededExpandOnEnable().map(Set.init)
         )
+    }
+
+    /// Dry-run check used before recording a pre-import backup so idempotent re-imports perform zero
+    /// disk writes while real imports record their backup BEFORE mutating any state.
+    func wouldChangeLayoutEdit(_ edit: (inout LayoutSnapshot) -> Void) -> Bool {
+        let before = currentSnapshot()
+        var next = before
+        edit(&next)
+        if next.providerOrder != before.providerOrder {
+            next.providerOrder = LayoutOrdering.mergingPreservedIDs(
+                into: next.providerOrder,
+                previous: before.providerOrder
+            )
+        }
+        guard next != before else { return false }
+        let providers = registry.orderedProviderIDs(savedOrder: next.providerOrder)
+        let metricOrders = next.metricOrderByProvider
+        next.placed = Self.orderedPlaced(next.placed, providers: providers) { providerID in
+            LayoutOrdering.normalizedMetricIDs(
+                metricOrders[providerID] ?? [], validIDs: registry.descriptors(for: providerID).map(\.id)
+            )
+        }
+        return next != before
     }
 
     /// Apply a validated layout edit once, with one sort and one undo entry for the whole profile.
@@ -491,6 +551,12 @@ final class LayoutStore {
         let before = currentSnapshot()
         var next = before
         edit(&next)
+        if next.providerOrder != before.providerOrder {
+            next.providerOrder = LayoutOrdering.mergingPreservedIDs(
+                into: next.providerOrder,
+                previous: before.providerOrder
+            )
+        }
         guard next != before else { return }
         let providers = registry.orderedProviderIDs(savedOrder: next.providerOrder)
         let metricOrders = next.metricOrderByProvider
@@ -586,13 +652,32 @@ final class LayoutStore {
         expandedMetricIDs = snapshot.expandedMetricIDs
         defaultExpandedOnEnableIDs = snapshot.defaultExpandedOnEnableIDs
         explicitlyEnabledMetricIDs = snapshot.explicitlyEnabledMetricIDs
-        persist()
-        persistExplicitlyEnabledMetrics()
-        persistProviderOrder()
-        persistMetricOrder()
-        persistPins()
-        persistExpanded()
-        persistExpandOnEnable()
+        preserved = snapshot.preserved
+        hiddenMenuBarProviderIDs = snapshot.hiddenMenuBarProviderIDs
+        showsMenuBarUsage = snapshot.showsMenuBarUsage
+        suppressCodexMenuBar = snapshot.suppressCodexMenuBar
+        showsDisabledProviderUsage = snapshot.showsDisabledProviderUsage
+        persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
+        persistence.saveShowsMenuBarUsage(showsMenuBarUsage)
+        persistence.saveSuppressCodexMenuBar(suppressCodexMenuBar)
+        persistence.saveShowsDisabledProviderUsage(showsDisabledProviderUsage)
+        persistence.restoreSeededDefaults(snapshot.seededDefaults)
+        persistence.restoreSeededAccountPins(snapshot.seededAccountPins)
+        persistence.restoreSeededAccountLayouts(snapshot.seededAccountLayouts)
+        persistence.restoreSeededDefaultPins(snapshot.seededDefaultPins)
+        persistence.restoreSeededExpandOnEnable(snapshot.seededExpandOnEnable)
+        persistence.savePlaced(placed + preserved.placed)
+        persistence.saveExplicitlyEnabledMetrics(explicitlyEnabledMetricIDs.union(preserved.explicitlyEnabledMetricIDs))
+        persistence.saveProviderOrder(providerOrder)
+        let mergedMetricOrder = mergedMetricOrderForPersistence()
+        for (providerID, activeOrder) in metricOrderByProvider where preserved.metricOrderByProvider[providerID] != nil {
+            preserved.metricOrderByProvider[providerID] = mergedMetricOrder[providerID] ?? activeOrder
+        }
+        persistence.saveMetricOrder(mergedMetricOrder)
+        persistence.savePins(pinnedMetricIDs.union(preserved.pinnedMetricIDs))
+        persistence.saveExpandedMetrics(expandedMetricIDs.union(preserved.expandedMetricIDs))
+        persistence.saveExpandOnEnable(defaultExpandedOnEnableIDs.union(preserved.expandOnEnableIDs))
+        persistDurableEnvelope()
     }
 
     // MARK: - Menu bar pins
@@ -686,34 +771,178 @@ final class LayoutStore {
 
     func setMenuBarProviderVisible(_ visible: Bool, for providerID: String) {
         guard registry.provider(id: providerID) != nil else { return }
-        let changed: Bool
-        if visible {
-            changed = hiddenMenuBarProviderIDs.remove(providerID) != nil
-        } else {
-            changed = hiddenMenuBarProviderIDs.insert(providerID).inserted
+        recordingUndoStep {
+            let changed: Bool
+            if visible {
+                changed = hiddenMenuBarProviderIDs.remove(providerID) != nil
+            } else {
+                changed = hiddenMenuBarProviderIDs.insert(providerID).inserted
+            }
+            guard changed else { return }
+            persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
+            persistDurableEnvelope()
         }
-        guard changed else { return }
-        persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
     }
 
     func persistPins() {
-        persistence.savePins(pinnedMetricIDs)
+        persistence.savePins(pinnedMetricIDs.union(preserved.pinnedMetricIDs))
+        persistDurableEnvelope()
     }
 
     func persistExpanded() {
-        persistence.saveExpandedMetrics(expandedMetricIDs)
+        persistence.saveExpandedMetrics(expandedMetricIDs.union(preserved.expandedMetricIDs))
+        persistDurableEnvelope()
     }
 
     func persistExpandOnEnable() {
-        persistence.saveExpandOnEnable(defaultExpandedOnEnableIDs)
+        persistence.saveExpandOnEnable(defaultExpandedOnEnableIDs.union(preserved.expandOnEnableIDs))
+        persistDurableEnvelope()
     }
 
     private func persistExpandedProviders() {
-        persistence.saveExpandedProviders(expandedProviderIDs)
+        persistence.saveExpandedProviders(expandedProviderIDs.union(preserved.expandedProviderIDs))
+        persistDurableEnvelope()
     }
 
     private func persistExplicitlyEnabledMetrics() {
-        persistence.saveExplicitlyEnabledMetrics(explicitlyEnabledMetricIDs)
+        persistence.saveExplicitlyEnabledMetrics(
+            explicitlyEnabledMetricIDs.union(preserved.explicitlyEnabledMetricIDs)
+        )
+        persistDurableEnvelope()
+    }
+
+    func currentDurableSnapshot() -> DurableLayoutSnapshot {
+        durableSnapshot()
+    }
+
+    func recordBackupSnapshot(reason: LayoutBackupReason) {
+        persistence.recordBackupSnapshot(reason: reason, snapshot: durableSnapshot())
+    }
+
+    func recordBackupSnapshot(reason: LayoutBackupReason, snapshot: DurableLayoutSnapshot) {
+        persistence.recordBackupSnapshot(reason: reason, snapshot: snapshot)
+    }
+
+    var backupSnapshotCountForTesting: Int {
+        persistence.backupSnapshotCount()
+    }
+
+    private func durableSnapshot() -> DurableLayoutSnapshot {
+        DurableLayoutSnapshot(
+            placed: placed + preserved.placed,
+            providerOrder: providerOrder,
+            metricOrderByProvider: mergedMetricOrderForPersistence(),
+            pinnedMetricIDs: Array(pinnedMetricIDs.union(preserved.pinnedMetricIDs)).sorted(),
+            expandedMetricIDs: Array(expandedMetricIDs.union(preserved.expandedMetricIDs)).sorted(),
+            expandOnEnableIDs: Array(defaultExpandedOnEnableIDs.union(preserved.expandOnEnableIDs)).sorted(),
+            expandedProviderIDs: Array(expandedProviderIDs.union(preserved.expandedProviderIDs)).sorted(),
+            explicitlyEnabledMetricIDs: Array(explicitlyEnabledMetricIDs.union(preserved.explicitlyEnabledMetricIDs)).sorted(),
+            hiddenMenuBarProviderIDs: Array(hiddenMenuBarProviderIDs).sorted(),
+            menuBarStyle: menuBarStyle.rawValue,
+            suppressCodexMenuBar: suppressCodexMenuBar,
+            showsMenuBarUsage: showsMenuBarUsage,
+            showsDisabledProviderUsage: showsDisabledProviderUsage,
+            seededDefaults: persistence.loadSeededDefaults(),
+            seededAccountPins: persistence.loadSeededAccountPins(),
+            seededAccountLayouts: persistence.loadSeededAccountLayouts(),
+            seededDefaultPins: persistence.loadSeededDefaultPins(),
+            seededExpandOnEnable: persistence.loadSeededExpandOnEnable()
+        )
+    }
+
+    private func persistDurableEnvelope() {
+        persistence.saveDurableEnvelope(durableSnapshot())
+    }
+
+    /// Migrate ALL layout customization fields when a provider changes identity (for example,
+    /// `codex` <-> `codex@hash` or `claude` <-> `claude@hash`), powered by the shared Rust engine.
+    /// Records a `.preMigration` backup first, preserves non-pinnable active pins, migrates seed
+    /// markers, and commits one coherent durable envelope at the end.
+    @discardableResult
+    func migrateProviderIdentity(from oldID: String, to newID: String) -> Bool {
+        guard !oldID.isEmpty, !newID.isEmpty, oldID != newID else { return false }
+        let allPlaced = placed + preserved.placed
+        let dto = CustomizationEngine.StateDTO(
+            visibleMetricIds: allPlaced.map(\.descriptorID),
+            providerOrder: providerOrder,
+            metricOrderByProvider: mergedMetricOrderForPersistence(),
+            pinnedMetricIds: Array(pinnedMetricIDs.union(preserved.pinnedMetricIDs)).sorted(),
+            onDemandMetricIds: Array(expandedMetricIDs.union(preserved.expandedMetricIDs)).sorted(),
+            expandOnEnableIds: Array(defaultExpandedOnEnableIDs.union(preserved.expandOnEnableIDs)).sorted(),
+            expandedProviderIds: Array(expandedProviderIDs.union(preserved.expandedProviderIDs)).sorted(),
+            explicitlyEnabledMetricIds: Array(explicitlyEnabledMetricIDs.union(preserved.explicitlyEnabledMetricIDs)).sorted(),
+            hiddenMenuBarProviderIds: Array(hiddenMenuBarProviderIDs).sorted(),
+            suppressCodexMenuBar: suppressCodexMenuBar,
+            seededMarkers: CustomizationEngine.SeededMarkersDTO(
+                defaults: persistence.loadSeededDefaults() ?? [],
+                accountPins: persistence.loadSeededAccountPins() ?? [],
+                accountLayouts: persistence.loadSeededAccountLayouts() ?? [],
+                defaultPins: persistence.loadSeededDefaultPins() ?? [],
+                expandOnEnable: persistence.loadSeededExpandOnEnable() ?? []
+            )
+        )
+        guard let result = try? CustomizationEngine.migrateIdentities(
+            state: dto,
+            transitions: [.init(from: oldID, to: newID, kind: .move)],
+            maxPinsPerProvider: Self.maxPinsPerProvider
+        ), result.changed else { return false }
+
+        recordBackupSnapshot(reason: .preMigration)
+
+        let next = result.state
+        providerOrder = next.providerOrder
+        let activePlaced = next.visibleMetricIds
+            .filter { registry.descriptor(id: $0) != nil }
+            .map { PlacedWidget(descriptorID: $0) }
+        let dormantPlaced = next.visibleMetricIds
+            .filter { registry.descriptor(id: $0) == nil }
+            .map { PlacedWidget(descriptorID: $0) }
+        placed = Self.orderedPlaced(activePlaced, providers: orderedProviderIDs(), metricOrder: { providerID in
+            LayoutOrdering.normalizedMetricIDs(
+                next.metricOrderByProvider[providerID] ?? [],
+                validIDs: registry.descriptors(for: providerID).map(\.id)
+            )
+        })
+        preserved.placed = dormantPlaced
+        metricOrderByProvider = LayoutOrdering.normalizedMetricOrder(next.metricOrderByProvider, registry: registry)
+        preserved.metricOrderByProvider = next.metricOrderByProvider.filter { id, metrics in
+            registry.provider(id: id) == nil || metrics.contains { registry.descriptor(id: $0) == nil }
+        }
+        let allPins = Set(next.pinnedMetricIds)
+        pinnedMetricIDs = allPins.filter { registry.descriptor(id: $0)?.pinnable == true }
+        // Preserve both unregistered pins AND pins on currently non-pinnable active descriptors
+        // so migrating across build/schema variants never drops a saved pin silently.
+        preserved.pinnedMetricIDs = allPins.subtracting(pinnedMetricIDs)
+        let allExpanded = Set(next.onDemandMetricIds)
+        expandedMetricIDs = allExpanded.filter { registry.descriptor(id: $0) != nil }
+        preserved.expandedMetricIDs = allExpanded.filter { registry.descriptor(id: $0) == nil }
+        let allExpandOnEnable = Set(next.expandOnEnableIds)
+        defaultExpandedOnEnableIDs = allExpandOnEnable.filter { registry.descriptor(id: $0) != nil }
+        preserved.expandOnEnableIDs = allExpandOnEnable.filter { registry.descriptor(id: $0) == nil }
+        let allExpandedProviders = Set(next.expandedProviderIds)
+        expandedProviderIDs = allExpandedProviders.filter { registry.provider(id: $0) != nil }
+        preserved.expandedProviderIDs = allExpandedProviders.filter { registry.provider(id: $0) == nil }
+        let allExplicit = Set(next.explicitlyEnabledMetricIds)
+        explicitlyEnabledMetricIDs = allExplicit.filter { registry.descriptor(id: $0) != nil }
+        preserved.explicitlyEnabledMetricIDs = allExplicit.filter { registry.descriptor(id: $0) == nil }
+        hiddenMenuBarProviderIDs = Set(next.hiddenMenuBarProviderIds)
+
+        persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
+        persistence.saveProviderOrder(providerOrder)
+        persistence.saveMetricOrder(mergedMetricOrderForPersistence())
+        persistence.savePins(pinnedMetricIDs.union(preserved.pinnedMetricIDs))
+        persistence.saveExpandedMetrics(expandedMetricIDs.union(preserved.expandedMetricIDs))
+        persistence.saveExpandOnEnable(defaultExpandedOnEnableIDs.union(preserved.expandOnEnableIDs))
+        persistence.saveExpandedProviders(expandedProviderIDs.union(preserved.expandedProviderIDs))
+        persistence.saveExplicitlyEnabledMetrics(explicitlyEnabledMetricIDs.union(preserved.explicitlyEnabledMetricIDs))
+        persistence.saveSeededDefaults(Set(next.seededMarkers.defaults))
+        persistence.saveSeededAccountPins(Set(next.seededMarkers.accountPins))
+        persistence.saveSeededAccountLayouts(Set(next.seededMarkers.accountLayouts))
+        persistence.saveSeededDefaultPins(Set(next.seededMarkers.defaultPins))
+        persistence.saveSeededExpandOnEnable(Set(next.seededMarkers.expandOnEnable))
+        persistence.savePlaced(placed + preserved.placed)
+        persistDurableEnvelope()
+        return true
     }
 
     // MARK: - Mutations
@@ -734,89 +963,99 @@ final class LayoutStore {
     }
 
     func resetToDefault() {
-        cancelDrag()
-        // Reset is its own deliberate action, not an undoable layout edit; the recorded snapshots
-        // describe the pre-reset layout, so the undo stack is dropped wholesale here.
-        undoHistory.clear()
-        placed = defaultMetricIDs
-            .filter { registry.descriptor(id: $0) != nil }
-            .map { PlacedWidget(descriptorID: $0) }
-        providerOrder = registry.providers.map(\.id)
-        persistProviderOrder()
-        metricOrderByProvider = LayoutOrdering.defaultMetricOrder(registry: registry)
-        persistMetricOrder()
-        pinnedMetricIDs = Set(defaultPinnedMetricIDs.filter { registry.descriptor(id: $0) != nil })
-        persistPins()
-        hiddenMenuBarProviderIDs = []
-        persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
-        setSuppressCodexMenuBar(false)
-        showsMenuBarUsage = true
-        showsDisabledProviderUsage = true
-        expandedMetricIDs = Set(defaultExpandedMetricIDs.filter { registry.descriptor(id: $0) != nil })
-        defaultExpandedOnEnableIDs = []
-        // Hand-enabled metrics are part of what "reset to default" means. Leaving them behind makes a
-        // default-on conditional row render permanently as an empty "— / No data" row, and the opt-in
-        // would be unreachable from Customize: the switch reads `placed`, which no longer holds the row.
-        explicitlyEnabledMetricIDs = []
-        persistExpanded()
-        persistExpandOnEnable()
-        persistExplicitlyEnabledMetrics()
-        expandedProviderIDs = []
-        persistExpandedProviders()
-        persistSeededDefaults(Set(LayoutOrdering.knownMetricIDs(defaultMetricIDs, registry: registry)))
-        persist()
+        recordBackupSnapshot(reason: .preReset)
+        recordingUndoStep {
+            cancelDrag()
+            preserved = PreservedLayoutState()
+            placed = defaultMetricIDs
+                .filter { registry.descriptor(id: $0) != nil }
+                .map { PlacedWidget(descriptorID: $0) }
+            providerOrder = registry.providers.map(\.id)
+            persistProviderOrder()
+            metricOrderByProvider = LayoutOrdering.defaultMetricOrder(registry: registry)
+            persistMetricOrder()
+            pinnedMetricIDs = Set(defaultPinnedMetricIDs.filter { registry.descriptor(id: $0) != nil })
+            persistPins()
+            hiddenMenuBarProviderIDs = []
+            persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
+            setSuppressCodexMenuBar(false)
+            showsMenuBarUsage = true
+            showsDisabledProviderUsage = true
+            expandedMetricIDs = Set(defaultExpandedMetricIDs.filter { registry.descriptor(id: $0) != nil })
+            defaultExpandedOnEnableIDs = []
+            // Hand-enabled metrics are part of what "reset to default" means. Leaving them behind makes a
+            // default-on conditional row render permanently as an empty "— / No data" row, and the opt-in
+            // would be unreachable from Customize: the switch reads `placed`, which no longer holds the row.
+            explicitlyEnabledMetricIDs = []
+            persistExpanded()
+            persistExpandOnEnable()
+            persistExplicitlyEnabledMetrics()
+            expandedProviderIDs = []
+            persistExpandedProviders()
+            // H2: Rebuild all seed markers coherently from the active post-reset defaults so
+            // returning dormant providers/accounts receive default pins and On Demand seeding cleanly.
+            persistSeededDefaults(Set(LayoutOrdering.knownMetricIDs(defaultMetricIDs, registry: registry)))
+            persistSeededAccountPins([])
+            persistence.saveSeededAccountLayouts([])
+            persistence.saveSeededDefaultPins(
+                Set(LayoutOrdering.knownMetricIDs(defaultPinnedMetricIDs, registry: registry))
+            )
+            persistence.saveSeededExpandOnEnable(
+                Set(LayoutOrdering.knownMetricIDs(defaultExpandedMetricIDs, registry: registry))
+            )
+            persist()
+        }
     }
 
     /// Reset a single provider's customization to default — its enabled metrics, metric order, pins,
     /// and expanded (caret) membership — while leaving every other provider, and the overall provider
-    /// order, untouched. The per-provider counterpart to `resetToDefault` ("Reset all providers"): same
-    /// per-provider effect, scoped to one `providerID` instead of the whole layout. No-op for an
-    /// unknown provider.
+    /// order, untouched. Undoable via ⌘Z and backed up to the rolling envelope ring first.
     func resetProvider(_ providerID: String) {
         guard registry.provider(id: providerID) != nil else { return }
-        cancelDrag()
-        // A reset is its own action, not an undoable edit. Snapshots are whole-layout, so there's no
-        // per-provider trim to do — clear the stack so undo can't restore into the pre-reset layout.
-        undoHistory.clear()
+        recordBackupSnapshot(reason: .preReset)
+        recordingUndoStep {
+            cancelDrag()
+            preserved.removeProvider(providerID)
 
-        // This provider's descriptor universe — the membership sets below are all scoped to it.
-        let owned = Set(registry.descriptors(for: providerID).map(\.id))
-        func defaults(_ ids: [String]) -> [String] {
-            ids.filter { owned.contains($0) && registry.descriptor(id: $0) != nil }
+            // This provider's descriptor universe — the membership sets below are all scoped to it.
+            let owned = Set(registry.descriptors(for: providerID).map(\.id))
+            func defaults(_ ids: [String]) -> [String] {
+                ids.filter { owned.contains($0) && registry.descriptor(id: $0) != nil }
+            }
+
+            // Enabled metrics: drop this provider's placed widgets, re-seed its default-on set. Other
+            // providers' widgets keep their identity and position; `syncPlacedOrder` re-sorts the whole
+            // list by provider + metric order at the end.
+            placed = placed.filter { !owned.contains($0.descriptorID) }
+                + defaults(defaultMetricIDs).map { PlacedWidget(descriptorID: $0) }
+
+            // Metric order back to registry order for this provider only.
+            metricOrderByProvider[providerID] = registry.descriptors(for: providerID).map(\.id)
+            persistMetricOrder()
+
+            // Pins, expanded membership, and the default-expanded-on-enable carry: swap this provider's
+            // entries for its defaults, leaving the rest of each set intact.
+            pinnedMetricIDs.subtract(owned)
+            pinnedMetricIDs.formUnion(defaults(defaultPinnedMetricIDs))
+            persistPins()
+
+            expandedMetricIDs.subtract(owned)
+            expandedMetricIDs.formUnion(defaults(defaultExpandedMetricIDs))
+            defaultExpandedOnEnableIDs.subtract(owned)
+            // Same treatment: a per-provider reset returns that provider to its defaults, so a
+            // hand-enabled opt-in inside it should not outlive the reset.
+            explicitlyEnabledMetricIDs.subtract(owned)
+            persistExpanded()
+            persistExpandOnEnable()
+            persistExplicitlyEnabledMetrics()
+
+            // Default is a collapsed card.
+            if expandedProviderIDs.remove(providerID) != nil {
+                persistExpandedProviders()
+            }
+
+            syncPlacedOrder() // persists `placed`
         }
-
-        // Enabled metrics: drop this provider's placed widgets, re-seed its default-on set. Other
-        // providers' widgets keep their identity and position; `syncPlacedOrder` re-sorts the whole
-        // list by provider + metric order at the end.
-        placed = placed.filter { !owned.contains($0.descriptorID) }
-            + defaults(defaultMetricIDs).map { PlacedWidget(descriptorID: $0) }
-
-        // Metric order back to registry order for this provider only.
-        metricOrderByProvider[providerID] = registry.descriptors(for: providerID).map(\.id)
-        persistMetricOrder()
-
-        // Pins, expanded membership, and the default-expanded-on-enable carry: swap this provider's
-        // entries for its defaults, leaving the rest of each set intact.
-        pinnedMetricIDs.subtract(owned)
-        pinnedMetricIDs.formUnion(defaults(defaultPinnedMetricIDs))
-        persistPins()
-
-        expandedMetricIDs.subtract(owned)
-        expandedMetricIDs.formUnion(defaults(defaultExpandedMetricIDs))
-        defaultExpandedOnEnableIDs.subtract(owned)
-        // Same treatment: a per-provider reset returns that provider to its defaults, so a
-        // hand-enabled opt-in inside it should not outlive the reset.
-        explicitlyEnabledMetricIDs.subtract(owned)
-        persistExpanded()
-        persistExpandOnEnable()
-        persistExplicitlyEnabledMetrics()
-
-        // Default is a collapsed card.
-        if expandedProviderIDs.remove(providerID) != nil {
-            persistExpandedProviders()
-        }
-
-        syncPlacedOrder() // persists `placed`
     }
 
     func cancelDrag() {
@@ -824,15 +1063,37 @@ final class LayoutStore {
     }
 
     func persist() {
-        persistence.savePlaced(placed)
+        persistence.savePlaced(placed + preserved.placed)
+        persistDurableEnvelope()
     }
 
     func persistProviderOrder() {
         persistence.saveProviderOrder(providerOrder)
+        persistDurableEnvelope()
+    }
+
+    private func mergedMetricOrderForPersistence() -> [String: [String]] {
+        var merged = preserved.metricOrderByProvider
+        for (providerID, activeOrder) in metricOrderByProvider {
+            if let savedWithDormant = preserved.metricOrderByProvider[providerID] {
+                merged[providerID] = LayoutOrdering.mergingPreservedIDs(
+                    into: activeOrder,
+                    previous: savedWithDormant
+                )
+            } else {
+                merged[providerID] = activeOrder
+            }
+        }
+        return merged
     }
 
     func persistMetricOrder() {
-        persistence.saveMetricOrder(metricOrderByProvider)
+        let merged = mergedMetricOrderForPersistence()
+        for (providerID, activeOrder) in metricOrderByProvider where preserved.metricOrderByProvider[providerID] != nil {
+            preserved.metricOrderByProvider[providerID] = merged[providerID] ?? activeOrder
+        }
+        persistence.saveMetricOrder(merged)
+        persistDurableEnvelope()
     }
 
     private func persistSeededDefaults(_ ids: Set<String>) {

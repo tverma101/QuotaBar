@@ -1,0 +1,9 @@
+{
+  "name": "merge preserves dormant items at their relative positions when active items reorder",
+  "method": "customizationMergePreservedIDs",
+  "input": {
+    "ordered": ["cursor", "claude", "codex"],
+    "previous": ["claude", "factory", "codex", "antigravity@0000000a", "cursor"]
+  },
+  "expected": ["cursor", "claude", "factory", "codex", "antigravity@0000000a"]
+}

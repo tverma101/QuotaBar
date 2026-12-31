@@ -1,10 +1,15 @@
 import { metricId, metricIdPrefix, migrateMetricId, parseMetricId } from "@/lib/metric-id"
 import type { PluginSettings } from "@/lib/settings"
 import type { MetricDescriptor } from "@/lib/metric-registry"
+import { isMetricOnDemand } from "@/lib/metric-display"
+import {
+  SHARED_MAX_PINS_PER_PROVIDER,
+  sharedDefaultPinnedMetricIds,
+} from "@/lib/customization-client"
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration"
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration"
 
-export const MAX_PINS_PER_PROVIDER = 2
+export const MAX_PINS_PER_PROVIDER = SHARED_MAX_PINS_PER_PROVIDER
 
 export type ModernLayoutState = {
   placedMetricIds: string[]
@@ -15,6 +20,8 @@ export type ModernLayoutState = {
   trayFocusProviderId: string | null
   /** Customize overrides of the default Always Visible / On Demand split (true = On Demand). */
   onDemandOverrides: Record<string, boolean>
+  /** Dashboard provider cards currently expanded past the More caret (persisted across restarts). */
+  expandedProviderIds?: string[]
   hiddenTrayProviderIds?: string[]
   suppressCodexTray?: boolean
   initialized: boolean
@@ -27,34 +34,13 @@ export const EMPTY_MODERN_LAYOUT: ModernLayoutState = {
   pinnedMetricIds: [],
   trayFocusProviderId: null,
   onDemandOverrides: {},
+  expandedProviderIds: [],
   hiddenTrayProviderIds: [],
   suppressCodexTray: false,
   initialized: false,
 }
 
-/** First-launch defaults ported from upstream DefaultLayout.swift (filtered to known plugins at runtime). */
-export const DEFAULT_PLACED_METRIC_IDS: string[] = [
-  metricId("claude", "Session"),
-  metricId("claude", "Weekly"),
-  metricId("codex", "Session"),
-  metricId("codex", "Weekly"),
-  metricId("devin", "Weekly quota"),
-  metricId("devin", "Daily quota"),
-  metricId("grok", "Weekly limit"),
-  metricId("cursor", "Credits"),
-  metricId("cursor", "Total usage"),
-  metricId("cursor", "Cursor Models"),
-  metricId("cursor", "Other Models"),
-]
-
-export const DEFAULT_PINNED_METRIC_IDS: string[] = [
-  metricId("claude", "Session"),
-  metricId("claude", "Weekly"),
-  metricId("codex", "Session"),
-  metricId("codex", "Weekly"),
-  metricId("cursor", "Cursor Models"),
-  metricId("cursor", "Other Models"),
-]
+export const DEFAULT_PINNED_METRIC_IDS: string[] = sharedDefaultPinnedMetricIds()
 
 export function countPinsForProvider(pinnedIds: string[], pluginId: string): number {
   let count = 0
@@ -71,6 +57,69 @@ export function canPinMetric(pinnedIds: string[], metricIdValue: string): boolea
   const normalized = migrateMetricId(metricIdValue)
   if (pinnedIds.some((id) => migrateMetricId(id) === normalized)) return true
   return countPinsForProvider(pinnedIds, parsed.pluginId) < MAX_PINS_PER_PROVIDER
+}
+
+/**
+ * Deduplicate and enforce `MAX_PINS_PER_PROVIDER` across every provider in `pinnedIds`.
+ * When `metricOrderByProvider` / `onDemandOverrides` are supplied, over-cap pins for a provider
+ * are trimmed in strip order (Always Visible in metric order first, then On Demand in metric order)
+ * while dormant providers keep their saved order capped at `MAX_PINS_PER_PROVIDER`.
+ */
+export function normalizePinnedMetricIds(
+  pinnedIds: readonly string[],
+  options?: {
+    metricOrderByProvider?: Record<string, string[]>
+    onDemandOverrides?: Record<string, boolean>
+    baseProviderFor?: (pluginId: string) => string
+  },
+): string[] {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const raw of pinnedIds) {
+    const normalized = migrateMetricId(raw)
+    if (!parseMetricId(normalized) || seen.has(normalized)) continue
+    seen.add(normalized)
+    unique.push(normalized)
+  }
+
+  const byProvider = new Map<string, string[]>()
+  for (const id of unique) {
+    const parsed = parseMetricId(id)
+    if (!parsed) continue
+    const list = byProvider.get(parsed.pluginId) ?? []
+    list.push(id)
+    byProvider.set(parsed.pluginId, list)
+  }
+
+  const allowed = new Set<string>()
+  for (const [pluginId, ids] of byProvider) {
+    if (ids.length <= MAX_PINS_PER_PROVIDER) {
+      for (const id of ids) allowed.add(id)
+      continue
+    }
+    const order = options?.metricOrderByProvider?.[pluginId]
+    const overrides = options?.onDemandOverrides
+    if (order?.length || overrides) {
+      const rank = new Map((order ?? []).map((id, idx) => [id, idx]))
+      const baseId = options?.baseProviderFor?.(pluginId)
+        ?? (pluginId.includes(":") ? pluginId.slice(0, pluginId.indexOf(":")) : pluginId)
+      const sorted = [...ids].sort((a, b) => {
+        const parsedA = parseMetricId(a)
+        const parsedB = parseMetricId(b)
+        const onDemandA = parsedA && overrides ? Number(isMetricOnDemand(a, baseId, parsedA.lineLabel, overrides)) : 0
+        const onDemandB = parsedB && overrides ? Number(isMetricOnDemand(b, baseId, parsedB.lineLabel, overrides)) : 0
+        if (onDemandA !== onDemandB) return onDemandA - onDemandB
+        const rankA = rank.get(a) ?? Number.MAX_SAFE_INTEGER
+        const rankB = rank.get(b) ?? Number.MAX_SAFE_INTEGER
+        return rankA - rankB
+      })
+      for (const id of sorted.slice(0, MAX_PINS_PER_PROVIDER)) allowed.add(id)
+    } else {
+      for (const id of ids.slice(0, MAX_PINS_PER_PROVIDER)) allowed.add(id)
+    }
+  }
+
+  return unique.filter((id) => allowed.has(id))
 }
 
 export function normalizeModernLayout(raw: unknown): ModernLayoutState {
@@ -103,14 +152,19 @@ export function normalizeModernLayout(raw: unknown): ModernLayoutState {
       if (typeof v === "boolean") onDemandOverrides[migrateStoredMetricId(k)] = v
     }
   }
+  const rawPins = metricIdArray(o.pinnedMetricIds)
   return {
     placedMetricIds: metricIdArray(o.placedMetricIds),
     providerOrder: strArray(o.providerOrder),
     metricOrderByProvider: metricOrder,
-    pinnedMetricIds: metricIdArray(o.pinnedMetricIds),
+    pinnedMetricIds: normalizePinnedMetricIds(rawPins, {
+      metricOrderByProvider: metricOrder,
+      onDemandOverrides,
+    }),
     trayFocusProviderId:
       typeof o.trayFocusProviderId === "string" ? o.trayFocusProviderId : null,
     onDemandOverrides,
+    expandedProviderIds: [...new Set(strArray(o.expandedProviderIds))],
     hiddenTrayProviderIds: strArray(o.hiddenTrayProviderIds),
     suppressCodexTray: o.suppressCodexTray === true,
     initialized: o.initialized === true,

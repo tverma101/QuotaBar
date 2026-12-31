@@ -85,8 +85,48 @@ pub struct ProviderInstance {
     pub label: String,
 }
 
-/// Last complete copy of `settings.json`, written by the desktop app after each save.
+/// Last complete copy of `settings.json`, rotated atomically before each settings write.
 pub const SETTINGS_BACKUP_FILE_NAME: &str = "settings.json.bak";
+/// Rolling 3-slot backup ring searched newest-to-oldest when `settings.json` is missing or damaged.
+pub const SETTINGS_BACKUP_RING_NAMES: &[&str] = &[
+    SETTINGS_BACKUP_FILE_NAME,
+    "settings.json.bak.1",
+    "settings.json.bak.2",
+];
+
+/// Reads `settings.json` and validates its JSON object + customization structure using the shared
+/// customization validator. If `settings.json` is damaged or missing, falls back through the
+/// rolling backup ring (`settings.json.bak`, `.bak.1`, `.bak.2`). Returns `Ok(None)` only when
+/// neither `settings.json` nor any valid backup exists (fresh install).
+pub fn read_valid_settings_bytes(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+    let primary_path = dir.join("settings.json");
+    let primary_err: Option<io::Error> = match std::fs::read(&primary_path) {
+        Ok(bytes) => {
+            if crate::customization::validate_settings_json_bytes(&bytes).is_ok() {
+                return Ok(Some(bytes));
+            }
+            Some(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "settings.json failed validation",
+            ))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => Some(err),
+    };
+
+    for backup_name in SETTINGS_BACKUP_RING_NAMES {
+        if let Ok(backup) = std::fs::read(dir.join(backup_name)) {
+            if crate::customization::validate_settings_json_bytes(&backup).is_ok() {
+                return Ok(Some(backup));
+            }
+        }
+    }
+
+    match primary_err {
+        Some(err) => Err(err),
+        None => Ok(None),
+    }
+}
 
 impl PluginSelection {
     pub fn read(dir: &Path) -> io::Result<Self> {
@@ -94,18 +134,10 @@ impl PluginSelection {
         struct Settings {
             plugins: Option<PluginSelection>,
         }
-        let bytes = match std::fs::read(dir.join("settings.json")) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(err) => return Err(err),
+        let Some(bytes) = read_valid_settings_bytes(dir)? else {
+            return Ok(Self::default());
         };
-        // The app rewrites settings in place, so this read can catch a half-written file.
-        let settings: Settings = serde_json::from_slice(&bytes).or_else(|error| {
-            std::fs::read(dir.join(SETTINGS_BACKUP_FILE_NAME))
-                .ok()
-                .and_then(|backup| serde_json::from_slice(&backup).ok())
-                .ok_or_else(|| io::Error::other(error))
-        })?;
+        let settings: Settings = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         Ok(settings.plugins.unwrap_or_default())
     }
 

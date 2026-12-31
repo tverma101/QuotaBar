@@ -25,18 +25,11 @@ struct WidgetGroupedListView: View {
         // so pooled account legends can label accounts whose own sections never render.
         let displayNames = Dictionary(groups.map { ($0.provider.id, $0.provider.displayName) },
                                       uniquingKeysWith: { first, _ in first })
-        // Pool only enabled Codex cards: a turned-off account's frozen meters must not render as
-        // live pooled accounts. It keeps its own standalone section instead.
-        let codexPool = CodexAccountPool.poolIDs(
-            in: groups.filter { layout.isProviderEnabled($0.provider.id) }.map(\.provider.id),
-            enabled: combinesCodexAccounts
-        )
-        let pooledSiblingIDs = Set(codexPool.dropFirst())
-        let claudeGroups = groups.filter { ProviderAccountID.family(of: $0.id) == "claude" }
-        let claudeHost = ProviderUsageVisibility.claudeCombinedHistoryHost(
-            claudeGroups: claudeGroups,
+        let cards = ProviderUsageVisibility.dashboardCards(
+            from: groups,
+            combinesCodexAccounts: combinesCodexAccounts,
             isProviderEnabled: layout.isProviderEnabled,
-            isHistoryOnly: { dataStore.isClaudeHistoryOnly(providerID: $0) },
+            isClaudeHistoryOnly: { dataStore.isClaudeHistoryOnly(providerID: $0) },
             hasVisibleHistoryRow: { group in
                 group.hasVisibleRow { widget in
                     guard let descriptor = layout.descriptor(for: widget) else { return false }
@@ -44,15 +37,13 @@ struct WidgetGroupedListView: View {
                 }
             }
         )
-        let host = claudeHost.host
-        let extraHistoryIDs = claudeHost.extraHistoryIDs
         LazyVStack(alignment: .leading, spacing: density.sectionSpacing) {
-            ForEach(groups.filter { !pooledSiblingIDs.contains($0.id) && !extraHistoryIDs.contains($0.id) }) { group in
+            ForEach(cards) { card in
                 ProviderSectionView(
-                    group: group,
+                    group: card.group,
                     providerDisplayNames: displayNames,
-                    codexPoolIDs: group.provider.id == codexPool.first ? codexPool : [],
-                    additionalClaudeHistoryIDs: group.id == host?.id ? extraHistoryIDs : [],
+                    codexPoolIDs: card.codexPoolIDs,
+                    additionalClaudeHistoryIDs: card.additionalClaudeHistoryIDs,
                     reorderSpaceName: reorderSpaceName,
                     reorderLift: $reorderLift,
                     frameStore: frameStore
@@ -61,7 +52,7 @@ struct WidgetGroupedListView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .reorderContent(in: reorderSpaceName, frameStore: frameStore)
-        .animation(Motion.spring, value: groups.map(\.provider.id))
+        .animation(Motion.spring, value: cards.map(\.id))
     }
 }
 
@@ -76,6 +67,7 @@ struct ProviderSectionView: View {
     @Environment(WidgetDataStore.self) var dataStore
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountNamePrivacySetting.key) private var maskAccountNames = AccountNamePrivacySetting.defaultValue
     let group: ProviderGroup
     var providerDisplayNames: [String: String] = [:]
     var codexPoolIDs: [String] = []
@@ -98,25 +90,22 @@ struct ProviderSectionView: View {
         // SwiftUI has mounted this lazy section — so the backend load happens as the card nears view,
         // and another provider's snapshot or refresh-state change never reaches this section's rows.
         let providerID = group.provider.id
-        let isProviderOn = layout.isProviderEnabled(providerID)
         let projection = dataStore.dashboardSnapshot(for: providerID)
         let snapshot = projection.value
         let pooledCodex = codexPoolIDs.isEmpty ? [] : CodexAccountPool.accounts(
             poolIDs: codexPoolIDs, displayNames: providerDisplayNames, dataStore: dataStore,
-            isMetricEnabled: layout.isMetricEnabled)
-        // Codex sign-in state is live-only. A turned-off card kept visible by Show Turned-Off
-        // Providers must not nag to re-authenticate or claim a live error from its frozen snapshot.
-        let codexLiveError = isProviderOn && ProviderAccountID.family(of: providerID) == "codex"
+            isMetricEnabled: layout.isMetricEnabled, maskAccountNames: maskAccountNames)
+        let codexLiveError = ProviderAccountID.family(of: providerID) == "codex"
             ? dataStore.codexLiveQuotaError(for: providerID)
             : nil
         let isStandaloneCodex = codexPoolIDs.isEmpty && ProviderAccountID.family(of: providerID) == "codex"
-        let codexRequiresBrowser = isProviderOn && isStandaloneCodex
+        let codexRequiresBrowser = isStandaloneCodex
             && codexLiveError == nil && CodexReloginRunner.needsSignIn(snapshot)
-        let codexHome = isProviderOn && isStandaloneCodex ? dataStore.codexReloginHome(for: providerID) : nil
+        let codexHome = isStandaloneCodex ? dataStore.codexReloginHome(for: providerID) : nil
         let codexHasActivity = codexHome.map { CodexReloginRunner.shared.hasActivity(home: $0) } ?? false
         let codexNotice = codexLiveError ?? snapshot?.warning
-            ?? (isProviderOn ? (codexHasActivity ? "Checking the Codex sign-in." : "Sign in to restore Codex limits.") : "")
-        let needsCodexSignIn = isProviderOn && isStandaloneCodex
+            ?? (codexHasActivity ? "Checking the Codex sign-in." : "Sign in to restore Codex limits.")
+        let needsCodexSignIn = isStandaloneCodex
             && (codexRequiresBrowser || codexLiveError != nil || snapshot?.warning != nil || codexHasActivity)
         let combinedHistory = combinedDashboardHistory(host: snapshot)
         let refreshing = projection.isRefreshing
@@ -127,11 +116,12 @@ struct ProviderSectionView: View {
         let accountQuotas: [ProviderAccountQuota] = []
         #endif
         let accountWindows = accountQuotas.isEmpty ? [] : dataStore.accountQuotaWindows(for: providerID)
+        let requestsKeychainAccess = providerID == "cursor" && dataStore.grokBuildNeedsKeychainAccess
         let resolved = resolveRows(
             in: projection, isPoolingCodex: !pooledCodex.isEmpty,
-            pooledMeterLabels: Set(accountWindows.map(\.meterLabel)), history: combinedHistory
+            pooledMeterLabels: Set(accountWindows.map(\.meterLabel)), history: combinedHistory,
+            hasContentAboveFold: !pooledCodex.isEmpty || needsCodexSignIn || !accountQuotas.isEmpty || requestsKeychainAccess
         )
-        let requestsKeychainAccess = isProviderOn && providerID == "cursor" && dataStore.grokBuildNeedsKeychainAccess
         let showSection = ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: resolved.hasVisibleRow || !pooledCodex.isEmpty || needsCodexSignIn || !accountQuotas.isEmpty,
             hasPlan: snapshot?.plan != nil,
@@ -150,7 +140,7 @@ struct ProviderSectionView: View {
     }
 
     private func sectionBody(
-        _ resolved: ResolvedCard,
+        _ resolved: ProviderCardRow.AssembledCard,
         plan: String?,
         refreshing: Bool,
         staleness: StalenessHint?,
@@ -200,20 +190,15 @@ struct ProviderSectionView: View {
     /// The header's name for VoiceOver labels, without the account while account names are hidden.
     private var spokenProviderName: String {
         let name = headerProvider.displayName
-        guard AccountNamePrivacySetting.isBlurEnabled() else { return name }
+        guard maskAccountNames else { return name }
         return AccountNameText.splitAccountSuffix(name)?.family ?? name
     }
 
     private func header(plan: String?, refreshing: Bool, staleness: StalenessHint?, cardIsHovered: Bool) -> some View {
-        let isProviderOn = layout.isProviderEnabled(group.provider.id)
         return ProviderSectionHeader(
             provider: headerProvider,
             plan: plan,
-            // A turned-off provider kept on screen by Show Turned-Off Providers must read as off:
-            // its rows are last-known values that will not refresh on their own.
-            statusLabel: !isProviderOn
-                ? "Off"
-                : (dataStore.isClaudeHistoryOnly(providerID: group.id) ? "History Only" : nil),
+            statusLabel: dataStore.isClaudeHistoryOnly(providerID: group.id) ? "History Only" : nil,
             refreshing: refreshing,
             staleness: staleness,
             cardIsHovered: cardIsHovered,
@@ -228,28 +213,18 @@ struct ProviderSectionView: View {
             withAnimation(Motion.modeSwitch) { layout.showProviderReorder() }
         })
         .contextMenu {
-            if layout.isProviderEnabled(group.provider.id) {
-                // Hides the whole provider section (the Customize provider list brings it back). Mirrors
-                // the per-metric "Hide" but one level up, so the verb order reads the same on a header as a row.
-                Button {
-                    enablement.setEnabled(false, for: group.provider.id)
-                } label: {
-                    AccountNameText(text: "Hide \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
-                }
-                Divider()
-                Button {
-                    refreshProvider(group.provider.id)
-                } label: {
-                    AccountNameText(text: "Refresh \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
-                }
-            } else {
-                // A card kept visible by Show Turned-Off Providers can be turned back on in place.
-                Button {
-                    enablement.setEnabled(true, for: group.provider.id)
-                } label: {
-                    AccountNameText(text: "Turn On \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
-                }
-                Divider()
+            // Hides the whole provider section (the Customize provider list brings it back). Mirrors
+            // the per-metric "Hide" but one level up, so the verb order reads the same on a header as a row.
+            Button {
+                enablement.setEnabled(false, for: group.provider.id)
+            } label: {
+                AccountNameText(text: "Hide \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
+            }
+            Divider()
+            Button {
+                refreshProvider(group.provider.id)
+            } label: {
+                AccountNameText(text: "Refresh \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
             }
             Button("Customize…") {
                 openCustomize(for: group.provider.id)
@@ -257,13 +232,11 @@ struct ProviderSectionView: View {
             Button("Reorder Providers…") {
                 withAnimation(Motion.modeSwitch) { layout.showProviderReorder() }
             }
-            if layout.isProviderEnabled(group.provider.id) {
-                Button("Token Speed") {
-                    GenerationSpeedStore.shared.focus(providerID: group.provider.id)
-                    // Context menus are NSMenu-hosted; switch screens after it dismisses.
-                    MenuHostSafeNavigation.afterMenuDismiss {
-                        withAnimation(Motion.modeSwitch) { layout.screen = .generationSpeed }
-                    }
+            Button("Token Speed") {
+                GenerationSpeedStore.shared.focus(providerID: group.provider.id)
+                // Context menus are NSMenu-hosted; switch screens after it dismisses.
+                MenuHostSafeNavigation.afterMenuDismiss {
+                    withAnimation(Motion.modeSwitch) { layout.screen = .generationSpeed }
                 }
             }
             Divider()
@@ -283,7 +256,9 @@ struct ProviderSectionView: View {
             dataStore: dataStore,
             layout: layout,
             appearance: colorScheme,
-            history: combinedDashboardHistory(host: dataStore.dashboardSnapshot(for: group.id).value)
+            history: combinedDashboardHistory(host: dataStore.dashboardSnapshot(for: group.id).value),
+            displayProvider: headerProvider,
+            planOverride: codexPoolIDs.isEmpty ? nil : .some(nil)
         )
     }
 
@@ -298,55 +273,21 @@ struct ProviderSectionView: View {
         )
     }
 
-    /// Everything a card needs, resolved once per render: the filtered rows, the card-row model, and
-    /// the condensing set. `section` and `card` both read this, so the visibility decision that decides
-    /// whether a provider renders at all is made from exactly the same rows the card would show.
-    private struct ResolvedCard {
-        let tokenLine: ProviderCardRow?
-        let cardRows: [ProviderCardRow]
-        let condensedIDs: Set<String>
-        let hasVisibleRow: Bool
-    }
-
     private func resolveRows(
         in projection: DashboardProviderSnapshot, isPoolingCodex: Bool,
-        pooledMeterLabels: Set<String>, history: ProviderSnapshot?
-    ) -> ResolvedCard {
-        // Resolve each row's descriptor once per render; the projection reuses its prepared data
-        // while inputs are unchanged, then shares it across visibility, condensing, and the row itself.
-        let isExpanded = layout.isProviderExpanded(group.provider.id)
-        let resolve = { (widget: PlacedWidget) in
-            resolvedRow(widget, in: projection, suppressPooledQuotaRows: isPoolingCodex,
-                        pooledMeterLabels: pooledMeterLabels, history: history)
-        }
-        // Spend and the trend share the card's first line, whichever side of the caret they were placed on.
-        let isTokenWidget = { (widget: PlacedWidget) in
-            layout.descriptor(for: widget).map(ProviderCardRow.isTokenMetric) ?? false
-        }
-        let placed = group.alwaysShownWidgets + group.expandedWidgets
-        let tokenLine = ProviderCardRow.tokenLine(placed.filter(isTokenWidget).compactMap(resolve))
-        let isOrdinaryRow = { (widget: PlacedWidget) in tokenLine == nil || !isTokenWidget(widget) }
-        let rows = ProviderSectionVisibility.resolveMetrics(
-            always: group.alwaysShownWidgets.filter(isOrdinaryRow),
-            onDemand: group.expandedWidgets.filter(isOrdinaryRow),
-            isExpanded: isExpanded,
-            resolve: resolve
-        )
-        // No caret when everything behind it is hidden for having no data.
-        let hasMore = rows.showsDisclosure
-            && (isExpanded ? !rows.expanded.isEmpty : group.expandedWidgets.contains { isOrdinaryRow($0) && resolve($0) != nil })
-        // The caret separates Always Visible and On Demand rows, so text-row condensing should not
-        // bridge across it. Each side tightens only against rows on the same side of the separator.
-        let condensedIDs = visibleCondensedTextRowIDs(
-            alwaysRows: rows.always,
-            expandedRows: rows.expanded
-        )
-        return ResolvedCard(
-            tokenLine: tokenLine,
-            cardRows: ProviderCardRow.section(rows.always)
-                + (hasMore ? [.divider] : []) + ProviderCardRow.section(rows.expanded),
-            condensedIDs: condensedIDs,
-            hasVisibleRow: tokenLine != nil || rows.hasVisibleMetric
+        pooledMeterLabels: Set<String>, history: ProviderSnapshot?,
+        hasContentAboveFold: Bool
+    ) -> ProviderCardRow.AssembledCard {
+        ProviderCardRow.assemble(
+            always: group.alwaysShownWidgets,
+            onDemand: group.expandedWidgets,
+            isExpanded: layout.isProviderExpanded(group.provider.id),
+            hasContentAboveFold: hasContentAboveFold,
+            descriptor: { layout.descriptor(for: $0) },
+            resolve: { widget in
+                resolvedRow(widget, in: projection, suppressPooledQuotaRows: isPoolingCodex,
+                            pooledMeterLabels: pooledMeterLabels, history: history)
+            }
         )
     }
 
@@ -393,8 +334,9 @@ struct ProviderSectionView: View {
             if !accountWindows.isEmpty {
                 PooledAccountQuotaView(
                     accounts: accountQuotas.map { account in
-                        PooledAccountQuota(id: account.id, name: account.name, plan: account.plan, meters: account.meters,
-                                           notice: account.notice.map { "\(account.name): \($0)" })
+                        let noticeName = maskAccountNames ? "Account \(account.id)" : account.name
+                        return PooledAccountQuota(id: account.id, name: account.name, plan: account.plan, meters: account.meters,
+                                                  notice: account.notice.map { "\(noticeName): \($0)" })
                     },
                     windows: accountWindows, iconID: providerID, isExpanded: $isProviderQuotaPoolExpanded,
                     displayMode: dataStore.meterStyle, resetDisplayMode: dataStore.resetDisplayMode
@@ -406,9 +348,15 @@ struct ProviderSectionView: View {
             // One stable list keeps the drag-owning metric row alive when it crosses the caret boundary.
             // Separate always-shown/expanded loops can tear that source view down before `onEnded` fires,
             // leaving the lift overlay visible until another drag forces a reset.
+            let targetIDs = Self.reorderTargetIDs(
+                for: cardRows,
+                dividerID: expandedDividerID(for: providerID),
+                isExpanded: isExpanded
+            )
             ProviderCardLayout(inset: WidgetRowView.horizontalInset, runPadding: density.barRowPadding - 2) {
                 ForEach(cardRows) { cardRow in
-                    self.cardRow(cardRow, condensedIDs: condensedIDs, providerID: providerID, isExpanded: isExpanded)
+                    self.cardRow(cardRow, condensedIDs: condensedIDs, providerID: providerID,
+                                 isExpanded: isExpanded, targetIDs: targetIDs)
                 }
             }
         }
@@ -416,7 +364,8 @@ struct ProviderSectionView: View {
 
     @ViewBuilder
     private func cardRow(
-        _ cardRow: ProviderCardRow, condensedIDs: Set<String>, providerID: String, isExpanded: Bool
+        _ cardRow: ProviderCardRow, condensedIDs: Set<String>, providerID: String,
+        isExpanded: Bool, targetIDs: [String]
     ) -> some View {
         switch cardRow {
         case .tokens(let spend, let trend):
@@ -425,7 +374,7 @@ struct ProviderSectionView: View {
             LimitTile(data: entry.data,
                       onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
                       onToggleMeterStyle: { dataStore.meterStyle.toggle() })
-                .modifier(managedMetric(entry, in: providerID))
+                .modifier(managedMetric(entry, in: providerID, targetIDs: targetIDs))
                 .layoutValue(key: ProviderCardLayout.Columns.self, value: columns)
         case .metric(let entry):
             WidgetRowView(
@@ -437,7 +386,7 @@ struct ProviderSectionView: View {
                 allowsLiveActions: layout.isProviderEnabled(providerID)
             )
             .contentShape(Rectangle())
-            .modifier(managedMetric(entry, in: providerID))
+            .modifier(managedMetric(entry, in: providerID, targetIDs: targetIDs))
         case .divider:
             expandToggle(providerID: providerID, isExpanded: isExpanded)
         }
@@ -480,26 +429,12 @@ struct ProviderSectionView: View {
         // Every card carries one of these, so a bare "Show more" never says whose metrics
         // it reveals once the labels are listed out of context.
         .accessibilityLabel(isExpanded
-            ? "Show fewer \(headerProvider.displayName) metrics"
-            : "Show more \(headerProvider.displayName) metrics")
+            ? "Show fewer \(spokenProviderName) metrics"
+            : "Show more \(spokenProviderName) metrics")
     }
 
     private func expandedDividerID(for providerID: String) -> String {
         "\(providerID)::dashboard-expanded-divider"
-    }
-
-    private func visibleCondensedTextRowIDs(alwaysRows: [ResolvedMetricRow], expandedRows: [ResolvedMetricRow]) -> Set<String> {
-        condensedTextRowIDs(alwaysRows).union(condensedTextRowIDs(expandedRows))
-    }
-
-    /// Neighbor-aware rule (shared with the share-card export via `WidgetData.condensedTextRowOffsets`):
-    /// IDs of text-only rows sitting directly under another text-only row. Rows can't see their
-    /// neighbors, so the list computes the pairs; Compact density pulls these rows up so a run of
-    /// one-liners reads as one cluster. Called per segment (always-shown / expanded), so the expand
-    /// caret is never crossed.
-    private func condensedTextRowIDs(_ rows: [ResolvedMetricRow]) -> Set<String> {
-        let offsets = WidgetData.condensedTextRowOffsets(in: rows.map(\.data))
-        return Set(offsets.map { rows[$0].descriptor.id })
     }
 
     private func tokenRow(spend: [ResolvedMetricRow], trend: ResolvedMetricRow?, providerID: String) -> some View {
@@ -512,12 +447,15 @@ struct ProviderSectionView: View {
     }
 
     /// Dragging to reorder, the right-click menu and the drop frame every single metric carries.
-    private func managedMetric(_ entry: ResolvedMetricRow, in providerID: String) -> some ViewModifier {
+    private func managedMetric(
+        _ entry: ResolvedMetricRow, in providerID: String, targetIDs: [String]
+    ) -> some ViewModifier {
         ManagedMetric(
             id: entry.descriptor.id,
             isLifted: activeMetricID == entry.descriptor.id,
             frameStore: frameStore,
-            drag: metricDragGesture(for: entry.descriptor, data: entry.data, providerID: providerID),
+            drag: metricDragGesture(for: entry.descriptor, data: entry.data,
+                                    providerID: providerID, targetIDs: targetIDs),
             menu: rowMenu(entry.descriptor, providerID: providerID)
         )
     }
@@ -548,14 +486,8 @@ struct ProviderSectionView: View {
             layout.setMetricEnabled(descriptor.id, false)
         }
         if descriptor.pinnable {
-            // The strip only renders enabled providers, so say up front that a star on a
-            // turned-off provider takes effect when it is turned back on.
-            let isOn = layout.isProviderEnabled(providerID)
             let isPinned = layout.isPinned(descriptor.id)
-            let starTitle = isPinned
-                ? (isOn ? "Unstar" : "Unstar (hidden while off)")
-                : (isOn ? "Star for menu bar" : "Star for menu bar (shows when on)")
-            Button(starTitle) {
+            Button(isPinned ? "Unstar" : "Star for menu bar") {
                 if layout.isPinned(descriptor.id) {
                     layout.setPinned(false, for: descriptor.id)
                 } else if layout.canPin(descriptor.id) {
@@ -569,7 +501,7 @@ struct ProviderSectionView: View {
 
     @ViewBuilder
     private func providerActions(_ providerID: String) -> some View {
-        if let provider = layout.provider(id: providerID), layout.isProviderEnabled(providerID) {
+        if let provider = layout.provider(id: providerID) {
             Button {
                 refreshProvider(providerID)
             } label: {
@@ -581,7 +513,9 @@ struct ProviderSectionView: View {
         }
     }
 
-    private func metricDragGesture(for descriptor: WidgetDescriptor, data: WidgetData, providerID: String) -> some Gesture {
+    private func metricDragGesture(
+        for descriptor: WidgetDescriptor, data: WidgetData, providerID: String, targetIDs: [String]
+    ) -> some Gesture {
         reorderDragGesture(
             id: descriptor.id,
             coordinateSpaceName: reorderSpaceName,
@@ -596,17 +530,17 @@ struct ProviderSectionView: View {
                     frameStore: frameStore
                 )
             },
-            orderedIDs: { metricTargetIDs(for: providerID) },
+            orderedIDs: { targetIDs },
             reorder: { target in
-                let current = metricTargetIDs(for: providerID)
-                if current.contains(expandedDividerID(for: providerID)) {
-                    guard let next = LayoutStore.reordered(current, dragged: descriptor.id, target: target) else {
+                let dividerID = expandedDividerID(for: providerID)
+                if targetIDs.contains(dividerID) {
+                    guard let next = LayoutStore.reordered(targetIDs, dragged: descriptor.id, target: target) else {
                         return false
                     }
                     return layout.applyMetricDividerOrder(
                         next,
                         dragged: descriptor.id,
-                        dividerID: expandedDividerID(for: providerID),
+                        dividerID: dividerID,
                         in: providerID
                     )
                 }
@@ -617,16 +551,22 @@ struct ProviderSectionView: View {
         )
     }
 
-    private func metricTargetIDs(for providerID: String) -> [String] {
-        guard let group = layout.displayGroups.first(where: { $0.provider.id == providerID }) else {
-            return []
+    /// Rendered drag-target IDs in exact visual order. Includes the caret divider only when expanded
+    /// and actually rendered on screen, so spend-only On Demand sections or promoted On Demand rows
+    /// never fabricate a phantom divider during dashboard drags.
+    private static func reorderTargetIDs(
+        for cardRows: [ProviderCardRow], dividerID: String, isExpanded: Bool
+    ) -> [String] {
+        cardRows.compactMap { row in
+            switch row {
+            case .tokens:
+                return nil
+            case .limit(let entry, _), .metric(let entry):
+                return entry.descriptor.id
+            case .divider:
+                return isExpanded ? dividerID : nil
+            }
         }
-        let alwaysShown = group.alwaysShownWidgets.compactMap { layout.descriptor(for: $0)?.id }
-        // The caret is a drop target whenever the expanded section is open, so a metric can be
-        // dragged past the caret to tuck it below the fold.
-        guard group.hasExpandedMetrics, layout.isProviderExpanded(providerID) else { return alwaysShown }
-        let expanded = group.expandedWidgets.compactMap { layout.descriptor(for: $0)?.id }
-        return alwaysShown + [expandedDividerID(for: providerID)] + expanded
     }
 }
 

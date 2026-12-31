@@ -7,6 +7,7 @@ import {
   type AutoUpdateIntervalMinutes,
   type PluginSettings,
 } from "@/lib/settings"
+import { useAppPluginStore } from "@/stores/app-plugin-store"
 
 /** Waits between retries after the app starts or wakes before the network is ready. */
 const CONNECTION_RETRY_DELAYS_MS = [30_000, 90_000, 240_000]
@@ -44,10 +45,11 @@ export function useProbeAutoUpdate({
   const [autoUpdateNextAt, setAutoUpdateNextAt] = useState<number | null>(null)
   const [autoUpdateResetToken, setAutoUpdateResetToken] = useState(0)
 
+  const pluginsMeta = useAppPluginStore((state) => state.pluginsMeta)
   // Key the timer effect on the enabled set (order-insensitive), the interval,
   // and the manual-reset token only. A new pluginSettings object with the same
   // enabled set (e.g. a tray-line edit) must not re-base the quota deadline.
-  const enabledIds = pluginSettings ? getEnabledPluginIds(pluginSettings) : []
+  const enabledIds = pluginSettings ? getEnabledPluginIds(pluginSettings, pluginsMeta) : []
   const enabledKey = JSON.stringify([...enabledIds].sort())
 
   const enabledIdsRef = useRef(enabledIds)
@@ -171,7 +173,10 @@ export function useProbeAutoUpdate({
 
   const resetAutoUpdateSchedule = useCallback(() => {
     if (!pluginSettings) return
-    const currentEnabledIds = getEnabledPluginIds(pluginSettings)
+    const currentEnabledIds = getEnabledPluginIds(
+      pluginSettings,
+      useAppPluginStore.getState().pluginsMeta,
+    )
     /* v8 ignore start */
     if (currentEnabledIds.length === 0) {
       setAutoUpdateNextAt(null)

@@ -15,11 +15,11 @@ export function ResetCustomizationButton({ onReset, providerName }: { onReset: (
           <AlertDialog.Title className="text-sm font-semibold">{label}?</AlertDialog.Title>
           <AlertDialog.Description className="text-xs text-muted-foreground">
             {providerName ? "Restores the default metrics, order, and tray pins for this account. You can undo this change."
-              : "Restores the default providers, metrics, order, and tray pins. Saved accounts and credentials are kept."}
+              : "Restores the default providers, metrics, order, and tray pins. Saved accounts and credentials are kept. You can undo this change."}
           </AlertDialog.Description>
           <div className="flex justify-end gap-2 text-xs">
             <AlertDialog.Close className="rounded-md border px-3 py-1.5">Cancel</AlertDialog.Close>
-            <AlertDialog.Close className="rounded-md bg-destructive px-3 py-1.5 text-white" onClick={onReset}>{providerName ? "Reset account" : "Reset All"}</AlertDialog.Close>
+            <AlertDialog.Close className="rounded-md bg-destructive px-3 py-1.5 text-white" onClick={onReset}>{providerName ? "Reset Account" : "Reset All"}</AlertDialog.Close>
           </div>
         </AlertDialog.Popup>
       </AlertDialog.Portal>

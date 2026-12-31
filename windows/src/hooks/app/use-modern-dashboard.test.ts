@@ -157,7 +157,7 @@ it("still imports a genuine persisted legacy dashboard selection", async () => {
   expect(useModernLayoutStore.getState().placedMetricIds).toEqual([])
 })
 
-it("keeps a pin on a live-only meter until its provider answers", () => {
+it("preserves a pin on a live-only meter across transient refreshes", () => {
   const id = metricId(meta.id, "Live only")
   useAppPluginStore.setState({
     pluginsMeta: [meta],
@@ -175,7 +175,8 @@ it("keeps a pin on a live-only meter until its provider answers", () => {
   })
   expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([id])
   rerender({ list: plugins(10) })
-  expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([])
+  // Dormant/live-only pins survive refreshes when a provider omits them temporarily.
+  expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([id])
 })
 
 it("consumes legacy placement on migration retry before a later provider reset", async () => {

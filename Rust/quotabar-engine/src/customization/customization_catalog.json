@@ -1,0 +1,355 @@
+{
+  "schemaVersion": 1,
+  "maxPinsPerProvider": 2,
+  "defaults": {
+    "enabledProviderIDs": ["claude", "codex", "cursor"],
+    "providerOrderHead": ["claude", "codex", "cursor"],
+    "metricIDs": [
+      "antigravity.geminiPro", "antigravity.geminiWeekly", "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
+      "antigravity.trend", "antigravity.today", "antigravity.yesterday", "antigravity.last30",
+      "capy.trend", "capy.today", "capy.yesterday", "capy.last30", "capy.billed", "capy.balance",
+      "claude.session", "claude.weekly", "claude.fable", "claude.trend",
+      "claude.extra", "claude.today", "claude.yesterday", "claude.last30",
+      "codex.session", "codex.weekly", "codex.spark", "codex.sparkWeekly", "codex.trend",
+      "codex.credits", "codex.rateLimitResets", "codex.today", "codex.yesterday", "codex.last30",
+      "cursor.usage", "cursor.auto", "cursor.api", "cursor.grokBot", "cursor.trend",
+      "cursor.onDemand", "cursor.today", "cursor.yesterday", "cursor.last30",
+      "copilot.premium", "copilot.extra", "copilot.orgCredits", "copilot.orgSpend",
+      "copilot.chat", "copilot.completions",
+      "devin.daily", "devin.weekly", "devin.extra", "devin.trend",
+      "devin.today", "devin.yesterday", "devin.last30",
+      "factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium",
+      "freebuff.session", "freebuff.daily", "freebuff.weekly", "freebuff.fiveDay",
+      "freebuff.monthly", "freebuff.premiumSessions", "freebuff.freePremiumSessions", "freebuff.freebucksDaily",
+      "freebuff.freebucksBalance", "freebuff.monthlySpend", "freebuff.trend",
+      "freebuff.today", "freebuff.yesterday", "freebuff.last30",
+      "grok.weekly", "grok.trend",
+      "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30",
+      "hermes.today", "hermes.thisweek", "hermes.thismonth", "hermes.trend",
+      "muse.session", "muse.weekly", "muse.today", "muse.last30",
+      "opencode.session", "opencode.weekly", "opencode.monthly", "opencode.trend",
+      "opencode.today", "opencode.yesterday", "opencode.last30",
+      "openrouter.credits", "openrouter.balance",
+      "openrouter.today", "openrouter.week", "openrouter.month", "openrouter.keyLimit",
+      "zai.session", "zai.weekly", "zai.weekendBuild", "zai.webSearches",
+      "zai.today", "zai.yesterday", "zai.last30"
+    ],
+    "migrationBaselineMetricIDs": [
+      "claude.session", "claude.weekly", "claude.trend",
+      "claude.extra", "claude.today", "claude.yesterday", "claude.last30",
+      "codex.session", "codex.weekly", "codex.trend",
+      "codex.credits", "codex.rateLimitResets", "codex.today", "codex.yesterday", "codex.last30",
+      "devin.daily", "devin.weekly", "devin.extra",
+      "grok.creditsUsed", "grok.trend",
+      "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30",
+      "cursor.usage", "cursor.auto", "cursor.api", "cursor.trend",
+      "cursor.onDemand", "cursor.today", "cursor.yesterday", "cursor.last30"
+    ],
+    "pinnedMetricIDs": [
+      "antigravity.geminiPro", "antigravity.geminiWeekly",
+      "claude.session", "claude.weekly",
+      "codex.session", "codex.weekly",
+      "cursor.auto", "cursor.api",
+      "freebuff.freebucksDaily",
+      "copilot.premium",
+      "openrouter.credits",
+      "zai.session", "zai.weekly"
+    ],
+    "migrationBaselinePinnedMetricIDs": [
+      "antigravity.geminiPro", "antigravity.geminiWeekly",
+      "claude.session", "claude.weekly",
+      "codex.session", "codex.weekly",
+      "cursor.auto", "cursor.api",
+      "copilot.premium",
+      "openrouter.credits",
+      "zai.session", "zai.weekly"
+    ],
+    "expandedMetricIDs": [
+      "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
+      "antigravity.today", "antigravity.yesterday", "antigravity.last30",
+      "claude.sonnet", "claude.today", "claude.yesterday", "claude.last30",
+      "codex.spark", "codex.sparkWeekly",
+      "codex.credits", "codex.rateLimitResets", "codex.today", "codex.yesterday", "codex.last30",
+      "cursor.grokBot", "cursor.onDemand", "cursor.requests", "cursor.credits",
+      "cursor.today", "cursor.yesterday", "cursor.last30",
+      "copilot.orgCredits", "copilot.orgSpend", "copilot.chat", "copilot.completions",
+      "devin.extra", "devin.today", "devin.yesterday", "devin.last30",
+      "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30",
+      "hermes.trend",
+      "opencode.today", "opencode.yesterday", "opencode.last30",
+      "openrouter.today", "openrouter.week", "openrouter.month", "openrouter.keyLimit",
+      "zai.webSearches", "zai.today", "zai.yesterday", "zai.last30"
+    ]
+  },
+  "retired": {
+    "metricIDs": ["zai.zcodeTokens", "antigravity.geminiFlash"],
+    "metricLabels": {
+      "zai": ["ZCode Tokens", "Z.Code Tokens"],
+      "antigravity": ["Gemini Flash"]
+    },
+    "providerIDs": [],
+    "providerAliases": {
+      "antigravity-cli": "antigravity",
+      "windsurf": "devin"
+    }
+  },
+  "settings": [
+    { "key": "theme", "kind": "enum", "options": ["system", "light", "dark"], "defaultValue": "system", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "panel-style", "kind": "enum", "options": ["offset", "outlined", "ruled", "flat", "soft"], "defaultValue": "offset", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "shadow-color", "kind": "enum", "options": ["lime", "mono", "cobalt", "violet", "mint", "amber"], "defaultValue": "lime", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "density", "kind": "enum", "options": ["default", "compact"], "defaultValue": "default", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "time-format", "kind": "enum", "options": ["auto", "12-hour", "24-hour"], "defaultValue": "auto", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "reduce-animations", "kind": "bool", "defaultValue": "off", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "show-usage-as", "kind": "enum", "options": ["left", "used"], "defaultValue": "left", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "reset-times", "kind": "enum", "options": ["countdown", "exact-time"], "defaultValue": "countdown", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "always-show-pacing", "kind": "bool", "defaultValue": "off", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "show-turned-off-providers", "kind": "bool", "defaultValue": "on", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "show-provider-breakdown", "kind": "bool", "defaultValue": "off", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "show-total-spend", "kind": "bool", "defaultValue": "on", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "spend-focus", "kind": "enum", "options": ["tokens", "api-cost"], "defaultValue": "tokens", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "first-period", "kind": "period", "defaultValue": "today", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "middle-period", "kind": "period", "defaultValue": "7-days", "portability": "portable", "platforms": ["macos", "windows"] },
+    { "key": "last-period", "kind": "period", "defaultValue": "30-days", "portability": "portable", "platforms": ["macos", "windows"] }
+  ],
+  "providers": [
+    {
+      "id": "claude",
+      "family": "claude",
+      "displayName": "Claude",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "session", "label": "Session", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "fable", "label": "Fable", "pinnable": true, "defaultOnDemand": false },
+        { "key": "sonnet", "label": "Sonnet", "pinnable": true, "defaultOnDemand": true },
+        { "key": "design", "label": "Claude Design", "pinnable": true, "defaultOnDemand": true },
+        { "key": "extra", "label": "Extra usage spent", "pinnable": true, "defaultOnDemand": false },
+        { "key": "rateLimitResets", "label": "Rate Limit Resets", "pinnable": false, "defaultOnDemand": true },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "codex",
+      "family": "codex",
+      "displayName": "Codex",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "session", "label": "Session", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "spark", "label": "Spark", "pinnable": true, "defaultOnDemand": true },
+        { "key": "sparkWeekly", "label": "Spark Weekly", "pinnable": true, "defaultOnDemand": true },
+        { "key": "reviews", "label": "Reviews", "pinnable": true, "defaultOnDemand": true },
+        { "key": "credits", "label": "Credits", "pinnable": false, "defaultOnDemand": true },
+        { "key": "rateLimitResets", "label": "Rate Limit Resets", "pinnable": false, "defaultOnDemand": true },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "cursor",
+      "family": "cursor",
+      "displayName": "Grok Build",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "usage", "label": "Total usage", "pinnable": true, "defaultOnDemand": false },
+        { "key": "auto", "label": "Cursor Models", "pinnable": true, "defaultOnDemand": false },
+        { "key": "api", "label": "Other Models", "pinnable": true, "defaultOnDemand": false },
+        { "key": "grokBot", "label": "Grok Bot usage", "pinnable": true, "defaultOnDemand": true },
+        { "key": "onDemand", "label": "On-demand", "pinnable": true, "defaultOnDemand": true },
+        { "key": "requests", "label": "Requests", "pinnable": true, "defaultOnDemand": true },
+        { "key": "credits", "label": "Credits", "pinnable": true, "defaultOnDemand": true },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "devin",
+      "family": "devin",
+      "displayName": "Devin",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "daily", "label": "Daily quota", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly quota", "pinnable": true, "defaultOnDemand": false },
+        { "key": "extra", "label": "Extra usage balance", "pinnable": false, "defaultOnDemand": true },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "antigravity",
+      "family": "antigravity",
+      "displayName": "Antigravity",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "geminiPro", "label": "Session", "pinnable": true, "defaultOnDemand": false },
+        { "key": "geminiWeekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "argonWeekly", "label": "Argon Weekly", "pinnable": true, "defaultOnDemand": true },
+        { "key": "claude", "label": "Session — Claude and GPT Models", "pinnable": true, "defaultOnDemand": true },
+        { "key": "claudeWeekly", "label": "Weekly — Claude and GPT Models", "pinnable": true, "defaultOnDemand": true },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "copilot",
+      "family": "copilot",
+      "displayName": "Copilot",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "premium", "label": "Credits", "pinnable": true, "defaultOnDemand": false },
+        { "key": "extra", "label": "Extra Usage", "pinnable": false, "defaultOnDemand": false },
+        { "key": "orgCredits", "label": "Org Credits", "pinnable": false, "defaultOnDemand": true },
+        { "key": "orgSpend", "label": "Org Spend", "pinnable": false, "defaultOnDemand": true },
+        { "key": "chat", "label": "Chat", "pinnable": true, "defaultOnDemand": true },
+        { "key": "completions", "label": "Completions", "pinnable": true, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "factory",
+      "family": "factory",
+      "displayName": "Factory Droid",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "session", "label": "Session", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "monthly", "label": "Monthly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "standard", "label": "Standard", "pinnable": true, "defaultOnDemand": false },
+        { "key": "premium", "label": "Premium", "pinnable": true, "defaultOnDemand": false }
+      ]
+    },
+    {
+      "id": "grok",
+      "family": "grok",
+      "displayName": "Grok",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "weekly", "label": "Weekly limit", "pinnable": true, "defaultOnDemand": false },
+        { "key": "payAsYouGo", "label": "Pay as you go", "pinnable": false, "defaultOnDemand": true },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "hermes",
+      "family": "hermes",
+      "displayName": "Hermes",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": false },
+        { "key": "thisweek", "label": "This Week", "pinnable": false, "defaultOnDemand": false },
+        { "key": "thismonth", "label": "This Month", "pinnable": false, "defaultOnDemand": false },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "muse",
+      "family": "muse",
+      "displayName": "Muse Code",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "session", "label": "Session", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": false },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": false }
+      ]
+    },
+    {
+      "id": "opencode",
+      "family": "opencode",
+      "windowsId": "opencode-go",
+      "displayName": "OpenCode",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "session", "label": "Session", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "monthly", "label": "Monthly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "family": "openrouter",
+      "displayName": "OpenRouter",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "credits", "label": "Credits", "pinnable": true, "defaultOnDemand": false },
+        { "key": "balance", "label": "Balance", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "week", "label": "This Week", "pinnable": false, "defaultOnDemand": true },
+        { "key": "month", "label": "This Month", "pinnable": false, "defaultOnDemand": true },
+        { "key": "keyLimit", "label": "Key Limit", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "zai",
+      "family": "zai",
+      "displayName": "Z.ai",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "session", "label": "Session", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekendBuild", "label": "Weekend Build", "pinnable": true, "defaultOnDemand": false },
+        { "key": "webSearches", "label": "Web Searches", "pinnable": true, "defaultOnDemand": true },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
+      ]
+    },
+    {
+      "id": "freebuff",
+      "family": "freebuff",
+      "displayName": "Freebuff",
+      "platforms": ["macos", "windows"],
+      "metrics": [
+        { "key": "session", "label": "Session Pool", "pinnable": true, "defaultOnDemand": false },
+        { "key": "daily", "label": "Daily", "pinnable": true, "defaultOnDemand": false },
+        { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "fiveDay", "label": "5-Day", "pinnable": true, "defaultOnDemand": false },
+        { "key": "monthly", "label": "Monthly", "pinnable": true, "defaultOnDemand": false },
+        { "key": "premiumSessions", "label": "Premium Sessions", "pinnable": true, "defaultOnDemand": false },
+        { "key": "freePremiumSessions", "label": "Free Premium Sessions", "pinnable": true, "defaultOnDemand": false },
+        { "key": "freebucksDaily", "label": "Daily Hours", "pinnable": true, "defaultOnDemand": false },
+        { "key": "freebucksBalance", "label": "Hours Balance", "pinnable": false, "defaultOnDemand": false },
+        { "key": "monthlySpend", "label": "Monthly Spend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": false },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": false },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": false }
+      ]
+    },
+    {
+      "id": "capy",
+      "family": "capy",
+      "displayName": "Capy",
+      "platforms": ["macos"],
+      "metrics": [
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": false },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": false },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": false },
+        { "key": "month", "label": "This Month", "pinnable": false, "defaultOnDemand": false },
+        { "key": "billed", "label": "Billed This Month", "pinnable": false, "defaultOnDemand": false },
+        { "key": "balance", "label": "Balance", "pinnable": false, "defaultOnDemand": false }
+      ]
+    }
+  ]
+}

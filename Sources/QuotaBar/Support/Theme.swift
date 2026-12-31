@@ -127,6 +127,12 @@ extension View {
         modifier(CardSurfaceModifier(isLifted: false))
     }
 
+    /// Clips interior content (such as recessed editor blocks) to match the active card surface
+    /// without clipping off square borders or Offset drop shadows. Apply *before* `cardSurface()`.
+    func clipToCardSurface() -> some View {
+        modifier(CardContentClipModifier())
+    }
+
     /// A single-row lifted preview surface (drag previews): always a solid card with a hairline edge,
     /// since it floats over other content.
     func liftedRowSurface() -> some View {
@@ -189,6 +195,21 @@ private struct CardSurfaceModifier: ViewModifier {
                     .overlay { Theme.cardShape.fill(.fill.quaternary) }
                     .overlay { Theme.cardShape.strokeBorder(Theme.hairline, lineWidth: 1) }
             }
+        }
+    }
+}
+
+private struct CardContentClipModifier: ViewModifier {
+    @Environment(\.popoverSurfaceTreatment) private var treatment
+    @AppStorage(PanelStyleSetting.key) private var style = PanelStyleSetting.fallback
+
+    func body(content: Content) -> some View {
+        if treatment == .translucent {
+            content.clipShape(Theme.cardShape)
+        } else if style == .soft {
+            content.clipShape(RoundedRectangle(cornerRadius: PanelStyleTokens.softCornerRadius, style: .continuous))
+        } else {
+            content.clipShape(Rectangle())
         }
     }
 }

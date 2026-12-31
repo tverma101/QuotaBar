@@ -52,16 +52,12 @@ struct DashboardContentView: View {
         .modifier(DashboardScrollBehavior(activity: scrollActivity, onScrollingChanged: onScrollingChanged))
     }
 
-    /// Dashboard provider groups: every enabled provider, plus turned-off providers that still have a
-    /// last-known snapshot while `showsDisabledProviderUsage` is on. A provider that never refreshed is
-    /// left out even though it has placed metrics, so the dashboard doesn't fill with empty cards.
+    /// Dashboard provider groups: enabled providers only. Turned-off providers never render cards on
+    /// the dashboard (their saved history still counts in Total Spend and Usage History when enabled).
     private var displayedGroups: [ProviderGroup] {
         ProviderUsageVisibility.dashboardGroups(
             layout.displayGroups,
-            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
-            excludedSavedUsageIDs: container.dataStore.excludedRetainedHistoryIDs,
-            isProviderEnabled: layout.isProviderEnabled,
-            hasSnapshot: { container.dataStore.snapshots[$0] != nil }
+            isProviderEnabled: layout.isProviderEnabled
         )
     }
 

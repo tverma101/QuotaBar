@@ -3,26 +3,72 @@ import Foundation
 /// Local workspace library. User-authored names and account IDs never enter profile exports.
 @MainActor
 struct SavedLayouts {
-    struct Entry: Codable, Identifiable {
+    struct Entry: Codable, Identifiable, Sendable {
         let id: UUID
         let name: String
         let layout: CustomizationDocument
     }
 
-    struct Library: Codable {
+    struct Library: Codable, Sendable {
         var entries: [Entry] = []
         var previous: CustomizationDocument?
     }
 
     static let limit = 8
-    private static let key = "quotabar.savedLayouts.v1"
+    static let key = "quotabar.savedLayouts.v1"
+    private static let envelopeKey = "quotabar.savedLayouts.envelope.v1"
+    private static let quarantineKey = "quotabar.savedLayouts.v1.quarantine"
     private let stores: CustomizationStores
 
     init(stores: CustomizationStores) { self.stores = stores }
 
     func load() throws -> Library {
-        guard let data = stores.defaults.data(forKey: Self.key) else { return Library() }
-        return try JSONDecoder().decode(Library.self, from: data)
+        guard stores.defaults.object(forKey: Self.key) != nil else {
+            return loadVerifiedBackup() ?? Library()
+        }
+        if let data = stores.defaults.data(forKey: Self.key) {
+            do {
+                return try JSONDecoder().decode(Library.self, from: data)
+            } catch {
+                stores.defaults.set(data, forKey: Self.quarantineKey)
+                stores.defaults.removeObject(forKey: Self.key)
+                if let recovered = loadVerifiedBackup() {
+                    AppLog.error(.config, "saved layouts failed to decode; quarantined corrupt value and recovered from verified backup: \(error.localizedDescription)")
+                    try? persist(recovered)
+                    return recovered
+                }
+                AppLog.error(.config, "saved layouts failed to decode; quarantined corrupt value and reset library: \(error.localizedDescription)")
+                return Library()
+            }
+        }
+        if let raw = stores.defaults.object(forKey: Self.key) {
+            stores.defaults.set(raw, forKey: Self.quarantineKey)
+        }
+        stores.defaults.removeObject(forKey: Self.key)
+        if let recovered = loadVerifiedBackup() {
+            AppLog.error(.config, "saved layouts had wrong type; quarantined corrupt value and recovered from verified backup")
+            try? persist(recovered)
+            return recovered
+        }
+        AppLog.error(.config, "saved layouts had wrong type; quarantined corrupt value and reset library")
+        return Library()
+    }
+
+    private func loadVerifiedBackup() -> Library? {
+        guard let envelopeData = stores.defaults.data(forKey: Self.envelopeKey) else { return nil }
+        do {
+            let decoded = try CustomizationEngine.decodeEnvelope(envelopeData, as: Library.self)
+            if decoded.valid, let library = decoded.payload {
+                return library
+            }
+            if let error = decoded.error {
+                AppLog.error(.config, "saved layouts backup envelope rejected [\(error.code)]: \(error.message)")
+            }
+            return nil
+        } catch {
+            AppLog.error(.config, "saved layouts backup envelope decode failed: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     func save(name: String) throws -> Library {
@@ -81,5 +127,11 @@ struct SavedLayouts {
 
     private func persist(_ library: Library) throws {
         stores.defaults.set(try JSONEncoder().encode(library), forKey: Self.key)
+        do {
+            let envelope = try CustomizationEngine.encodeEnvelope(payload: library)
+            stores.defaults.set(envelope, forKey: Self.envelopeKey)
+        } catch {
+            AppLog.warn(.config, "failed to encode saved layouts backup envelope: \(error.localizedDescription)")
+        }
     }
 }

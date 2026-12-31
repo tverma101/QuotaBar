@@ -101,4 +101,50 @@ final class ShareCardRendererTests: XCTestCase {
         let magic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
         XCTAssertEqual(Array(png.prefix(magic.count)), magic)
     }
+
+    func testVisibleRowsIncludesActiveOnDemandSpendTilesAndSkipsEmptySpendRows() throws {
+        let suite = "ShareCardRendererVisibleRows.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let provider = MockData.claude
+        let session = WidgetDescriptor.percent(id: "claude.session", provider: provider, title: "Session")
+        let spendTiles = WidgetDescriptor.spendTiles(provider: provider)
+        let registry = WidgetRegistry(providers: [provider], descriptors: [session] + spendTiles)
+        let layout = LayoutStore(
+            registry: registry,
+            defaults: defaults,
+            defaultMetricIDs: [session.id] + spendTiles.map(\.id),
+            defaultExpandedMetricIDs: spendTiles.map(\.id)
+        )
+        let now = Date()
+        let dayKey = DailyUsageAccumulator.dayKey(from: now)
+        let store = WidgetDataStore(registry: registry, providers: [], defaults: defaults, now: { now })
+        store.snapshots = [
+            provider.id: ProviderSnapshot.make(
+                provider: provider,
+                plan: "Max",
+                lines: [
+                    .progress(label: "Session", used: 20, limit: 100, format: .percent),
+                    .values(label: "Today", values: [
+                        MetricValue(number: 5, kind: .dollars),
+                        MetricValue(number: 1_000, kind: .count, label: "tokens")
+                    ])
+                ],
+                refreshedAt: now,
+                usageHistory: .init(series: .init(daily: [
+                    .init(date: dayKey, totalTokens: 1_000, costUSD: 5, costIsComplete: true)
+                ]))
+            )
+        ]
+        let group = try XCTUnwrap(layout.displayGroups.first)
+
+        // Collapsed: keeps Session plus active spend periods (shown above the fold on the dashboard),
+        // without pulling empty spend tiles.
+        let collapsed = ShareCardRenderer.visibleRows(for: group, dataStore: store, layout: layout)
+        XCTAssertTrue(collapsed.rows.contains { $0.title == "Session" })
+        XCTAssertTrue(collapsed.rows.contains { $0.title == "Today" })
+        XCTAssertTrue(collapsed.rows.allSatisfy(\.hasData))
+        XCTAssertNil(collapsed.expandBoundaryIndex)
+    }
 }

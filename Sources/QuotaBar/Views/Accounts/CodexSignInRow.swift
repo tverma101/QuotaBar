@@ -5,13 +5,22 @@ import SwiftUI
 /// credential in place), then refreshes that account's limits.
 struct CodexSignInRow: View {
     @Environment(WidgetDataStore.self) private var dataStore
+    @AppStorage(AccountNamePrivacySetting.key) private var maskAccountNames = AccountNamePrivacySetting.defaultValue
     let providerID: String
     let accountName: String
+    var maskedAccountName: String? = nil
     let notice: String
     var requiresBrowser = true
 
+    private var displayedAccountName: String {
+        guard maskAccountNames else { return accountName }
+        if let maskedAccountName { return maskedAccountName }
+        return AccountNameText.splitAccountSuffix(accountName)?.family ?? "Codex"
+    }
+
     var body: some View {
         let runner = CodexReloginRunner.shared
+        let label = displayedAccountName
         if let scope = dataStore.codexReloginCredentialScope(for: providerID) {
             let home = scope.home
             let running = runner.runningHomes.contains(home)
@@ -20,8 +29,8 @@ struct CodexSignInRow: View {
             let canRetry = problem?.retryWithoutBrowser ?? !requiresBrowser
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text(running ? "Finish signing in to \(accountName) in your browser."
-                         : checking ? "Checking \(accountName)'s sign-in…"
+                    Text(running ? "Finish signing in to \(label) in your browser."
+                         : checking ? "Checking \(label)'s sign-in…"
                          : problem?.message ?? notice)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -36,7 +45,7 @@ struct CodexSignInRow: View {
                             .buttonStyle(.borderless)
                             .controlSize(.mini)
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("Cancel sign-in for \(accountName)")
+                            .accessibilityLabel("Cancel sign-in for \(label)")
                         }
                     } else if checking {
                         ProgressView().controlSize(.mini)
@@ -50,7 +59,7 @@ struct CodexSignInRow: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
-                        .accessibilityLabel(canRetry ? "Retry \(accountName)" : "Sign In to \(accountName)")
+                        .accessibilityLabel(canRetry ? "Retry \(label)" : "Sign In to \(label)")
                         .accessibilityIdentifier("codex-sign-in-\(providerID)")
                     }
                 }

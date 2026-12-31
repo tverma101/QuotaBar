@@ -1,10 +1,10 @@
 import Foundation
 
 /// A value snapshot of every piece of layout state a user action can change — the unit the undo
-/// stack stores. Rather than record a bespoke inverse per action type (remove vs. reorder vs. pin),
-/// undo snapshots this whole slice before each change and restores it wholesale, so every action kind
-/// is undoable through one code path and the restore is always exact (interlocking state — order,
-/// expanded membership, and pins all move together — can't drift out of sync).
+/// stack stores. Rather than record a bespoke inverse per action type (remove vs. reorder vs. pin vs.
+/// reset), undo snapshots this whole slice before each change and restores it wholesale, so every
+/// action kind is undoable through one code path and the restore is always exact (interlocking state —
+/// order, expanded membership, pins, dormant preserved state, and menu bar toggles all move together).
 ///
 /// Equatable so the store can skip pushing a snapshot when an action turned out to be a no-op.
 struct LayoutSnapshot: Equatable {
@@ -18,17 +18,25 @@ struct LayoutSnapshot: Equatable {
     /// it: undoing the "turn it on" action has to undo the opt-in too, or the row comes back still
     /// pinned visible with no data.
     var explicitlyEnabledMetricIDs: Set<String>
+    var preserved: PreservedLayoutState = PreservedLayoutState()
+    var hiddenMenuBarProviderIDs: Set<String> = []
+    var showsMenuBarUsage: Bool = true
+    var suppressCodexMenuBar: Bool = false
+    var showsDisabledProviderUsage: Bool = true
+    var seededDefaults: Set<String>? = nil
+    var seededAccountPins: Set<String>? = nil
+    var seededAccountLayouts: Set<String>? = nil
+    var seededDefaultPins: Set<String>? = nil
+    var seededExpandOnEnable: Set<String>? = nil
 }
 
 /// A small, bounded undo stack of `LayoutSnapshot`s — the machinery behind `LayoutStore`'s app-wide
 /// ⌘Z. Kept as its own type so the history logic doesn't push `LayoutStore` past the ~500 LOC
 /// guideline. Session-scoped (the store never persists it). Covers every customization action that
-/// flows through the store's user-facing mutations; reverting reorder, pin/unpin, show/hide all reduce
-/// to restoring an earlier snapshot.
+/// flows through the store's user-facing mutations, including Reset Metrics and Reset All.
 struct LayoutUndoHistory {
     /// How many steps ⌘Z can walk back. Deep enough to cover a real editing session (prune a few rows,
-    /// reorder, pin) without growing unbounded; snapshots are small value types so the memory cost is
-    /// negligible at this depth.
+    /// reorder, pin, or undo an accidental reset) without growing unbounded.
     static let maxDepth = 40
 
     private(set) var snapshots: [LayoutSnapshot] = []
@@ -48,8 +56,6 @@ struct LayoutUndoHistory {
         snapshots.popLast()
     }
 
-    /// Forget every recorded step — used when the layout is reset, where prior snapshots describe a
-    /// pre-reset arrangement that undoing into would resurrect.
     mutating func clear() {
         snapshots.removeAll()
     }

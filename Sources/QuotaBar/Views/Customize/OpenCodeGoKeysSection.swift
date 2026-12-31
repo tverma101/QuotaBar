@@ -39,8 +39,8 @@ struct OpenCodeGoKeysSection: View {
                     keyRows
                 }
             }
+            .clipToCardSurface()
             .cardSurface()
-            .clipShape(Theme.cardShape)
         }
         .task {
             await refreshEntries()

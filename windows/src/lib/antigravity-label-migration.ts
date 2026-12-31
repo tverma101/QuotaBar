@@ -3,6 +3,7 @@ const ANTIGRAVITY_LABEL_MIGRATION: Record<string, string> = {
   "Gemini 3 Flash": "Session",
   "Gemini Pro": "Session",
   "Gemini Flash": "Session",
+  "Gemini Weekly": "Weekly",
   "Claude Opus 4.5": "Session — Claude and GPT Models",
   "Claude Opus 4.6": "Session — Claude and GPT Models",
   "Claude": "Session — Claude and GPT Models",

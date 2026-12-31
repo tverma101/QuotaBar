@@ -52,16 +52,21 @@ export function useProbe({
     },
     [finalizeStaleProbeLoading, pluginStatesRef]
   )
+  const activeEnabledIds = useCallback((settings: PluginSettings | null): string[] => {
+    if (!settings) return []
+    return getEnabledPluginIds(settings, useAppPluginStore.getState().pluginsMeta)
+  }, [])
+
   const resolveProbeTargets = useCallback((pluginIds?: string[], enabledOnly?: true, ownsLoading?: (id: string) => boolean) => {
     const settings =
       useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
     if (!enabledOnly) return getProbeTargets(pluginIds, settings)
-    const enabled = new Set(settings ? getEnabledPluginIds(settings) : [])
+    const enabled = new Set(activeEnabledIds(settings))
     const selected = pluginIds ?? [...enabled]
     const admitted = selected.filter((id) => enabled.has(id) && ownsLoading?.(id))
     clearSkippedAutomaticLoading(selected.filter((id) => !enabled.has(id) && ownsLoading?.(id)))
     return getProbeTargets(admitted, settings) ?? []
-  }, [clearSkippedAutomaticLoading])
+  }, [activeEnabledIds, clearSkippedAutomaticLoading])
 
   const { startBatch } = useProbeEvents({
     onResult: handleProbeResult,
@@ -71,11 +76,11 @@ export function useProbe({
 
   const startAutomaticBatch = useCallback((ids?: string[], refreshHistory?: true) => {
     const settings = useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
-    const selected = ids ?? (settings ? getEnabledPluginIds(settings) : [])
+    const selected = ids ?? activeEnabledIds(settings)
     const revisions = new Map(selected.map((id) => [id, getLoadingRevision(id)]))
     const ownsLoading = (id: string) => revisions.has(id) && revisions.get(id) === getLoadingRevision(id)
     return startBatch(selected, refreshHistory, true, ownsLoading)
-  }, [getLoadingRevision, startBatch])
+  }, [activeEnabledIds, getLoadingRevision, startBatch])
 
   const isPluginLoading = useCallback(
     (id: string) => Boolean(pluginStatesRef.current[id]?.loading),

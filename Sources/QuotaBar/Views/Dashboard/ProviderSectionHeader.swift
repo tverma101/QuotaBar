@@ -26,6 +26,7 @@ struct ProviderSectionHeader: View {
     /// Header type and icon track the density setting like the rows do, so Compact shrinks the
     /// whole section anatomy — not just the rows under it.
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountNamePrivacySetting.key) private var maskAccountNames = AccountNamePrivacySetting.defaultValue
     @Environment(\.popoverIsVisible) private var popoverIsVisible
     @State private var isHovered = false
 
@@ -98,8 +99,11 @@ struct ProviderSectionHeader: View {
             }
             Spacer(minLength: 8)
             if let onCopyScreenshot {
+                let spokenName = maskAccountNames
+                    ? (AccountNameText.splitAccountSuffix(provider.displayName)?.family ?? provider.displayName)
+                    : provider.displayName
                 CopyFeedbackButton(
-                    accessibilityLabel: "Copy \(provider.displayName) Screenshot",
+                    accessibilityLabel: "Copy \(spokenName) Screenshot",
                     isRevealed: isHovered || cardIsHovered,
                     action: onCopyScreenshot
                 )

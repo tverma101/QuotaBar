@@ -52,7 +52,7 @@ struct UsageTrendDetail: View {
     }
 
     private var chart: some View {
-        let maxValue = max(1, points.map(\.value).max() ?? 1)
+        let maxValue = points.map(\.value).max().flatMap { $0 > 0 ? $0 : nil } ?? 1
         // The hovered bar stays full-strength while the others dim, so selection does not rely on a second color.
         return HStack(alignment: .bottom, spacing: 2) {
             ForEach(points.indices, id: \.self) { index in
@@ -90,7 +90,9 @@ struct UsageTrendDetail: View {
         .foregroundStyle(.secondary)
     }
 
-    private var peakIndex: Int? { points.indices.max { points[$0].value < points[$1].value } }
+    private var peakIndex: Int? {
+        points.indices.filter { points[$0].value > 0 }.max { points[$0].value < points[$1].value }
+    }
 
     /// The hovered day, or the peak when nothing is hovered — the one figure the bars can't label.
     private var readout: String {
