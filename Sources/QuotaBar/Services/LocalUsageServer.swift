@@ -140,7 +140,7 @@ final class LocalUsageServer {
                         self.finish(connection, with: LocalUsageAPI.forbidden)
                         return
                     }
-                    self.finish(connection, with: self.route(head: head))
+                    self.respond(to: head, over: connection)
                 } else if error != nil || isComplete || buffered.count >= Self.headLimit {
                     self.finish(connection, with: nil)
                 } else {
@@ -150,12 +150,24 @@ final class LocalUsageServer {
         }
     }
 
-    private func route(head: String) -> LocalUsageAPI.Response {
-        guard LocalAPIAccessPolicy.allows(head, port: port) else { return LocalUsageAPI.forbidden }
+    private func respond(to head: String, over connection: NWConnection) {
+        guard LocalAPIAccessPolicy.allows(head, port: port) else {
+            finish(connection, with: LocalUsageAPI.forbidden)
+            return
+        }
         let (method, path) = Self.parseRequestLine(head)
         // Path is secret-free (the loopback API serves only normalized usage); Debug-only.
         AppLog.debug(.localAPI, "\(method) \(path)")
-        return LocalUsageAPI.respond(method: method, path: path, state: state())
+        // Capture the MainActor-owned state here; JSON encoding is pure and runs off the main actor
+        // so a large history response does not stall menu-bar rendering or refresh work.
+        let requestState = state()
+        Task.detached(priority: .userInitiated) { [weak self, weak connection] in
+            let response = LocalUsageAPI.respond(method: method, path: path, state: requestState)
+            await MainActor.run {
+                guard let self, let connection else { return }
+                self.finish(connection, with: response)
+            }
+        }
     }
 
     /// Parse the HTTP request line into `(method, path)`. Tolerates an empty/malformed head: a
