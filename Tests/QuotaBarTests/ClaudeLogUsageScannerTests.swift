@@ -338,9 +338,11 @@ final class ClaudeLogUsageScannerTests: XCTestCase {
                 totalTokens: 1515,
                 costUSD: 0.02,
                 costIsComplete: false,
-                hasUnexplainedIncompleteCost: false
+                hasUnexplainedIncompleteCost: false,
+                hours: scan.series.daily.first?.hours
             )
         ])
+        XCTAssertEqual(scan.series.daily.first?.hours?.byHour.values.map(\.tokens), [1515], "Both land in one hour")
         XCTAssertEqual(scan.unknownModelsByDay[day], ["mystery-model"])
         XCTAssertEqual(scan.modelUsage?.daily.first?.models, [
             ModelUsageEntry(model: "claude-test-model", totalTokens: 1500, costUSD: 0.02),

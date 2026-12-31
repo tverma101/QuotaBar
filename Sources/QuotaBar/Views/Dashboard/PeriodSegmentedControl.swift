@@ -6,7 +6,8 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let periods: [Period]
     @Binding var selection: Period
-    var onHold: ((Period) -> Void)? = nil
+    /// Changes what a segment shows: pressing the selected one, holding any of them, or the context menu.
+    var onEdit: ((Period) -> Void)? = nil
     var accessibilityTitle = "Period"
     let title: (Period) -> String
 
@@ -83,7 +84,9 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
                     .onEnded { value in
                         defer { endHold() }
                         if !didHold, let index = index(at: value.location, in: size) {
-                            selection = periods[index]
+                            // A drag that ends back on the selected segment is a cancelled choice, not a press.
+                            let isPress = self.index(at: value.startLocation, in: size) == index
+                            choose(periods[index], edits: isPress)
                         }
                     }
             )
@@ -100,7 +103,7 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
     @ViewBuilder
     private func segment(_ period: Period, isPreviewed: Bool) -> some View {
         let button = Button {
-            selection = period
+            choose(period, edits: true)
         } label: {
             Text(title(period))
                 .font(.system(size: 11, weight: .medium))
@@ -112,19 +115,27 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selection == period ? .isSelected : [])
-        if let onHold {
+        if let onEdit {
             button
-                .accessibilityAction(named: Text("Edit Period")) { onHold(period) }
+                .accessibilityAction(named: Text("Edit Period")) { onEdit(period) }
                 .contextMenu {
-                    Button("Edit Period…") { onHold(period) }
+                    Button("Edit Period…") { onEdit(period) }
                 }
         } else {
             button
         }
     }
 
+    private func choose(_ period: Period, edits: Bool) {
+        if period != selection {
+            selection = period
+        } else if edits {
+            onEdit?(period)
+        }
+    }
+
     private func trackHold(_ gesture: DragGesture.Value, in size: CGSize) {
-        guard let onHold else { return }
+        guard let onEdit else { return }
         if !pressActive {
             pressActive = true
             didHold = false
@@ -138,7 +149,7 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
                     }
                     guard !Task.isCancelled else { return }
                     didHold = true
-                    onHold(period)
+                    onEdit(period)
                 }
             }
         }

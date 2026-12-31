@@ -156,6 +156,8 @@ export function useModernPanel({
       opener.focus()
       return
     }
+    // Switching views leaves focus on the tab that was pressed.
+    if (document.activeElement?.closest('[aria-current="page"]')) return
     const destination = panel.querySelector<HTMLElement>("[data-panel-screen-title]") ?? content
     destination?.focus({ preventScroll: true })
   }, [screenKey, contentRef, panelRef, navigationDepth])

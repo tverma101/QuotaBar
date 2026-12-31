@@ -945,7 +945,7 @@ struct ProviderSnapshotCache: @unchecked Sendable {
                 }
                 if !takeIncoming {
                     retainedDates.insert(entry.date)
-                    daily.append(prior)
+                    daily.append(prior.keepingHours(from: entry))
                 } else {
                     if entry.totalTokens > prior.totalTokens { contributed = true }
                     daily.append(entry)

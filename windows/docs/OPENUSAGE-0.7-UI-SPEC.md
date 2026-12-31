@@ -11,7 +11,7 @@ QuotaBar’s [macOS reference captures](../../docs/windows-port/reference/macos/
 | Usage History | `UsageHistoryView` | Local retained totals, daily token chart, and account breakdown |
 | Settings | In-popover sections on macOS | Grouped Windows controls across General, Tray, Look, Providers, and Advanced |
 
-Modern is the Windows default when there is no saved layout. From the dashboard, **Options** opens Customize, Usage History, Settings, About, and Quit. **Enter** opens Customize. **Esc** goes back one screen at a time, then hides the panel. **Ctrl+,** opens Settings. **Ctrl+Z** undoes recent customization edits.
+Modern is the Windows default when there is no saved layout. **Usage**, **History**, and **Speed** tabs sit at the top beside Customize and Settings. **Options** opens Quick Actions, About, and Quit. **Enter** opens Customize. **Esc** goes back one screen at a time, then hides the panel. **Ctrl+,** opens Settings. **Ctrl+Z** undoes recent customization edits.
 
 ## Metric identity
 

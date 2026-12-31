@@ -2,7 +2,7 @@ import { useModelLabels } from "@/stores/model-name-store"
 import { speedSourceFor } from "@/lib/generation-speed"
 import { memo, useMemo, useState } from "react"
 import { ChevronDown, ChevronRight } from "lucide-react"
-import { GroupCard } from "@/components/modern/mac-ui"
+import { GroupCard, ProviderGlyph, SectionHeader } from "@/components/modern/mac-ui"
 import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
 import { providerFamily } from "@/lib/provider-family"
@@ -41,17 +41,18 @@ function PeriodColumn({ title, total, focus }: { title: string; total: UsagePeri
   const [lead, other] = focus === "cost" ? [cost, tokens] : [tokens, cost]
   return (
     <div className="min-w-0 flex-1">
-      <p className="truncate text-[12px] font-semibold">{title}</p>
-      <p className="truncate text-[15px] font-bold tabular-nums">{lead}</p>
+      <p className="truncate font-mono text-[9px] font-medium uppercase tracking-[0.2px] text-muted-foreground">{title}</p>
+      <p className="truncate text-[15px] font-semibold leading-[19px] tabular-nums">{lead}</p>
       <p className="truncate text-[11px] text-muted-foreground tabular-nums">{other}</p>
     </div>
   )
 }
 
 /** One provider's totals. When several accounts share the card, its name opens each account's own. */
-function ProviderCard({ provider, focus, onModel }: {
+function ProviderCard({ provider, focus, iconUrl, onModel }: {
   provider: UsageHistoryProvider
   focus: TotalSpendMetric
+  iconUrl?: string
   onModel?: (model: ModelFilter) => void
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -60,21 +61,22 @@ function ProviderCard({ provider, focus, onModel }: {
   const hasAccounts = provider.accounts.length > 0
   const header = (
     <>
-      <span className="flex items-baseline gap-2">
-        <span className="flex min-w-0 flex-1 items-center gap-1 text-[14px] font-semibold">
+      <span className="flex items-center gap-[6px]">
+        <ProviderGlyph iconUrl={iconUrl} size={14} className="text-foreground/85" />
+        <span className="flex min-w-0 flex-1 items-center gap-1 text-[13.5px] font-semibold">
           <span className="truncate" title={provider.displayName}>{provider.displayName}</span>
           {hasAccounts ? <Chevron className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={2.5} aria-hidden /> : null}
         </span>
-        <span className="shrink-0 text-[14px] font-bold tabular-nums">{lead}</span>
+        <span className="shrink-0 text-[14px] font-semibold tabular-nums">{lead}</span>
       </span>
-      <span className="block text-[12px] text-muted-foreground tabular-nums">
+      <span className="block pl-[20px] text-[11px] text-muted-foreground tabular-nums">
         {other}
         {hasAccounts ? ` · ${provider.accounts.length} accounts` : null}
       </span>
     </>
   )
   return (
-    <GroupCard className="px-[14px] py-[12px]">
+    <GroupCard className="px-[12px] py-[8px]">
       {hasAccounts ? (
         <button
           type="button"
@@ -124,8 +126,8 @@ function ModelBreakdown({ provider, focus, onModel }: {
   const models = byCost ? [...provider.models].sort((a, b) => b.cost - a.cost) : provider.models
   const missing = provider.tokens - models.reduce((sum, model) => sum + model.tokens, 0)
   return (
-    <div className="mt-2 border-t border-border pt-1.5">
-      <p className="text-[11px] font-medium text-muted-foreground">Filter by Model</p>
+    <div className="mt-[7px] border-t border-border pt-[6px]">
+      <p className="font-mono text-[9px] font-medium uppercase tracking-[0.2px] text-muted-foreground">Filter by Model</p>
       {(all ? models : models.slice(0, MODEL_LIMIT)).map(model => {
         const share = byCost ? model.cost / provider.cost : model.tokens / Math.max(1, provider.tokens)
         const [lead, other] = amounts(model, focus)
@@ -133,7 +135,7 @@ function ModelBreakdown({ provider, focus, onModel }: {
         return (
           <button type="button" key={model.id} onClick={() => onModel({ family, id: model.id })}
             aria-label={`Filter by ${name === model.label ? model.id : name}, ${lead}, ${other}`}
-            className="group block w-full rounded py-1.5 text-left text-[12px] focus-visible:ring-2 focus-visible:ring-ring">
+            className="group block w-full rounded py-1 text-left text-[12px] focus-visible:ring-2 focus-visible:ring-ring">
             <span className="flex items-baseline gap-2">
               <span className="min-w-0 flex-1 break-all font-medium group-hover:underline">{name}</span>
               <span className="shrink-0 font-semibold tabular-nums">{lead}</span>
@@ -159,11 +161,12 @@ function ModelBreakdown({ provider, focus, onModel }: {
 }
 
 /** Chart hover never recomputes account or model totals. Only the committed selection changes rows. */
-export const UsageHistoryDetails = memo(function UsageHistoryDetails({ rows, day, title, pinned, onModel }: {
+export const UsageHistoryDetails = memo(function UsageHistoryDetails({ rows, day, title, pinned, iconFor, onModel }: {
   rows: UsageDailyRow[]
   day: number
   title: string
   pinned: boolean
+  iconFor?: (id: string) => string | undefined
   onModel?: (model: ModelFilter) => void
 }) {
   const { focus } = useSpendFocus()
@@ -173,18 +176,19 @@ export const UsageHistoryDetails = memo(function UsageHistoryDetails({ rows, day
   return (
     <>
       {!pinned && (
-        <GroupCard className="flex gap-3 px-[14px] py-[12px]">
+        <GroupCard className="flex gap-3 px-[12px] py-[8px]">
           <PeriodColumn title="Today" total={summary.today} focus={focus} />
           <PeriodColumn title="7 Days" total={summary.days7} focus={focus} />
           <PeriodColumn title="30 Days" total={summary.days30} focus={focus} />
         </GroupCard>
       )}
-      <section aria-label={`Breakdown for ${title}`} className="flex flex-col gap-[14px]">
-        <h3 className="-mb-1.5 flex items-baseline justify-between gap-2 px-2 text-[12px] font-semibold">
-          Providers <span className="text-muted-foreground">{title}</span>
-        </h3>
+      <section aria-label={`Breakdown for ${title}`} className="flex flex-col gap-[8px]">
+        <SectionHeader className="flex items-baseline justify-between gap-2 pb-0">
+          Providers <span>{title}</span>
+        </SectionHeader>
         {providers.map(provider => (
-          <ProviderCard key={provider.instanceId} provider={provider} focus={focus} onModel={onModel} />
+          <ProviderCard key={provider.instanceId} provider={provider} focus={focus}
+            iconUrl={iconFor?.(provider.instanceId)} onModel={onModel} />
         ))}
       </section>
       {rows.some(row => row.source === "antigravity_legacy_overlap") && (

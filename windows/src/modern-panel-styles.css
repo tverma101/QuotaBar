@@ -64,10 +64,60 @@
   border-radius: 20px;
 }
 
+/* Period switches and the view tabs. */
+.modern-segments {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background-color: var(--segment);
+}
+
+.modern-segment { border: 1px solid transparent; border-radius: 6px; }
+
+.modern-segment[aria-pressed="true"] {
+  border-color: var(--hairline);
+  background-color: var(--segment-selected);
+}
+
+.modern-tabs { border-radius: 999px; }
+.modern-tabs .modern-segment { border-radius: 999px; }
+
+.modern-tabs .modern-segment[aria-current="page"] {
+  background-color: var(--foreground);
+  color: var(--background);
+}
+
+:is([data-panel-style="offset"], [data-panel-style="outlined"], [data-panel-style="ruled"]) .modern-segments {
+  border-color: var(--panel-rule);
+  border-radius: 0;
+  background-color: var(--background);
+}
+
+:is([data-panel-style="offset"], [data-panel-style="outlined"], [data-panel-style="ruled"]) .modern-segment { border-radius: 0; }
+
+:is([data-panel-style="offset"], [data-panel-style="outlined"], [data-panel-style="ruled"]) .modern-segment[aria-pressed="true"] {
+  border-color: var(--panel-rule);
+}
+
+/* A faint dot grid behind the top cards, like the Mac tray. */
+.app-panel-surface[data-panel-style] [data-panel-scroll] {
+  background:
+    linear-gradient(to bottom, transparent, var(--background) 180px),
+    radial-gradient(circle at 6.6px 6.6px, var(--hairline) 0.7px, transparent 1.1px) 0 0 / 12px 12px;
+}
+
 @media (forced-colors: active) {
+  .modern-segments { border-color: ButtonText !important; }
+  .modern-segment:is([aria-pressed="true"], [aria-current="page"]) { outline: 2px solid Highlight; }
+
   [data-panel-style] .modern-group-card {
     outline: 1px solid CanvasText;
     outline-offset: -1px;
     box-shadow: none;
   }
+}
+
+/* Screen titles and page content take focus only to announce the new screen; they aren't controls. */
+[data-ui-layout="modern"] :is([data-panel-screen-title], [data-panel-scroll] > [tabindex="-1"]):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
 }

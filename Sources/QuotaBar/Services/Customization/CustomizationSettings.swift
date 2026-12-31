@@ -83,12 +83,13 @@ struct CustomizationSetting {
     }
 
     private static func choice<Value: CaseIterable & RawRepresentable & Equatable>(
-        _ title: String, _ type: Value.Type = Value.self, label: @escaping (Value) -> String,
+        _ title: String, _ type: Value.Type = Value.self, profile: ProfilePolicy = .portable,
+        label: @escaping (Value) -> String,
         key: @escaping (String) -> String = CustomizationNames.key,
         get: @escaping () -> Value, set: @escaping (Value) -> Void
     ) -> Self {
         let options = Value.allCases.map { slug(label($0)) }
-        return Self(title: title, options: options, read: { slug(label(get())) }) { text in
+        return Self(title: title, options: options, profilePolicy: profile, read: { slug(label(get())) }) { text in
             let wanted = key(text)
             guard let value = Value.allCases.first(where: {
                 key(label($0)) == wanted || key("\($0.rawValue)") == wanted
@@ -184,7 +185,8 @@ struct CustomizationSetting {
             toggle("Show Turned-Off Providers", get: { layout.showsDisabledProviderUsage },
                    set: { layout.showsDisabledProviderUsage = $0 }),
             savedToggle("Show Total Spend", TotalSpendSetting.key, true),
-            saved("Spend Focus", TotalSpendSetting.metricKey, TotalSpendMetric.cost, label: \.title),
+            savedToggle("Show Provider Breakdown", TotalSpendSetting.breakdownKey, false),
+            saved("Spend Focus", TotalSpendSetting.metricKey, TotalSpendSetting.metricFallback, label: \.title),
             choice("Spend Period Slot", label: { slot in
                 switch slot {
                 case .today: "First"
@@ -196,7 +198,10 @@ struct CustomizationSetting {
             spendPeriod("First Period", \.first),
             spendPeriod("Middle Period", \.middle),
             spendPeriod("Last Period", \.last),
-            saved("Usage Trend Unit", UsageTrendUnit.key, UsageTrendUnit.tokens, label: \.label),
+            // Each card's trend follows that card now; this name stays so older exports still open.
+            choice("Usage Trend Unit", profile: .previouslyPortable, label: { $0 == .tokens ? "Tokens" : "Daily Cost" },
+                   get: { defaults.enumValue(forKey: TotalSpendSetting.metricKey, default: TotalSpendSetting.metricFallback) },
+                   set: { defaults.set($0.rawValue, forKey: TotalSpendSetting.metricKey) }),
             saved("History Chart Range", HistoryTimelineRange.key, HistoryTimelineRange.all, label: \.rawValue),
             modelLimit("History Model Limit", UsagePresentationSettings.historyModelLimitKey, UsagePresentationSettings.historyModelLimit),
             savedToggle("Show Full Model IDs", UsagePresentationSettings.fullModelIDsKey, false),

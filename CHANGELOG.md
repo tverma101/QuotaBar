@@ -2,9 +2,18 @@
 
 ## Unreleased
 
+### Mac and Windows
+
+- Give both apps the same dashboard. Provider cards lead with today's tokens beside the usage trend, then show limits side by side. Reset times wait for hover.
+- Click a card's token number to switch just that card between tokens and API cost. Each card remembers its choice.
+- Show 30 days of activity on the spend card, with each provider's share on compact lines or in a full list. The card remembers which, and **Show Provider Breakdown** in Settings sets it.
+- Start the spend card on Today, 7 Days and 30 Days. Press the selected period to change it; no period can appear twice.
+
 ### Windows
 
 - Say why limits are missing when Grok is signed out but still shows local tokens.
+- Match the Mac panel's Usage, History and Speed tabs in Modern.
+- Group Customize into Enabled and Available providers.
 
 ## v0.7.11
 

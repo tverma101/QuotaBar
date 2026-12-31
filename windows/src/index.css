@@ -319,7 +319,13 @@ body,
 }
 
 .app-panel-surface[data-ui-layout="modern"] {
+  --font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
   font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+/* Large light figures use the cut drawn for display sizes. */
+.app-panel-surface[data-ui-layout="modern"] [data-figure="focused"] {
+  font-family: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
 }
 
 .app-popover-shell {

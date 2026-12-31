@@ -7,6 +7,7 @@ import { CustomizeAccountControls, CustomizeProviderDetail, CustomizeProviderLis
 import { GroupCard, MacSwitch, NavBar, SectionHeader } from "@/components/modern/mac-ui"
 import { ResetCustomizationButton } from "@/components/modern/reset-customization-button"
 import { ModernFooter } from "@/components/modern/modern-footer"
+import { ModernTabBar } from "@/components/modern/modern-tab-bar"
 import { TotalSpendCard } from "@/components/modern/total-spend-card"
 import { ProviderTraySnooze } from "@/components/settings/modern/tray-snooze-settings"
 import { traySnoozeMeters } from "@/lib/tray-snooze"
@@ -138,6 +139,11 @@ export function ModernShell({
     return pluginsMeta.find((plugin) => plugin.id === family)?.name ?? familyName(family) ?? family
   }, [pluginSettings, pluginsMeta])
 
+  const providerIcon = useCallback((id: string) => {
+    const family = getProviderInstanceMeta(id, pluginSettings, pluginsMeta)?.baseProviderId ?? providerFamily(id)
+    return pluginsMeta.find((plugin) => plugin.id === family)?.iconUrl
+  }, [pluginSettings, pluginsMeta])
+
   const push = useCallback((next: ModernScreen) => {
     setStack((s) => screenKeyOf(s[s.length - 1] ?? DASHBOARD) === screenKeyOf(next) ? s : [...s, next])
   }, [])
@@ -157,9 +163,15 @@ export function ModernShell({
     setStack((s) => (s[s.length - 1]?.id === "settings" ? s : [...s, { id: "settings" }]))
   }, [setActiveView])
 
+  const selectTab = useCallback((id: "dashboard" | "history" | "speed") => {
+    setActiveView("home")
+    setStack(id === "dashboard" ? [] : [{ id }])
+  }, [setActiveView])
+
   const selectAction = (target: ModernScreen) => {
     setQuickOpen(false)
     if (target.id === "dashboard") return home()
+    if (target.id === "history" || target.id === "speed") return selectTab(target.id)
     if (target.id === "settings") setActiveView("settings")
     push(target)
   }
@@ -175,8 +187,8 @@ export function ModernShell({
     onQuickActions: () => { if (!showOnboardingWizard) setQuickOpen(true) },
     quickActionsOpen: quickOpen,
     onHome: home,
-    onOpenHistory: () => push({ id: "history" }),
-    onOpenSpeed: () => push({ id: "speed" }),
+    onOpenHistory: () => selectTab("history"),
+    onOpenSpeed: () => selectTab("speed"),
     onRefresh: onRefreshAll,
     onOpenSettings: openSettings,
     onShowAbout: show => { if (show) setQuickOpen(false); setShowAbout(show) },
@@ -246,7 +258,7 @@ export function ModernShell({
   switch (screen.id) {
     case "dashboard":
       content = (
-        <div className={cn("flex flex-col motion-stagger", compact ? "gap-[8px]" : "gap-[14px]")}>
+        <div className={cn("flex flex-col motion-stagger", compact ? "gap-[6px]" : "gap-[10px]")}>
           {showOnboardingWizard ? (
             <WelcomeHint
               enabledNames={enabledNames}
@@ -259,7 +271,7 @@ export function ModernShell({
           ) : null}
           {showTotalSpend ? (
             <TotalSpendCard providers={dashboard.spendProviders} outputs={dashboard.spendOutputs} compact={compact}
-              providerName={providerName} nowMs={nowMs} />
+              providerName={providerName} iconFor={providerIcon} nowMs={nowMs} />
           ) : null}
           <WidgetGroupedList
             groups={dashboard.groups}
@@ -367,14 +379,12 @@ export function ModernShell({
       )
       break
     case "history":
-      title = "Usage History"
       content = (
         <UsageHistoryView nowMs={nowMs} onOpenSettings={openSettings} providerName={providerName}
-          enabledProviders={displayPlugins} />
+          iconFor={providerIcon} enabledProviders={displayPlugins} />
       )
       break
     case "speed":
-      title = "Token Speed"
       content = (
         <Suspense fallback={<p role="status" className="py-8 text-center text-[13px] text-muted-foreground">Loading Token Speed…</p>}>
           <TokenSpeedView providers={speedProviders} compact={compact} />
@@ -395,10 +405,13 @@ export function ModernShell({
         data-shadow-color={modernAppearance.shadowColor}
       >
         <div className="flex min-h-0 flex-1 flex-col" inert={quickOpen}>
-          {screen.id !== "dashboard" ? (
+          {screen.id === "dashboard" || screen.id === "history" || screen.id === "speed" ? (
+            <ModernTabBar active={screen.id} onSelect={selectTab}
+              onOpenCustomize={() => push({ id: "customize" })} onOpenSettings={openSettings} />
+          ) : (
             <NavBar title={title} onBack={back}
               resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : resetControl} />
-          ) : null}
+          )}
           <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
             <div
               ref={contentRef}
@@ -423,10 +436,6 @@ export function ModernShell({
             onCloseAbout={() => setShowAbout(false)}
             showOptions={screen.id === "dashboard"}
             onQuickActions={() => setQuickOpen(true)}
-            onOpenCustomize={() => push({ id: "customize" })}
-            onOpenHistory={() => push({ id: "history" })}
-            onOpenSpeed={() => push({ id: "speed" })}
-            onOpenSettings={openSettings}
             onQuit={() => {
               if (isTauri()) invoke("quit_app").catch(console.error)
             }}

@@ -105,11 +105,15 @@ function SortableProviderRow({
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")} title={provider.name}>{provider.name}</span>
           <span className={cn("block text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
-            {!provider.enabled && provider.setupFound ? "Setup found" : (provider.accounts?.length ?? 0) > 1
+            {(provider.accounts?.length ?? 0) > 1
               ? `${provider.accounts?.length} ${provider.family === "Claude" ? "sources" : "accounts"}`
               : `${provider.metricCount} ${provider.metricCount === 1 ? "metric" : "metrics"}`}
+            {provider.enabled || !provider.setupFound ? null : " · Setup Found"}
           </span>
         </span>
+      </button>
+      <button type="button" onClick={onOpen} className={cn("-mx-1 shrink-0 p-1 text-muted-foreground/70", !provider.enabled && "opacity-60")} aria-hidden tabIndex={-1}>
+        <ChevronRight className="size-4" strokeWidth={2.25} />
       </button>
       <MacSwitch
         checked={provider.enabled}
@@ -118,9 +122,6 @@ function SortableProviderRow({
         compact={compact}
         className={cn(!provider.enabled && "opacity-60")}
       />
-      <button type="button" onClick={onOpen} className={cn("-mr-1 shrink-0 p-1 text-muted-foreground/70", !provider.enabled && "opacity-60")} aria-hidden tabIndex={-1}>
-        <ChevronRight className="size-4" strokeWidth={2.25} />
-      </button>
     </li>
   )
 }
@@ -141,7 +142,8 @@ export function CustomizeProviderList({
   onOpenSettings: () => void
 }) {
   const sensors = useListSensors()
-  const ids = providers.map((p) => p.id)
+  // Drawn order: Enabled first, so dragging and keyboard moves follow what is on screen.
+  const ids = [...providers.filter((p) => p.enabled), ...providers.filter((p) => !p.enabled)].map((p) => p.id)
   const onDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id) return
@@ -152,23 +154,31 @@ export function CustomizeProviderList({
 
   return (
     <div className={cn("flex flex-col", compact ? "gap-[8px]" : "gap-[14px]")}>
-      <GroupCard className="overflow-hidden py-[4px]">
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-          <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-            <ul aria-label="Providers">
-              {providers.map((provider) => (
-                <SortableProviderRow
-                  key={provider.id}
-                  provider={provider}
-                  compact={compact}
-                  onToggle={() => onToggleProvider(provider.id)}
-                  onOpen={() => onOpenProvider(provider.id)}
-                />
-              ))}
-            </ul>
-          </SortableContext>
-        </DndContext>
-      </GroupCard>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+        <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+          {[
+            { title: "Enabled", items: providers.filter((provider) => provider.enabled) },
+            { title: "Available", items: providers.filter((provider) => !provider.enabled) },
+          ].map(({ title, items }) => items.length > 0 ? (
+            <section key={title}>
+              <SectionHeader>{title}</SectionHeader>
+              <GroupCard className="overflow-hidden py-[4px]">
+                <ul aria-label={`${title} Providers`}>
+                  {items.map((provider) => (
+                    <SortableProviderRow
+                      key={provider.id}
+                      provider={provider}
+                      compact={compact}
+                      onToggle={() => onToggleProvider(provider.id)}
+                      onOpen={() => onOpenProvider(provider.id)}
+                    />
+                  ))}
+                </ul>
+              </GroupCard>
+            </section>
+          ) : null)}
+        </SortableContext>
+      </DndContext>
       <GroupCard>
         <button
           type="button"

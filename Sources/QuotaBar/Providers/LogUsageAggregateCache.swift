@@ -93,7 +93,8 @@ actor LogUsageAggregateCache {
 
     /// v3: the Codex router/proxy folds moved to the shared `sinceDate` window convention — entries
     /// folded under the old `startOfDay - (days-1)` convention are one day short and must recompute.
-    private static let schemaVersion = 3
+    /// v4: days carry their hours.
+    private static let schemaVersion = 4
     /// Reuse bound. Retention windows are ≥ 35 days while request windows are ≤ ~33, so anything
     /// reused within this horizon still covers the full requested window. Beyond it, recompute.
     static let maxReuseAge: TimeInterval = 36 * 3600

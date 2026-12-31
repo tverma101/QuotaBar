@@ -1,7 +1,7 @@
 //! Grok CLI local session log scanner (`$GROK_HOME/sessions/**/updates.jsonl` or `~/.grok/sessions/**/updates.jsonl`).
 
 use super::auth::ID;
-use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan};
+use crate::accounting::{day_key, DailyUsageAccumulator, DayZone, LogUsageScan};
 use crate::context::CancelToken;
 use crate::host::{self, diagnostic_gate};
 use crate::model::ReportedUsageCost;
@@ -277,6 +277,7 @@ pub fn aggregate(entries: &[GrokEntry], since: f64, pricing: &ModelPricing) -> L
         if cost.is_none() && tokens > 0 {
             accumulator.add_unknown_model(&day, &entry.model);
         }
+        accumulator.place_in_hour(&day, entry.timestamp, DayZone::Local, tokens, cost, true);
         accumulator.add(&day, tokens, cost, &entry.model);
     }
     let mut scan = accumulator.build();

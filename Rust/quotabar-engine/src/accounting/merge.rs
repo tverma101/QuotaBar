@@ -79,6 +79,13 @@ fn replay_day_flags(accumulator: &mut DailyUsageAccumulator, entry: &DailyUsageE
     }
 }
 
+/// Carry a day's hours into the accumulator.
+fn replay_hours(accumulator: &mut DailyUsageAccumulator, entry: &DailyUsageEntry) {
+    if let Some(hours) = &entry.hours {
+        accumulator.hours.merge(&entry.date, hours);
+    }
+}
+
 fn incomplete_estimate_days(scan: &LogUsageScan) -> BTreeSet<String> {
     scan.api_estimate_incomplete_days
         .clone()
@@ -138,6 +145,7 @@ impl DailyUsageAccumulator {
         }
         for day in scan.series.daily.iter().filter(|d| keep(&d.date)) {
             replay_day_flags(self, day);
+            replay_hours(self, day);
         }
         for day in incomplete_estimate_days(scan)
             .into_iter()
@@ -338,6 +346,7 @@ fn absorb_skipping(
         .filter(|d| !days_to_skip.contains(&d.date))
     {
         replay_day_flags(accumulator, day);
+        replay_hours(accumulator, day);
     }
     for day in incomplete_estimate_days(scan)
         .into_iter()
@@ -367,6 +376,8 @@ fn absorb_rows(
     model_identity: &dyn Fn(&str) -> String,
 ) -> BTreeSet<String> {
     let mut added_days = BTreeSet::new();
+    // Hours aren't split by model, so a day that only contributes some of its models can't be placed.
+    let mut partly_skipped_days = BTreeSet::new();
     for day in scan.model_usage.iter().flat_map(|m| m.daily.iter()) {
         for model in &day.models {
             if !(model.total_tokens > 0 || model.cost_usd.unwrap_or(0.0) > 0.0) {
@@ -374,6 +385,7 @@ fn absorb_rows(
             }
             let key = (day.date.clone(), model_identity(&model.model));
             if skipping_seen && seen_models.contains(&key) {
+                partly_skipped_days.insert(day.date.as_str());
                 continue;
             }
             seen_models.insert(key);
@@ -389,6 +401,9 @@ fn absorb_rows(
     for day in &added_days {
         if let Some(entry) = series_by_day.get(day.as_str()) {
             replay_day_flags(accumulator, entry);
+            if !partly_skipped_days.contains(day.as_str()) {
+                replay_hours(accumulator, entry);
+            }
         }
     }
     added_days

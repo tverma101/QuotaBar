@@ -128,6 +128,8 @@ const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
 const ALWAYS_SHOW_PACING_KEY = "alwaysShowPacing";
 const TOTAL_SPEND_PERIODS_KEY = "totalSpendPeriods";
 const SHOW_TURNED_OFF_USAGE_KEY = "showTurnedOffUsage";
+const SHOW_PROVIDER_BREAKDOWN_KEY = "showProviderBreakdown";
+const COST_FOCUSED_CARDS_KEY = "costFocusedCards";
 const TRAY_SNOOZE_KEY = "traySnooze";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
 const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
@@ -187,7 +189,7 @@ export const MODERN_DENSITY_OPTIONS: { value: ModernDensity; label: string }[] =
 export const DEFAULT_SHOW_TRAY_ICON = true;
 export const DEFAULT_SHOW_TRAY_INSIGHT = true;
 export const DEFAULT_SHOW_TOTAL_SPEND = true;
-export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
+export const DEFAULT_TOTAL_SPEND_METRIC = "tokens";
 export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
 export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
 
@@ -410,6 +412,7 @@ export type ProfilePreferences = {
 export type ProfileUsagePreferences = {
   alwaysShowPacing: boolean;
   showTurnedOffUsage: boolean;
+  showProviderBreakdown: boolean;
   spendPeriods: SpendPeriods | null;
 };
 
@@ -432,6 +435,7 @@ export function saveProfileSettings(
     [TOTAL_SPEND_METRIC_KEY, preferences.totalSpendMetric],
     [ALWAYS_SHOW_PACING_KEY, usage.alwaysShowPacing],
     [SHOW_TURNED_OFF_USAGE_KEY, usage.showTurnedOffUsage],
+    [SHOW_PROVIDER_BREAKDOWN_KEY, usage.showProviderBreakdown],
     [TOTAL_SPEND_PERIODS_KEY, usage.spendPeriods],
     [PLUGIN_SETTINGS_KEY, plugins],
     [MODERN_LAYOUT_KEY, layout],
@@ -1277,6 +1281,24 @@ export async function loadShowTurnedOffUsage(): Promise<boolean> {
 
 export async function saveShowTurnedOffUsage(value: boolean): Promise<void> {
   await saveSettingWithRollback(SHOW_TURNED_OFF_USAGE_KEY, value);
+}
+
+export async function loadShowProviderBreakdown(): Promise<boolean> {
+  return (await store.get<unknown>(SHOW_PROVIDER_BREAKDOWN_KEY)) === true;
+}
+
+export async function saveShowProviderBreakdown(value: boolean): Promise<void> {
+  await saveSettingWithRollback(SHOW_PROVIDER_BREAKDOWN_KEY, value);
+}
+
+/** Provider cards switched to API cost. Every other card leads with tokens. */
+export async function loadCostFocusedCards(): Promise<string[]> {
+  const stored = await store.get<unknown>(COST_FOCUSED_CARDS_KEY);
+  return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+}
+
+export async function saveCostFocusedCards(value: string[]): Promise<void> {
+  await saveSettingWithRollback(COST_FOCUSED_CARDS_KEY, value);
 }
 
 export async function loadTotalSpendPeriods(): Promise<SpendPeriods | null> {

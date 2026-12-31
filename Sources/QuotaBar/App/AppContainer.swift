@@ -500,9 +500,10 @@ final class AppContainer {
         for key in [
             AppearanceSetting.key, TimeFormatSetting.key, DensitySetting.key, PanelStyleSetting.key, OffsetShadowColorSetting.key,
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
-            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, GenerationSpeedFocus.key,
+            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, TotalSpendSetting.breakdownKey,
+            CostFocusedCards.key, GenerationSpeedFocus.key,
             GenerationSpeedPeriodSettings.key, GenerationSpeedPeriodSettings.slotKey, GenerationSpeedPeriodSettings.legacyPeriodKey,
-            UsageTrendUnit.key, HistoryTimelineRange.key, PopoverOpeningScreen.key,
+            HistoryTimelineRange.key, PopoverOpeningScreen.key,
             UsagePresentationSettings.fullModelIDsKey, UsagePresentationSettings.historyModelLimitKey,
             UsagePresentationSettings.speedModelLimitKey,
             AccountNamePrivacySetting.key, CodexAccountPoolSetting.key,

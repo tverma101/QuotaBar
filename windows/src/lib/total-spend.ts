@@ -6,7 +6,6 @@ import { retainedSpendDays, type SpendPeriod } from "@/lib/spend-periods"
 
 export const TOTAL_SPEND_PERIODS = ["Today", "Yesterday", "Last 30 Days"] as const
 export type TotalSpendPeriod = SpendPeriod | "Last 30 Days"
-export const RETAINED_SPEND_PERIODS: readonly TotalSpendPeriod[] = ["Today", "Yesterday", "7 Days", "Last 30 Days"]
 
 /** The two amounts a spend card shows together; the one in focus ranks the providers. */
 export type TotalSpendMetric = "cost" | "tokens"

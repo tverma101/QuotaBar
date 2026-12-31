@@ -146,6 +146,18 @@ export function formatCompactMoney(usd: number): string {
   }).format(value)
 }
 
+/** formatCompactMoney without cents from 10 up ("$69", "$3.21"), for the tightest rows. */
+export function formatShortMoney(usd: number): string {
+  if (!Number.isFinite(usd)) return "—"
+  const requested = getEffectiveDisplayCurrency()
+  const currency = isExchangeRateAvailable(requested) ? requested : "USD"
+  const value = currency === "USD" ? usd : convertFromUsd(usd, currency)
+  if (Math.abs(value) < 10 || Math.abs(value) >= 999.5) return formatCompactMoney(usd)
+  return getNumberFormat(getEffectiveIntlLocale(), `short:${currency}`, {
+    style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 0,
+  }).format(value)
+}
+
 /** @deprecated use formatMoney — kept for tray code paths during migration */
 export function formatUsdTrayAmount(amount: number): string {
   return formatMoney(amount, { sourceCurrency: "USD" })

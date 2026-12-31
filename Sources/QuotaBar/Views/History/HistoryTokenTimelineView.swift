@@ -32,7 +32,7 @@ struct HistoryTokenTimelineView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
     @AppStorage(HistoryTimelineRange.key) private var range = HistoryTimelineRange.all
-    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost
+    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendSetting.metricFallback
     @State private var pin: ClosedRange<Date>?
     /// Folds the timeline and its per-metric projection/chart once per (series, day, range,
     /// calendar, metric); hover and pin renders reuse it instead of refolding on every mouse move.

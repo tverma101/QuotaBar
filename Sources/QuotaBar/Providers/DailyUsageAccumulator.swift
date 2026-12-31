@@ -26,6 +26,8 @@ struct DailyUsageAccumulator: Codable, Sendable {
     private var overflowedCostDays: Set<String> = []
     private var overflowedApiEstimateDays: Set<String> = []
     private var unmeasuredUsageDays: Set<String> = []
+    /// Optional so accumulators saved before hours existed still load.
+    private var hours: HourlyUsageAccumulator?
 
     mutating func markUnmeasuredUsage(day: String) {
         unmeasuredUsageDays.insert(day)
@@ -43,11 +45,16 @@ struct DailyUsageAccumulator: Codable, Sendable {
     /// `SpendTileMapper`, and the Cursor CSV aggregation. `calendar` is injectable for tests; production
     /// uses `.current`.
     static func dayKey(from date: Date, calendar: Calendar = .current) -> String {
+        localDay(of: date, calendar: calendar).key
+    }
+
+    /// The day's key and the moment it began.
+    private static func localDay(of date: Date, calendar: Calendar) -> (key: String, start: TimeInterval) {
         let t = date.timeIntervalSinceReferenceDate
         dayKeyCacheLock.lock()
         if let cache = dayKeyCache, cache.calendar == calendar, t >= cache.start, t < cache.end {
             dayKeyCacheLock.unlock()
-            return cache.key
+            return (cache.key, cache.start)
         }
         dayKeyCacheLock.unlock()
         let components = calendar.dateComponents([.year, .month, .day], from: date)
@@ -59,7 +66,31 @@ struct DailyUsageAccumulator: Codable, Sendable {
             dayKeyCache = (calendar, start.timeIntervalSinceReferenceDate, end.timeIntervalSinceReferenceDate, key)
             dayKeyCacheLock.unlock()
         }
-        return key
+        return (key, start.timeIntervalSinceReferenceDate)
+    }
+
+    /// Place a row in its hour of the day (see `HourlyUsage`). `add(…, at:)` calls this; a scanner that sums
+    /// a day before adding it calls this once per row instead.
+    mutating func addHour(
+        at date: Date, tokens: Int, cost: Double?, costIsComplete: Bool = true, calendar: Calendar = .current
+    ) {
+        let (day, start) = Self.localDay(of: date, calendar: calendar)
+        let hour = Int((date.timeIntervalSinceReferenceDate - start) / 3600)
+        let priced = cost.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        hours = hours ?? HourlyUsageAccumulator()
+        hours?.add(day: day) {
+            $0.add(.init(tokens: tokens, costUSD: priced,
+                         costIsComplete: costIsComplete && (priced != nil || tokens <= 0)), hour: hour)
+        }
+    }
+
+    var hoursByDay: [String: HourlyUsage] { hours?.byDay ?? [:] }
+
+    /// Carry an already-built day's hours along when its rows are replayed.
+    private mutating func addHours(from day: DailyUsageEntry) {
+        guard let replayed = day.hours else { return }
+        hours = hours ?? HourlyUsageAccumulator()
+        hours?.add(day: day.date) { $0.add(replayed) }
     }
 
     /// Add a row's tokens + cost, attributed to `model` on `day`.
@@ -79,6 +110,9 @@ struct DailyUsageAccumulator: Codable, Sendable {
     /// API" comparison); nil when the model is unidentified.
     ///
     /// Defaults to `model`, so a scanner with no aliasing is unaffected.
+    ///
+    /// `at` is when the row happened, for charting one day by the hour. Leave it out when the source only
+    /// knows the day.
     mutating func add(
         day: String,
         tokens: Int,
@@ -87,8 +121,13 @@ struct DailyUsageAccumulator: Codable, Sendable {
         canonical: String? = nil,
         costIsComplete: Bool = true,
         tokenCountSaturated: Bool = false,
-        reportedCost: Double? = nil
+        reportedCost: Double? = nil,
+        at date: Date? = nil,
+        calendar: Calendar = .current
     ) {
+        if let date, hours?.keeps(day) ?? true {
+            addHour(at: date, tokens: tokens, cost: cost, costIsComplete: costIsComplete, calendar: calendar)
+        }
         let priorTokens = tokensByDay[day, default: 0]
         if tokens > 0 && priorTokens > Int.max - tokens {
             tokenCountSaturatedDays.insert(day)
@@ -255,6 +294,7 @@ struct DailyUsageAccumulator: Codable, Sendable {
             if day.tokenCountSaturated {
                 tokenCountSaturatedDays.insert(day.date)
             }
+            addHours(from: day)
         }
         for day in scan.apiEstimateIncompleteDays ?? Set(scan.unknownModelsByDay.keys)
         where minDayKey.map({ day >= $0 }) ?? true {
@@ -336,6 +376,7 @@ struct DailyUsageAccumulator: Codable, Sendable {
                     accumulator.structuralIncompleteCostDays.insert(day.date)
                 }
                 if day.tokenCountSaturated { accumulator.tokenCountSaturatedDays.insert(day.date) }
+                accumulator.addHours(from: day)
             }
             for day in scan.apiEstimateIncompleteDays ?? Set(scan.unknownModelsByDay.keys)
             where !daysToSkip.contains(day) {
@@ -385,11 +426,16 @@ struct DailyUsageAccumulator: Codable, Sendable {
 
         func absorbRows(_ scan: LogUsageScan, skippingSeenModels: Bool) -> Set<String> {
             var addedDays: Set<String> = []
+            // Hours aren't split by model, so a day that only contributes some of its models can't be placed.
+            var partlySkippedDays: Set<String> = []
             for day in scan.modelUsage?.daily ?? [] {
                 for model in day.models {
                     guard model.totalTokens > 0 || (model.costUSD ?? 0) > 0 else { continue }
                     let key = DayModel(day: day.date, model: modelIdentity(model.model))
-                    if skippingSeenModels, seenModels.contains(key) { continue }
+                    if skippingSeenModels, seenModels.contains(key) {
+                        partlySkippedDays.insert(day.date)
+                        continue
+                    }
                     seenModels.insert(key)
                     addedDays.insert(day.date)
 
@@ -431,6 +477,7 @@ struct DailyUsageAccumulator: Codable, Sendable {
                     accumulator.structuralIncompleteCostDays.insert(day)
                 }
                 if entry.tokenCountSaturated { accumulator.tokenCountSaturatedDays.insert(day) }
+                if !partlySkippedDays.contains(day) { accumulator.addHours(from: entry) }
             }
             return addedDays
         }
@@ -544,7 +591,8 @@ struct DailyUsageAccumulator: Codable, Sendable {
                 costIsComplete: !incompleteCostDays.contains(day),
                 hasUnexplainedIncompleteCost: hasUnexplainedIncompleteCost,
                 tokenCountSaturated: tokenCountSaturatedDays.contains(day),
-                reportedCost: reportedCosts.byDay[day]
+                reportedCost: reportedCosts.byDay[day],
+                hours: hoursByDay[day]
             )
         }
         let modelUsage = ModelUsageSeries(daily: modelsByDay.keys.sorted(by: >).map { day in

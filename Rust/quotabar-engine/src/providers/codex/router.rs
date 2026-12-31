@@ -9,7 +9,9 @@
 
 use super::event::Event;
 use super::sessions::{codex_priority_multiplier, codex_service_tier_multiplier, cost};
-use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan, RowOptions};
+use crate::accounting::{
+    day_key, DailyUsageAccumulator, DayZone, LogUsageScan, RowOptions, SAVED_TOTALS_LAYOUT,
+};
 use crate::context::CancelToken;
 use crate::host;
 use crate::model::ModelUsageEntry;
@@ -458,6 +460,7 @@ fn router_fold_fingerprint(
     zone: &str,
 ) -> [u8; 16] {
     let mut hasher = Sha256::new();
+    hasher.update(SAVED_TOTALS_LAYOUT);
     hasher.update((files.len() as u64).to_le_bytes());
     for file in files {
         let bytes = file.path.as_os_str().as_encoded_bytes();
@@ -915,6 +918,14 @@ impl CodexRouterScanner {
                     if total > 0 {
                         accumulator.add_unknown_model(&day, model);
                     }
+                    accumulator.place_in_hour(
+                        &day,
+                        event.timestamp,
+                        DayZone::Local,
+                        total,
+                        None,
+                        true,
+                    );
                     accumulator.add_with(
                         &day,
                         total,
@@ -970,10 +981,19 @@ impl CodexRouterScanner {
                     is_priority || service_multiplier.is_some(),
                     service_multiplier.unwrap_or(resolution.priority_multiplier),
                 );
+                let priced = event.complete_cost_breakdown().then_some(dollars);
+                accumulator.place_in_hour(
+                    &day,
+                    event.timestamp,
+                    DayZone::Local,
+                    total,
+                    priced,
+                    true,
+                );
                 accumulator.add_with(
                     &day,
                     total,
-                    event.complete_cost_breakdown().then_some(dollars),
+                    priced,
                     model,
                     RowOptions {
                         canonical: Some(&resolution.canonical_model),

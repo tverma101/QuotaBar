@@ -23,14 +23,18 @@ struct ProviderIcon: View {
     /// breathing-room value used in list contexts (e.g. Settings); callers that want the mark to
     /// fill its box — like the section header matching the menu-bar strip glyph — pass a smaller value.
     var inset: CGFloat = 0.14
+    /// A color for the mark; nil keeps the quiet gray.
+    var tint: Color? = nil
+
+    private var ink: AnyShapeStyle { tint.map { AnyShapeStyle($0) } ?? Theme.iconGray }
 
     var body: some View {
         if let mark = ProviderMarks.mark(for: source.providerID) {
             ProviderIconShape(mark: mark, inset: inset)
-                .fill(Theme.iconGray)
+                .fill(ink)
         } else {
             Image(systemName: ProviderMarks.symbolFallback(for: source.providerID))
-                .foregroundStyle(Theme.iconGray)
+                .foregroundStyle(ink)
         }
     }
 }

@@ -8,14 +8,11 @@ import SwiftUI
 ///   detail on the left, the reset countdown on the right.
 /// - **Unbounded** (`limit == nil`, text-only row): **no bar**. A muted label on the left, a single
 ///   right-aligned value ("1,503 left") and an optional secondary line ("on-device estimate").
-/// - **Stat** (`presentation == .stat`): one cell of a provider's spend strip — a mono micro label over
-///   the value, with any second value ("1.6B tokens") beneath. The list lays the cells side by side.
 /// Rows size to their own content (variable height). Same `WidgetData` the menu bar uses — only layout differs.
 struct WidgetRowView: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     enum Presentation: Equatable {
         case row
-        case stat
         case resetDetail
     }
 
@@ -63,8 +60,6 @@ struct WidgetRowView: View {
 
     var body: some View {
         switch presentation {
-        case .stat:
-            statCell
         case .row:
             rowBody
         case .resetDetail:
@@ -524,8 +519,7 @@ struct WidgetRowView: View {
         }
     }
 
-    /// The hover/tap machinery shared by the unbounded row's value and a stat cell's value: a quiet
-    /// highlight chip, and the model-breakdown or resets popover anchored on the figure.
+    /// The unbounded value's hover/tap machinery: a quiet highlight chip, and the model-breakdown or resets popover anchored on the figure.
     private func interactiveValue<Content: View>(_ content: Content) -> some View {
         content
             .background {
@@ -598,54 +592,6 @@ struct WidgetRowView: View {
                 ? providerID.flatMap { codexAutoReset?.status(for: $0, enabled: autoUseResets) }
                 : nil
         )
-    }
-
-    // MARK: - Stat cell
-
-    /// One cell of the spend strip: the period as a mono micro label,
-    /// the first value large, and any further values ("1.6B tokens") beneath it, quieter.
-    private var statCell: some View {
-        let parts = statParts
-        return VStack(alignment: .leading, spacing: 5) {
-            Text(data.title)
-                .microLabel(size: 9)
-                .fixedSize(horizontal: false, vertical: true)
-            interactiveValue(
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(parts.primary)
-                        .font(.system(size: density.supportingPointSize + 3, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(data.hasData ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                        .figureTransition()
-                        .fixedSize(horizontal: false, vertical: true)
-                        .hoverTooltip { hasHoverPopover ? nil : data.unboundedValueTooltip }
-                    if let secondary = parts.secondary {
-                        Text(secondary)
-                            .font(.system(size: density.supportingPointSize - 1.5))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            )
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: data.modelBreakdown) { _, _ in
-            if !modelHover.isPinned { modelHover.dismiss() }
-        }
-        .onDisappear { modelHover.dismiss() }
-    }
-
-    /// The unbounded reading split at its first " · ": "$16.87 · 1.6B tokens" → "$16.87" over
-    /// "1.6B tokens". A single value has no second line.
-    private var statParts: (primary: String, secondary: String?) {
-        Self.statParts(of: data.unboundedDetail)
-    }
-
-    static func statParts(of detail: String) -> (primary: String, secondary: String?) {
-        let pieces = detail.components(separatedBy: " · ")
-        guard pieces.count > 1 else { return (detail, nil) }
-        return (pieces[0], pieces.dropFirst().joined(separator: " · "))
     }
 
     /// Small blue/yellow/red status dot shown just before the value when the row carries reset-credit

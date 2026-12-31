@@ -4,7 +4,7 @@
 
 use crate::model::Timestamp;
 use crate::time::{days_from_civil, parse_iso8601};
-use chrono::{DateTime, Datelike, Days, FixedOffset, Local, Months, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Days, FixedOffset, Local, Months, NaiveDate, TimeZone, Utc};
 use std::collections::BTreeSet;
 
 /// The calendar a day key is read in: the user's local time zone in production (Swift
@@ -37,6 +37,23 @@ impl DayZone {
             DayZone::Local => utc.with_timezone(&Local).date_naive(),
             DayZone::Fixed(offset) => utc.with_timezone(&offset).date_naive(),
         })
+    }
+
+    /// The moment the calendar day holding `timestamp` began.
+    pub fn start_of_day(self, timestamp: Timestamp) -> Option<Timestamp> {
+        fn start<Z: TimeZone>(zone: &Z, date: NaiveDate) -> Option<Timestamp> {
+            // Some zones skip midnight when the clocks change; the day then begins an hour in.
+            (0..3).find_map(|hour| {
+                let local = date.and_hms_opt(hour, 0, 0)?;
+                let first = zone.from_local_datetime(&local).earliest()?;
+                Some(first.timestamp() as f64)
+            })
+        }
+        let date = self.local_date(timestamp)?;
+        match self {
+            DayZone::Local => start(&Local, date),
+            DayZone::Fixed(offset) => start(&offset, date),
+        }
     }
 
     /// `yyyy-MM-dd` for `timestamp`; `0000-00-00` when the instant has no calendar date (Swift prints

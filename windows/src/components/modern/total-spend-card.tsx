@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { Info } from "lucide-react"
-import { PeriodSegments } from "@/components/modern/period-segments"
-import { SpendHero } from "@/components/modern/spend-hero"
+import { SpendPeriodPicker } from "@/components/modern/spend-period-picker"
+import { SpendTrendHero } from "@/components/modern/spend-trend-hero"
 import { CopyUsageCard } from "@/components/modern/copy-usage-card"
 import {
   Tooltip,
@@ -13,20 +13,18 @@ import { useRetainedSpend } from "@/hooks/app/use-retained-spend"
 import { formatMoney, formatNumberWithDigits } from "@/lib/locale-format"
 import type { PluginOutput } from "@/lib/plugin-types"
 import { saveShowTotalSpend } from "@/lib/settings"
-import { retainedSpendDays, SPEND_PERIOD_SLOTS, type SpendPeriodSlot } from "@/lib/spend-periods"
+import { DEFAULT_CUSTOM_SPEND_PERIODS, retainedSpendDays, SPEND_PERIOD_SLOTS, withSpendPeriod, type SpendPeriodSlot } from "@/lib/spend-periods"
 import {
   TOTAL_SPEND_METRIC_TITLE,
-  TOTAL_SPEND_PERIODS,
-  RETAINED_SPEND_PERIODS,
   aggregateTotalSpend,
   spendCapableProviders,
   sumAmounts,
   totalSpendRows,
   totalSpendPeriodLabel,
-  type TotalSpendPeriod,
   type TotalSpendProvider,
 } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
+import { spendTrendBars } from "@/lib/spend-trend"
 import { spendShareCard } from "@/lib/usage-share-card"
 import { providerFamily } from "@/lib/provider-family"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
@@ -38,21 +36,25 @@ type TotalSpendCardProps = {
   compact?: boolean
   className?: string
   providerName?: (id: string) => string
+  iconFor?: (id: string) => string | undefined
   nowMs?: number
 }
 
-export function TotalSpendCard({ providers, outputs, compact, className, providerName, nowMs }: TotalSpendCardProps) {
+export function TotalSpendCard({ providers, outputs, compact, className, providerName, iconFor, nowMs }: TotalSpendCardProps) {
   const showTotalSpend = useAppPreferencesStore((s) => s.showTotalSpend)
   const showTurnedOffUsage = useUsagePresentationStore((s) => s.showTurnedOffUsage)
-  const spendPeriods = useUsagePresentationStore((s) => s.spendPeriods)
+  const periods = useUsagePresentationStore((s) => s.spendPeriods) ?? DEFAULT_CUSTOM_SPEND_PERIODS
+  const updateSpendPeriods = useUsagePresentationStore((s) => s.updateSpendPeriods)
   const showAccountIdentity = useAppPreferencesStore((s) => s.showAccountIdentity)
   const { focus, swapFocus } = useSpendFocus()
-  const days = spendPeriods ? Math.max(...SPEND_PERIOD_SLOTS.map(slot => retainedSpendDays(spendPeriods[slot]))) : 30
+  // At least the 30 days the chart draws for a single day.
+  const days = Math.max(30, ...SPEND_PERIOD_SLOTS.map(slot => retainedSpendDays(periods[slot])))
   const { rows: savedRows, failed: savedFailed } = useRetainedSpend(showTotalSpend, days)
 
-  const [selectedPeriod, setPeriod] = useState<TotalSpendPeriod>("Today")
   const [selectedSlot, setSlot] = useState<SpendPeriodSlot>("first")
-  const period = spendPeriods?.[selectedSlot] ?? (selectedPeriod === "7 Days" && savedRows === null ? "Today" : selectedPeriod)
+  const period = periods[selectedSlot]
+  // Providers report these three themselves; any other range is added up from saved days.
+  const needsHistory = savedRows === null && !["Today", "Yesterday", "30 Days"].includes(period)
   const day = nowMs === undefined ? undefined : new Date(nowMs).setHours(0, 0, 0, 0)
   const capable = useMemo(() => spendCapableProviders(providers, outputs), [providers, outputs])
   const dailyRows = useMemo(() => {
@@ -69,6 +71,13 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
     [period, capable, outputs, dailyRows, day],
   )
   const rows = useMemo(() => totalSpendRows(total, focus), [total, focus])
+  const trend = useMemo(
+    () => {
+      const now = day === undefined ? new Date() : new Date(day)
+      return { tokens: spendTrendBars(dailyRows, "tokens", period, now), cost: spendTrendBars(dailyRows, "cost", period, now) }
+    },
+    [dailyRows, period, day],
+  )
   const totals = {
     tokens: sumAmounts(rows.map((row) => row.tokens)),
     cost: sumAmounts(rows.map((row) => row.cost)),
@@ -84,61 +93,50 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
   const names = [...new Set([...capable.map((p) => p.displayName), ...rows.map((row) => row.name)])]
   const info = names.length ? `Only includes ${names.join(", ")}.` : "Includes providers that report local spend or tokens."
 
-  const periodPicker = spendPeriods ? (
-    <PeriodSegments options={SPEND_PERIOD_SLOTS} selected={selectedSlot}
-      labels={spendPeriods} compact={compact} onSelect={setSlot}
-      ariaLabels={{
-        first: `First Period: ${spendPeriods.first}`,
-        middle: `Middle Period: ${spendPeriods.middle}`,
-        last: `Last Period: ${spendPeriods.last}`,
-      }} />
-  ) : (
-    <PeriodSegments options={savedRows ? RETAINED_SPEND_PERIODS : TOTAL_SPEND_PERIODS} selected={period}
-      labels={{ "Last 30 Days": "30 Days" }} compact={compact} onSelect={setPeriod} />
+  const periodPicker = (
+    <SpendPeriodPicker periods={periods} selected={selectedSlot} compact={compact} onSelect={setSlot}
+      onChange={(slot, next) => updateSpendPeriods((saved) => withSpendPeriod(saved ?? DEFAULT_CUSTOM_SPEND_PERIODS, slot, next))} />
+  )
+  const controls = (
+    <div className="flex items-center gap-[6px]">
+      <div className="min-w-0 flex-1">{periodPicker}</div>
+      <Tooltip>
+        <TooltipTrigger
+          render={(props) => (
+            <span {...props} className="flex cursor-default text-muted-foreground" aria-label="Total Spend info">
+              <Info className="size-3.5" strokeWidth={1.75} />
+            </span>
+          )}
+        />
+        <TooltipContent side="top" className="max-w-[220px] text-xs">{info}</TooltipContent>
+      </Tooltip>
+      {rows.length ? (
+        <CopyUsageCard label="Copy Total Spend Screenshot" card={() => spendShareCard({
+          title: "Total Spend", period: totalSpendPeriodLabel(period), totals, rows, focus,
+          estimated: total.slices.some((slice) => slice.estimated),
+          nameFor: (row) => useAppPreferencesStore.getState().showAccountIdentity
+            ? row.name : providerName?.(row.id) ?? providerFamily(row.id),
+        })} />
+      ) : null}
+    </div>
   )
 
   return (
-    <section className={cn("motion-card", compact ? "space-y-[2px]" : "space-y-[4px]", className)}>
-      <header className="flex items-center gap-1.5 px-[8px]">
-        <h3 className={cn("font-semibold tracking-[-0.01em]", compact ? "text-[15px]" : "text-[17px]")}>
-          {TOTAL_SPEND_METRIC_TITLE[focus]}
-        </h3>
-        <Tooltip>
-          <TooltipTrigger
-            render={(props) => (
-              <span
-                {...props}
-                className="flex cursor-default text-muted-foreground"
-                aria-label="Total Spend info"
-              >
-                <Info className="size-4" strokeWidth={1.75} />
-              </span>
-            )}
-          />
-          <TooltipContent side="top" className="max-w-[220px] text-xs">
-            {info}
-          </TooltipContent>
-        </Tooltip>
-        {rows.length ? (
-          <CopyUsageCard label="Copy Total Spend Screenshot" card={() => spendShareCard({
-            title: "Total Spend", period: totalSpendPeriodLabel(period), totals, rows, focus,
-            estimated: total.slices.some((slice) => slice.estimated),
-            nameFor: (row) => useAppPreferencesStore.getState().showAccountIdentity
-              ? row.name : providerName?.(row.id) ?? providerFamily(row.id),
-          })} />
-        ) : null}
-      </header>
-
-      <div className={cn("modern-group-card rounded-[14px] bg-card px-[14px]", compact ? "py-[10px]" : "py-[12px]")}>
+    <section className={cn("motion-card space-y-[4px]", className)}>
+      <h3 className="sr-only">{TOTAL_SPEND_METRIC_TITLE[focus]}</h3>
+      <div className={cn("modern-group-card rounded-[14px] bg-card px-[12px]", compact ? "py-[8px]" : "py-[10px]")}>
         {rows.length === 0 ? (
           <>
-            {periodPicker}
-            <p className="py-6 text-center text-[13px] text-muted-foreground">No usage data for this period</p>
+            {controls}
+            <p className="py-4 text-center text-[13px] text-muted-foreground">
+              {needsHistory ? "This period needs saved usage history" : "No usage data for this period"}
+            </p>
           </>
         ) : (
-          <SpendHero focus={focus} totals={totals} rows={rows} exact={exact} compact={compact} onSwap={swapFocus}>
-            {periodPicker}
-          </SpendHero>
+          <SpendTrendHero focus={focus} totals={totals} rows={rows} trend={trend} exact={exact} compact={compact}
+            iconFor={iconFor} onSwap={swapFocus}>
+            {controls}
+          </SpendTrendHero>
         )}
       </div>
       {savedFailed ? <p role="alert" className="px-2 text-[11px] text-muted-foreground">Couldn’t refresh saved spend.</p> : null}

@@ -126,6 +126,33 @@ final class SpendPeriodSettingsTests: XCTestCase {
         XCTAssertEqual(tokenCount(store.data(for: middle)), 50)
     }
 
+    func testNoPeriodCanShowTwice() throws {
+        typealias Selection = SpendPeriodSettings.Selection
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "QuotaBarTests.SpendPeriods.Repeat.\(UUID())"))
+        func store() -> WidgetDataStore {
+            WidgetDataStore(registry: .init(providers: [], descriptors: []), providers: [], defaults: defaults)
+        }
+        func titles(_ store: WidgetDataStore) -> [String] {
+            [store.spendPeriods.first, store.spendPeriods.middle, store.spendPeriods.last].map(\.title)
+        }
+        let edited = store()
+        XCTAssertEqual(titles(edited), ["Today", "7 Days", "30 Days"])
+        edited.spendPeriods.middle = .init(preset: .today)
+        XCTAssertEqual(titles(edited), ["7 Days", "Today", "30 Days"], "The two slots trade places")
+        edited.spendPeriods.last = .init(preset: .custom, customDays: 7)
+        XCTAssertEqual(titles(edited), ["30 Days", "Today", "7 Days"], "A custom 7 days is still 7 Days")
+        edited.spendPeriods.first = .init(preset: .custom, customDays: 90)
+        XCTAssertEqual(titles(edited), ["90 Days", "Today", "7 Days"])
+        XCTAssertEqual(titles(store()), titles(edited), "The repaired choice is what gets saved")
+
+        // Settings saved before periods had to differ.
+        let repeated = SpendPeriodSettings(first: .init(preset: .today), middle: .init(preset: .today),
+                                           last: .init(preset: .custom, customDays: 1))
+        defaults.set(try JSONEncoder().encode(repeated), forKey: SpendPeriodSettings.key)
+        XCTAssertEqual(titles(store()), ["Today", "7 Days", "30 Days"])
+        XCTAssertEqual(Set(SpendPeriodSettings.choices.map(\.title)).count, SpendPeriodSettings.choices.count)
+    }
+
     func testCachedDailySpendRollsOverWithoutRescanning() throws {
         let name = "QuotaBarTests.SpendPeriods.Rollover.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

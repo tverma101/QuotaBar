@@ -2,7 +2,7 @@ import layoutCatalog from "../../../Sources/QuotaBar/Resources/portable_layout.j
 import { PANEL_STYLES, SHADOW_COLORS } from "@/lib/modern-appearance"
 import type { ProfilePreferences, ProfileUsagePreferences } from "@/lib/settings"
 import {
-  DEFAULT_CUSTOM_SPEND_PERIODS, SPEND_PERIOD_SLOTS, spendPeriodFromDays,
+  DEFAULT_CUSTOM_SPEND_PERIODS, SPEND_PERIOD_SLOTS, spendPeriodFromDays, uniqueSpendPeriods,
 } from "@/lib/spend-periods"
 
 export const PROFILE_SCHEMA = "quotabar.layout.v1"
@@ -90,6 +90,7 @@ export function exportProfilePreferences(prefs: ProfilePreferences, usage: Profi
     "reset-times": RESET[prefs.resetTimerDisplayMode],
     "always-show-pacing": toggle(usage.alwaysShowPacing),
     "show-turned-off-providers": toggle(usage.showTurnedOffUsage),
+    "show-provider-breakdown": toggle(usage.showProviderBreakdown),
     "show-total-spend": toggle(prefs.showTotalSpend),
     "spend-focus": prefs.totalSpendMetric === "tokens" ? "tokens" : "api-cost",
   }
@@ -141,6 +142,7 @@ export function previewProfilePreferences(
   boolean("reduce-animations", value => { preferences.reduceAnimations = value })
   boolean("always-show-pacing", value => { usage.alwaysShowPacing = value })
   boolean("show-turned-off-providers", value => { usage.showTurnedOffUsage = value })
+  boolean("show-provider-breakdown", value => { usage.showProviderBreakdown = value })
   boolean("show-total-spend", value => { preferences.showTotalSpend = value })
 
   for (const slot of SPEND_PERIOD_SLOTS) {
@@ -157,6 +159,7 @@ export function previewProfilePreferences(
     usage.spendPeriods = { ...(usage.spendPeriods ?? currentUsage.spendPeriods ?? DEFAULT_CUSTOM_SPEND_PERIODS), [slot]: period }
     supported++
   }
+  if (usage.spendPeriods) usage.spendPeriods = uniqueSpendPeriods(usage.spendPeriods)
   if (profile.windowsDefaultSpendPeriods === true) {
     if (SPEND_PERIOD_SLOTS.some(slot => profile.settings?.[`${slot}-period`] !== undefined)) {
       throw new Error("The profile mixes fixed and custom spend periods.")

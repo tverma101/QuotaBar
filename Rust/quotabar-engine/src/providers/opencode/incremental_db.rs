@@ -25,7 +25,7 @@ use super::scanner::{
     accumulate_rate_total, decode_raw_row_with_anchor, parse_anchor_value, Row, RowStrings, Schema,
     GO_PROVIDER_ID,
 };
-use crate::accounting::{DailyUsageAccumulator, RowOptions};
+use crate::accounting::{DailyUsageAccumulator, DayZone, RowOptions};
 use crate::context::CancelToken;
 use crate::providers::claude::util::zone_signature;
 use crate::scan::ScanStore;
@@ -1067,6 +1067,8 @@ fn fold_row_into_frozen(
     if row.ms / 1000.0 < since {
         return;
     }
+    let at = row.ms / 1000.0;
+    accumulator.place_in_hour(&row.day, at, DayZone::Local, row.tokens, row.cost, true);
     accumulator.add_with(
         &row.day,
         row.tokens,
