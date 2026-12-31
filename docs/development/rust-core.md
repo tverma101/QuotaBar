@@ -21,8 +21,8 @@ Keychain/environment host shim, and telemetry); they are listed below.
   plus thin Tauri commands (`windows/src-tauri/src/customization.rs`); its React frontend reads the
   same canonical `customization_catalog.json` / `portable_layout.json` files and runs synchronous
   TypeScript mirrors pinned against the shared golden fixtures (`fixtures/customization/cases/`). Its
-  QuickJS provider runtime, standalone Hermes provider, and account storage stay
-  platform-owned. See [the consolidation proposal](cross-platform-consolidation.md).
+  QuickJS provider runtime and account storage stay platform-owned.
+  See [the consolidation proposal](cross-platform-consolidation.md).
 
 `Sources/CQuotabarCore/` is a clang target whose header declares the ABI; the `.c` shim is a link
 probe. `Sources/QuotaBar/Engine/RustEngine.swift` is the Swift client, and
@@ -48,6 +48,18 @@ The host callbacks let the engine read Keychain items through the app's signed i
 "Always Allow" grants and the manual-refresh interaction budget intact) and ask for environment
 values captured from the login shell. The host sends its home and app-data directories before
 the built-in providers are created, so their scanners use the configured locations. A provider never shells out to `security`, `sqlite3`, or `zstd`.
+
+### Refreshing a Windows provider in the engine
+
+`windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values
+and saved credentials. `engine_bridge.rs` runs a refresh and converts the snapshot to plugin output,
+so the app, CLI and local API read it as before. `plugin.json` and the icon still describe the
+provider, and one refresh uses the engine or the plugin, never both.
+
+Every provider stays on its plugin by default. To try Hermes in the engine, set
+`QUOTABAR_ENGINE_PROVIDERS=hermes` before starting the app or CLI. The value is a comma-separated list,
+limited to `PROVIDERS` in `engine_bridge.rs`. The checked input and output for each such provider is in
+`fixtures/providers/<id>/`.
 
 ## What runs in Rust
 

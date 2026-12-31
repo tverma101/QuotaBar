@@ -8,7 +8,8 @@ Windows uses the shared engine directly for pricing, for OpenCode-billed Hermes 
 backend, for settings validation and customization Tauri commands (`Rust/quotabar-engine/src/customization/`);
 its React frontend consumes the canonical `customization_catalog.json` and runs synchronous TypeScript
 mirrors verified against the cross-platform golden fixtures in `fixtures/customization/cases/`. Its
-QuickJS provider runtime, standalone Hermes provider, and other scanners remain platform-owned.
+QuickJS provider runtime and other scanners remain platform-owned, and Hermes can opt in to the
+[engine's refresh](rust-core.md#refreshing-a-windows-provider-in-the-engine).
 
 - **macOS shell:** SwiftUI/AppKit, `NSStatusItem`/custom `NSPanel`, Keychain, Apple notifications, iCloud, Sparkle later.
 - **Windows shell:** Tauri/React/WebView2, Win32 tray/window behavior, Windows credential mechanisms, Tauri updater.

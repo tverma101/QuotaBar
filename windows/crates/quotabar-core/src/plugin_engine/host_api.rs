@@ -369,7 +369,7 @@ fn current_macos_keychain_account() -> String {
     current_macos_keychain_account_from_user_env(read_env_from_process("USER"))
 }
 
-fn current_platform_keychain_account() -> String {
+pub(crate) fn current_platform_keychain_account() -> String {
     if cfg!(target_os = "macos") {
         current_macos_keychain_account()
     } else {
@@ -1252,11 +1252,29 @@ fn decode_windows_credential_blob(secret: Vec<u8>) -> Result<String, String> {
     }
 }
 
+/// Why the credential store gave no result. `missing` is true only when it holds no such item.
+#[derive(Debug, PartialEq)]
+pub(crate) struct KeyringError {
+    pub(crate) missing: bool,
+    pub(crate) message: String,
+}
+
+impl std::fmt::Display for KeyringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+fn is_missing(error: &keyring::Error) -> bool {
+    matches!(error, keyring::Error::NoEntry)
+}
+
 #[cfg(target_os = "windows")]
-fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result<String, String> {
+fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result<String, KeyringError> {
     let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
     // These messages reach the log, so they name the service only: the target also holds the user name.
     let mut errors: Vec<String> = Vec::new();
+    let mut missing = true;
 
     for target in windows_foreign_keyring_targets(service, user) {
         match keyring::Entry::new_with_target(&target, service, user) {
@@ -1265,9 +1283,15 @@ fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result
                 match entry.get_secret() {
                     Ok(secret) => match decode_windows_credential_blob(secret) {
                         Ok(password) => return Ok(password),
-                        Err(e) => errors.push(format!("target {service} get_secret: {e}")),
+                        Err(e) => {
+                            missing = false;
+                            errors.push(format!("target {service} get_secret: {e}"));
+                        }
                     },
-                    Err(e) => errors.push(format!("target {service} get_secret: {e}")),
+                    Err(e) => {
+                        missing &= is_missing(&e);
+                        errors.push(format!("target {service} get_secret: {e}"));
+                    }
                 }
                 // Same target via get_password (UTF-16LE path inside the crate).
                 match entry.get_password() {
@@ -1278,19 +1302,22 @@ fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result
                     Err(e) => errors.push(format!("target {service} get_password: {e}")),
                 }
             }
-            Err(e) => errors.push(format!("target {service}: {e}")),
+            Err(e) => {
+                missing = false;
+                errors.push(format!("target {service}: {e}"));
+            }
         }
     }
 
-    match keyring::Entry::new(service, user) {
-        Ok(entry) => match entry.get_password() {
-            Ok(password) => return Ok(password),
-            Err(e) => errors.push(format!("keyring crate default: {e}")),
-        },
-        Err(e) => errors.push(format!("keyring crate default: {e}")),
+    match keyring::Entry::new(service, user).and_then(|entry| entry.get_password()) {
+        Ok(password) => return Ok(password),
+        Err(e) => {
+            missing &= is_missing(&e);
+            errors.push(format!("keyring crate default: {e}"));
+        }
     }
 
-    Err(errors.join("; "))
+    Err(KeyringError { missing, message: errors.join("; ") })
 }
 
 #[cfg(target_os = "windows")]
@@ -1320,7 +1347,7 @@ fn write_windows_keyring_password(
 
 /// Reads a generic password from the platform store (Keychain, Secret Service, Credential Manager).
 /// Matches [zalando/go-keyring](https://github.com/zalando/go-keyring) (`service` + `username` on Linux).
-fn write_platform_keyring_password(
+pub(crate) fn write_platform_keyring_password(
     service: &str,
     account: Option<&str>,
     value: &str,
@@ -1339,7 +1366,10 @@ fn write_platform_keyring_password(
     }
 }
 
-fn read_platform_keyring_password(service: &str, account: Option<&str>) -> Result<String, String> {
+pub(crate) fn read_platform_keyring_password(
+    service: &str,
+    account: Option<&str>,
+) -> Result<String, KeyringError> {
     #[cfg(target_os = "windows")]
     {
         return read_windows_keyring_password(service, account);
@@ -1348,34 +1378,36 @@ fn read_platform_keyring_password(service: &str, account: Option<&str>) -> Resul
     #[cfg(not(target_os = "windows"))]
     {
         let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-        let keyring_err = match keyring::Entry::new(service, user) {
-            Ok(entry) => match entry.get_password() {
-                Ok(password) => return Ok(password),
-                Err(e) => e.to_string(),
-            },
-            Err(e) => e.to_string(),
+        let keyring_err = match keyring::Entry::new(service, user).and_then(|entry| entry.get_password()) {
+            Ok(password) => return Ok(password),
+            Err(e) => e,
         };
+        let missing = is_missing(&keyring_err);
 
         #[cfg(target_os = "linux")]
         {
-            return read_linux_secret_tool_password(service, account)
-                .map_err(|secret_tool_err| format!("{keyring_err}; {secret_tool_err}"));
+            return read_linux_secret_tool_password(service, account).map_err(|secret_tool_err| {
+                KeyringError { missing, message: format!("{keyring_err}; {secret_tool_err}") }
+            });
         }
 
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = keyring_err;
-            Err("keyring read failed".to_string())
+            Err(KeyringError { missing, message: "keyring read failed".to_string() })
         }
     }
 }
 
-fn delete_platform_keyring_password(service: &str, account: Option<&str>) -> Result<(), String> {
+pub(crate) fn delete_platform_keyring_password(
+    service: &str,
+    account: Option<&str>,
+) -> Result<(), KeyringError> {
     #[cfg(target_os = "windows")]
     {
         let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
         let mut errors: Vec<String> = Vec::new();
         let mut deleted_any = false;
+        let mut missing = true;
         // Credential Manager can hold the same secret under several target layouts
         // (go-keyring, keytar, keyring crate). Delete every copy so the next read
         // cannot fall back to a stale duplicate.
@@ -1383,30 +1415,35 @@ fn delete_platform_keyring_password(service: &str, account: Option<&str>) -> Res
             match keyring::Entry::new_with_target(&target, service, user) {
                 Ok(entry) => match entry.delete_credential() {
                     Ok(()) => deleted_any = true,
-                    Err(e) => errors.push(format!("target {service} delete: {e}")),
+                    Err(e) => {
+                        missing &= is_missing(&e);
+                        errors.push(format!("target {service} delete: {e}"));
+                    }
                 },
-                Err(e) => errors.push(format!("target {service}: {e}")),
+                Err(e) => {
+                    missing = false;
+                    errors.push(format!("target {service}: {e}"));
+                }
             }
         }
-        match keyring::Entry::new(service, user) {
-            Ok(entry) => match entry.delete_credential() {
-                Ok(()) => deleted_any = true,
-                Err(e) => errors.push(format!("keyring crate default: {e}")),
-            },
-            Err(e) => errors.push(format!("keyring crate default: {e}")),
+        match keyring::Entry::new(service, user).and_then(|entry| entry.delete_credential()) {
+            Ok(()) => deleted_any = true,
+            Err(e) => {
+                missing &= is_missing(&e);
+                errors.push(format!("keyring crate default: {e}"));
+            }
         }
         if deleted_any {
             return Ok(());
         }
-        return Err(errors.join("; "));
+        return Err(KeyringError { missing, message: errors.join("; ") });
     }
     #[cfg(not(target_os = "windows"))]
     {
         let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
         keyring::Entry::new(service, user)
-            .map_err(|e| e.to_string())?
-            .delete_credential()
-            .map_err(|e| e.to_string())
+            .and_then(|entry| entry.delete_credential())
+            .map_err(|e| KeyringError { missing: is_missing(&e), message: e.to_string() })
     }
 }
 
@@ -4402,7 +4439,7 @@ abc
         entry.set_secret(b"c2VjcmV0LWtleQ==").unwrap();
         let read = read_windows_keyring_password(&service, Some("key"));
         entry.delete_credential().unwrap();
-        assert_eq!(read.as_deref(), Ok("c2VjcmV0LWtleQ=="));
+        assert_eq!(read.unwrap(), "c2VjcmV0LWtleQ==");
     }
 
     #[cfg(target_os = "windows")]
@@ -4410,8 +4447,9 @@ abc
     fn windows_keyring_miss_does_not_name_the_user() {
         let service = "QuotaBar Test Missing Credential";
         let error = read_windows_keyring_password(service, Some("Jane Doe")).unwrap_err();
-        assert!(error.contains(service), "{error}");
-        assert!(!error.contains("Jane"), "{error}");
+        assert!(error.missing);
+        assert!(error.message.contains(service), "{error}");
+        assert!(!error.message.contains("Jane"), "{error}");
     }
 
     #[test]

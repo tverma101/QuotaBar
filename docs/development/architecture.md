@@ -146,7 +146,8 @@ window lifecycle, probe scheduler, provider-account store, local HTTP API, updat
 scanners, while a React/WebView2 frontend renders the dashboard and settings. Most remote providers
 run as bundled JavaScript plugins inside a sandboxed QuickJS runtime; host capabilities such as HTTP,
 file access, local usage scanners, credential lookup, and usage-history ingestion are exposed by Rust.
-The Windows workspace does not yet link the macOS Rust engine. The
+The backend also links the shared [Rust engine](rust-core.md#refreshing-a-windows-provider-in-the-engine),
+which can refresh Hermes in place of its plugin. The
 [cross-platform proposal](cross-platform-consolidation.md) describes how to compare normalized usage
 and reuse provider logic while retaining each platform's UI, windowing, and credential integration.
 

@@ -62,10 +62,10 @@ pub enum ProgressFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarChartPoint {
-    label: String,
-    value: f64,
+    pub label: String,
+    pub value: f64,
     #[serde(rename = "valueLabel")]
-    value_label: Option<String>,
+    pub value_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +287,21 @@ fn run_probe_with_account_timeout(
         .filter(|account| !account.label.trim().is_empty())
         .map(|account| format!("{} ({})", plugin.manifest.name, account.label.trim()))
         .unwrap_or_else(|| plugin.manifest.name.clone());
+    if crate::engine_bridge::serves(&plugin.manifest.id) {
+        let (output, usage) = crate::engine_bridge::probe(plugin, &plugin_id, &display_name, timeout);
+        if let Some(payload) = usage {
+            let saved = match &deferred_usage {
+                Some(buffer) => buffer.borrow_mut().push(payload).map_err(str::to_string),
+                None => crate::usage_daily::ingest_json(app_data_dir, &plugin_id, &payload)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            };
+            if let Err(error) = saved {
+                log::warn!("[plugin:{plugin_id}] saving engine usage history failed: {error}");
+            }
+        }
+        return output;
+    }
     let runtime_error = || probe_fault_output(plugin, &plugin_id, &display_name, "runtime error".to_string());
     let timeout_message = format!("probe timed out after {}s", timeout.as_secs());
     let deadline_at = Instant::now()

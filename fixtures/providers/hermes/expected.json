@@ -1,0 +1,99 @@
+{
+  "output": {
+    "providerId": "hermes",
+    "displayName": "Hermes",
+    "plan": null,
+    "warning": null,
+    "lines": [
+      {
+        "type": "text",
+        "label": "Today",
+        "value": "~$0.50 · 9.3K tokens",
+        "color": null,
+        "subtitle": null,
+        "usage": {"tokens": 9300, "costUsd": 0.5},
+        "modelBreakdown": [
+          {"model": "example/large", "tokens": 9300, "costUsd": 0.5, "percent": 100.0}
+        ],
+        "statusDot": null,
+        "expiryTooltip": null
+      },
+      {
+        "type": "text",
+        "label": "This Week",
+        "value": "~$0.75 · ~9.9K tokens",
+        "color": null,
+        "subtitle": null,
+        "usage": {"tokens": 9900, "costUsd": 0.75, "costIncomplete": true},
+        "modelBreakdown": [
+          {"model": "example/large", "tokens": 9300, "costUsd": 0.5, "percent": 93.9},
+          {"model": "example/small", "tokens": 600, "costUsd": 0.25, "costIncomplete": true, "percent": 6.1}
+        ],
+        "statusDot": null,
+        "expiryTooltip": null
+      },
+      {
+        "type": "text",
+        "label": "This Month",
+        "value": "~$1.75 · ~12.3K tokens",
+        "color": null,
+        "subtitle": null,
+        "usage": {"tokens": 12300, "costUsd": 1.75, "costIncomplete": true},
+        "modelBreakdown": [
+          {"model": "example/large", "tokens": 11700, "costUsd": 1.5, "percent": 95.1},
+          {"model": "example/small", "tokens": 600, "costUsd": 0.25, "costIncomplete": true, "percent": 4.9}
+        ],
+        "statusDot": null,
+        "expiryTooltip": null
+      },
+      {
+        "type": "barChart",
+        "label": "Usage Trend",
+        "points": [
+          {"label": "Jun 16", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 17", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 18", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 19", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 20", "value": 3000.0, "valueLabel": "3K tokens"},
+          {"label": "Jun 21", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 22", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 23", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 24", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 25", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 26", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 27", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 28", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 29", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jun 30", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 1", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 2", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 3", "value": 2400.0, "valueLabel": "$1.00 · 2.4K tokens"},
+          {"label": "Jul 4", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 5", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 6", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 7", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 8", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 9", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 10", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 11", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 12", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 13", "value": 0.0, "valueLabel": "0 tokens"},
+          {"label": "Jul 14", "value": 600.0, "valueLabel": "≥$0.25 · 600 tokens"},
+          {"label": "Jul 15", "value": 9300.0, "valueLabel": "$0.50 · 9.3K tokens"}
+        ],
+        "note": "From your Hermes state database · days with an active Hermes session are partial until it ends",
+        "color": null
+      }
+    ],
+    "iconUrl": "icon.svg"
+  },
+  "usageDaily": {
+    "displayName": "Hermes",
+    "daily": [
+      {"date": "2026-06-20", "totalTokens": 3000, "totalCost": null},
+      {"date": "2026-07-03", "totalTokens": 2400, "totalCost": 1.0},
+      {"date": "2026-07-14", "totalTokens": 600, "totalCost": 0.25},
+      {"date": "2026-07-15", "totalTokens": 9300, "totalCost": 0.5}
+    ]
+  }
+}

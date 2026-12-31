@@ -3,6 +3,8 @@
 pub mod paths;
 pub mod log_redaction;
 pub mod plugin_engine;
+pub mod engine_bridge;
+pub mod engine_host;
 pub mod chromium_cookies;
 pub mod freebuff_model_catalog;
 pub mod generation_speed;
