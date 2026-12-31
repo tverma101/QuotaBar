@@ -337,6 +337,10 @@ fn restored_legacy_aliases_and_router_labels_resolve() {
         ("Grok 4.7 500k Fast (Auto)", "grok-4.7-500k-fast"),
         ("GLM 5.3 (Auto)", "glm-5.3"),
         ("GPT-6.1 Sol (Auto)", "gpt-6.1-sol"),
+        ("gpt-6-astra-ultra", "gpt-6-astra"),
+        ("gpt-6-astra-ultra-fast", "gpt-6-astra-fast"),
+        ("gpt-6-luna-ultra", "gpt-6-luna"),
+        ("gpt-6-luna-ultra-fast", "gpt-6-luna-fast"),
         ("Gemini 3.1 Pro", "gemini-3.1-pro-preview"),
         ("Gemini 3.5 Flash", "gemini-3.5-flash"),
         ("Gemini 3.6 Flash", "gemini-3.6-flash"),
@@ -346,6 +350,25 @@ fn restored_legacy_aliases_and_router_labels_resolve() {
         assert_eq!(pricing.canonical_name(model).as_deref(), Some(canonical), "{model}");
         assert!(pricing.can_price(model), "{model} must price");
     }
+    for (variant, canonical) in [
+        ("gpt-6-astra-ultra", "gpt-6-astra"),
+        ("gpt-6-astra-ultra-fast", "gpt-6-astra-fast"),
+        ("gpt-6-luna-ultra", "gpt-6-luna"),
+        ("gpt-6-luna-ultra-fast", "gpt-6-luna-fast"),
+    ] {
+        assert_eq!(
+            pricing.resolve(variant).unwrap().input_per_million,
+            pricing.resolve(canonical).unwrap().input_per_million,
+            "{variant}"
+        );
+    }
+    assert!(pricing.canonical_name("grok-4.7-fast").is_none());
+    assert!(!pricing.can_price("grok-4.7-fast"));
+    assert_eq!(
+        pricing.supplement.cursor_canonical_name("grok-4.7-fast").as_deref(),
+        Some("grok-4.7-fast")
+    );
+    assert!(pricing.resolve_cursor("grok-4.7-fast").is_some());
     assert_eq!(
         pricing.supplement.cursor_canonical_name("grok-4.7-fast-slow").as_deref(),
         Some("grok-4.7-fast")
