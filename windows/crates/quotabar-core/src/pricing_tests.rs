@@ -128,7 +128,8 @@ fn grok_4_5_and_kimi_k2_7_aliases() {
     let grok = p.resolve("grok-4.5-fast-high").expect("grok fast high");
     let grok_fast = p.resolve("grok-4.5-fast").expect("grok fast");
     assert!((grok.input_per_million - grok_fast.input_per_million).abs() < 0.01);
-    assert!((grok_fast.output_per_million - 12.0).abs() < 0.01);
+    // Shared supplement rate (docs.x.ai/developers/pricing): fast output is 3x the $6/M base.
+    assert!((grok_fast.output_per_million - 18.0).abs() < 0.01);
     assert!(p.can_price("cursor-grok-4.5-fast-xhigh"));
     assert!(p.can_price("kimi-k2.7-code"));
     assert!(p.can_price("kimi-k2p7"));
@@ -235,6 +236,25 @@ fn v0715_gemini_none_shorthand_aliases() {
 }
 
 #[test]
+fn cursor_scoped_aliases_price_cursor_labels_and_slugs() {
+    let p = ModelPricing::from_bundled();
+    let lane = |model: &str| {
+        let r = p
+            .resolve_cursor(model)
+            .unwrap_or_else(|| panic!("{model} must price"));
+        [r.input_per_million, r.output_per_million]
+    };
+    assert_eq!(lane("Grok 4.5 Fast (Auto Balanced)"), [4.0, 18.0]);
+    assert_eq!(lane("grok-4.5-fast-high"), [4.0, 18.0]);
+    assert_eq!(lane("grok-4.6-fast-high"), [4.0, 12.0]);
+    assert_eq!(lane("Cursor Grok 4.6 (Auto Balanced)"), [2.0, 6.0]);
+    assert_eq!(lane("Grok 4.7 Fast (Auto Balanced)"), lane("grok-4.7-fast"));
+    // Cursor-only slugs (effort before -fast) still resolve through the cursor path.
+    assert_eq!(lane("grok-4.6-high-fast"), [4.0, 12.0]);
+    assert!(p.resolve_cursor("grok-4.5-fast-high").is_some());
+}
+
+#[test]
 fn request_wide_long_context_uses_higher_tier_for_all_fields() {
     let rates = ModelRates {
         input_per_million: 1.0,
@@ -295,4 +315,71 @@ fn new_model_prices_from_open_router_under_its_own_spelling() {
         "claude-next-7.8":{"i":4,"o":20,"cw":5,"cr":0.2,"fast":2}
     }}"#);
     assert_eq!(pricing.resolve("claude-next-7-8-fast").unwrap().input_per_million, 8.0);
+}
+
+#[test]
+fn restored_legacy_aliases_and_router_labels_resolve() {
+    let pricing = ModelPricing::from_bundled();
+    for (model, canonical) in [
+        ("claude-fable-5.1-high", "claude-fable-5-1"),
+        ("claude-fable-5.1[1m]-high", "claude-fable-5-1"),
+        ("claude-opus-5-5[1m]-high", "claude-opus-5-5"),
+        ("claude-5-5-opus-high", "claude-opus-5-5"),
+        ("claude-5-5-opus-thinking-fast", "claude-opus-5-5-fast"),
+        ("claude-sonnet-5-5[1m]", "claude-sonnet-5-5"),
+        ("claude-opus-4-6-high", "claude-opus-4-6"),
+        ("Opus 4.6 (Auto)", "claude-opus-4-6"),
+        ("claude-sonnet-4-6-high", "claude-sonnet-4-6"),
+        ("Sonnet 4.6 (Auto)", "claude-sonnet-4-6"),
+        ("grok-4.7[500k]-high", "grok-4.7-500k"),
+        ("grok-4.7-500k-fast", "grok-4.7-500k-fast"),
+        ("grok-4.7-slow", "grok-4.7"),
+        ("Grok 4.7 500k Fast (Auto)", "grok-4.7-500k-fast"),
+        ("GLM 5.3 (Auto)", "glm-5.3"),
+        ("GPT-6.1 Sol (Auto)", "gpt-6.1-sol"),
+        ("gpt-6-astra-ultra", "gpt-6-astra"),
+        ("gpt-6-astra-ultra-fast", "gpt-6-astra-fast"),
+        ("gpt-6-luna-ultra", "gpt-6-luna"),
+        ("gpt-6-luna-ultra-fast", "gpt-6-luna-fast"),
+        ("Gemini 3.1 Pro", "gemini-3.1-pro-preview"),
+        ("Gemini 3.5 Flash", "gemini-3.5-flash"),
+        ("Gemini 3.6 Flash", "gemini-3.6-flash"),
+        ("Gemini 3.7 Flash", "gemini-3.7-flash"),
+        ("Gemini 3.8 Flash", "gemini-3.8-flash"),
+    ] {
+        assert_eq!(pricing.canonical_name(model).as_deref(), Some(canonical), "{model}");
+        assert!(pricing.can_price(model), "{model} must price");
+    }
+    for (variant, canonical) in [
+        ("gpt-6-astra-ultra", "gpt-6-astra"),
+        ("gpt-6-astra-ultra-fast", "gpt-6-astra-fast"),
+        ("gpt-6-luna-ultra", "gpt-6-luna"),
+        ("gpt-6-luna-ultra-fast", "gpt-6-luna-fast"),
+    ] {
+        assert_eq!(
+            pricing.resolve(variant).unwrap().input_per_million,
+            pricing.resolve(canonical).unwrap().input_per_million,
+            "{variant}"
+        );
+    }
+    assert!(pricing.canonical_name("grok-4.7-fast").is_none());
+    assert!(!pricing.can_price("grok-4.7-fast"));
+    assert_eq!(
+        pricing.supplement.cursor_canonical_name("grok-4.7-fast").as_deref(),
+        Some("grok-4.7-fast")
+    );
+    assert!(pricing.resolve_cursor("grok-4.7-fast").is_some());
+    assert_eq!(
+        pricing.supplement.cursor_canonical_name("grok-4.7-fast-slow").as_deref(),
+        Some("grok-4.7-fast")
+    );
+    for model in [
+        "grok-4.7[500k]-high",
+        "grok-4.7-fast-slow",
+        "Grok 4.7 500k Fast (Auto)",
+    ] {
+        assert!(pricing.resolve_cursor(model).is_some(), "{model}");
+    }
+    assert!(pricing.canonical_name("grok-bot-cua").is_none());
+    assert!(!pricing.can_price("grok-bot-cua"));
 }

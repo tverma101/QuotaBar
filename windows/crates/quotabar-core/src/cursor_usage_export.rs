@@ -1544,7 +1544,7 @@ fn fetch_cursor_usage_rows_via_events(
                 is_fast: false,
             };
             let cost_usd = pricing
-                .resolve(model)
+                .resolve_cursor(model)
                 .map(|r| r.cost_dollars_with_options(&tb, false))
                 .unwrap_or(0.0);
             rows.push(CsvUsageRow {

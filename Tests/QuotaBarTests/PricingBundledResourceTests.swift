@@ -41,6 +41,56 @@ final class PricingBundledResourceTests: XCTestCase {
         }
     }
 
+    func testRestoredLegacyAliasesAndRouterLabelsResolve() {
+        let pricing = Self.pricing
+        let expected: [(model: String, canonical: String)] = [
+            ("claude-fable-5.1-high", "claude-fable-5-1"),
+            ("claude-fable-5.1[1m]-high", "claude-fable-5-1"),
+            ("claude-opus-5-5[1m]-high", "claude-opus-5-5"),
+            ("claude-5-5-opus-high", "claude-opus-5-5"),
+            ("claude-5-5-opus-thinking-fast", "claude-opus-5-5-fast"),
+            ("claude-sonnet-5-5[1m]", "claude-sonnet-5-5"),
+            ("claude-opus-4-6-high", "claude-opus-4-6"),
+            ("Opus 4.6 (Auto)", "claude-opus-4-6"),
+            ("claude-sonnet-4-6-high", "claude-sonnet-4-6"),
+            ("Sonnet 4.6 (Auto)", "claude-sonnet-4-6"),
+            ("grok-4.7[500k]-high", "grok-4.7-500k"),
+            ("grok-4.7-slow", "grok-4.7"),
+            ("Grok 4.7 500k Fast (Auto)", "grok-4.7-500k-fast"),
+            ("GLM 5.3 (Auto)", "glm-5.3"),
+            ("GPT-6.1 Sol (Auto)", "gpt-6.1-sol"),
+            ("gpt-6-astra-ultra", "gpt-6-astra"),
+            ("gpt-6-astra-ultra-fast", "gpt-6-astra-fast"),
+            ("gpt-6-luna-ultra", "gpt-6-luna"),
+            ("gpt-6-luna-ultra-fast", "gpt-6-luna-fast"),
+            ("Gemini 3.1 Pro", "gemini-3.1-pro-preview"),
+            ("Gemini 3.5 Flash", "gemini-3.5-flash"),
+            ("Gemini 3.6 Flash", "gemini-3.6-flash"),
+            ("Gemini 3.7 Flash", "gemini-3.7-flash"),
+            ("Gemini 3.8 Flash", "gemini-3.8-flash")
+        ]
+        for (model, canonical) in expected {
+            XCTAssertEqual(pricing.supplement.canonicalName(for: model), canonical, model)
+            XCTAssertNotNil(pricing.resolve(model: model), model)
+        }
+        XCTAssertNil(pricing.supplement.canonicalName(for: "grok-bot-cua"))
+        XCTAssertNil(pricing.supplement.canonicalName(for: "grok-4.7-fast"))
+        XCTAssertNotNil(pricing.cursorCanonicalName(for: "grok-4.7-fast"))
+        XCTAssertEqual(
+            pricing.resolve(model: "gpt-6-astra-ultra-fast")?.inputPerMillion,
+            pricing.resolve(model: "gpt-6-astra-fast")?.inputPerMillion
+        )
+        XCTAssertEqual(
+            pricing.resolve(model: "gpt-6-luna-ultra-fast")?.inputPerMillion,
+            pricing.resolve(model: "gpt-6-luna-fast")?.inputPerMillion
+        )
+        XCTAssertNotNil(
+            pricing.estimatedCursorCostDollars(
+                model: "Grok 4.7 500k Fast (Auto)", tokens: TokenBreakdown(input: 1_000_000)
+            )
+        )
+    }
+
     func testEveryFastMultiplierBaseResolves() {
         let pricing = Self.pricing
         for base in Self.pricing.supplement.fastMultipliers.keys {

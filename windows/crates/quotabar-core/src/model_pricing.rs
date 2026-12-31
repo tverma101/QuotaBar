@@ -24,9 +24,11 @@ mod rates;
 pub use rates::ModelRates;
 use rates::{PromptRateTier, UTC_DAYS, UtcRateOverride};
 
-const SUPPLEMENT_JSON: &str = include_str!("../data/pricing_supplement.json");
-const LITELLM_JSON: &str = include_str!("../data/pricing_litellm_snapshot.json");
-const CURRENT_LITELLM_JSON: &str =
+// Use the same bundled snapshots as the engine and the macOS app; the old Windows-only copies
+// in `../data/` drifted behind the shared pricing feed.
+const SUPPLEMENT_JSON: &str =
+    include_str!("../../../../Sources/QuotaBar/Resources/pricing_supplement.json");
+const LITELLM_JSON: &str =
     include_str!("../../../../Sources/QuotaBar/Resources/pricing_litellm_snapshot.json");
 const MODELS_DEV_JSON: &str =
     include_str!("../../../../Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json");
@@ -43,6 +45,7 @@ struct PricingSupplement {
     pricing: HashMap<String, ModelRates>,
     fast_multipliers: HashMap<String, f64>,
     alias_rules: Vec<AliasRule>,
+    cursor_alias_rules: Vec<AliasRule>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +53,8 @@ struct SupplementFile {
     pricing: HashMap<String, SupplementRates>,
     fast_multipliers: HashMap<String, f64>,
     alias_rules: Vec<AliasRuleFile>,
+    #[serde(default)]
+    cursor_alias_rules: Vec<AliasRuleFile>,
     updated_at: Option<String>,
     #[serde(default)]
     retired_pricing_keys: Vec<String>,
@@ -120,6 +125,7 @@ pub struct ModelPricing {
     discovers: bool,
     generation: AtomicU64,
     resolved: Mutex<HashMap<String, Option<ModelRates>>>,
+    resolved_cursor: Mutex<HashMap<String, Option<ModelRates>>>,
     canonical_names: Mutex<HashMap<String, Option<String>>>,
 }
 
@@ -142,8 +148,7 @@ pub fn default_pricing() -> &'static ModelPricing {
 impl ModelPricing {
     pub fn from_bundled() -> Self {
         let supplement = load_supplement(SUPPLEMENT_JSON);
-        let mut primary = load_compact_catalog(LITELLM_JSON);
-        primary.extend(load_compact_catalog(CURRENT_LITELLM_JSON));
+        let primary = load_compact_catalog(LITELLM_JSON);
         let secondary = load_compact_catalog(MODELS_DEV_JSON);
         Self {
             supplement,
@@ -154,6 +159,7 @@ impl ModelPricing {
             discovers: false,
             generation: AtomicU64::new(0),
             resolved: Mutex::new(HashMap::new()),
+            resolved_cursor: Mutex::new(HashMap::new()),
             canonical_names: Mutex::new(HashMap::new()),
         }
     }
@@ -245,11 +251,54 @@ impl ModelPricing {
         }.resolve(model)
     }
 
+    /// Resolve a Cursor usage model. Cursor's ledger can use labels or slugs that collide with
+    /// first-party API ids, so `cursor_alias_rules` run first and the normal lookup is the fallback.
+    pub fn resolve_cursor(&self, model: &str) -> Option<ModelRates> {
+        if self.discovers {
+            live::schedule_refresh(self, Some(model));
+        }
+        if model.len() > MAX_CACHED_MODEL_BYTES {
+            return self.resolve_cursor_uncached(model);
+        }
+        if let Some(cached) = self
+            .resolved_cursor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(model)
+        {
+            return cached.clone();
+        }
+        let generation = self.generation.load(Ordering::Relaxed);
+        let result = self.resolve_cursor_uncached(model);
+        let mut resolved = self
+            .resolved_cursor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if generation == self.generation.load(Ordering::Relaxed) && resolved.len() < MAX_CACHED_MODELS {
+            resolved.entry(model.to_owned()).or_insert_with(|| result.clone());
+        }
+        result
+    }
+
+    fn resolve_cursor_uncached(&self, model: &str) -> Option<ModelRates> {
+        let fallback = self.fallback.read().unwrap();
+        PricingLookup {
+            supplement: fallback.supplement(&self.supplement),
+            primary: fallback.primary(&self.primary),
+            secondary: fallback.secondary(&self.secondary),
+            open_router: &self.open_router.read().unwrap(),
+        }.resolve_cursor(model)
+    }
+
     fn catalog_changed(&self, apply: impl FnOnce()) {
         let mut resolved = self.resolved.lock().unwrap();
         apply();
         self.generation.fetch_add(1, Ordering::Relaxed);
         resolved.clear();
+        self.resolved_cursor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         self.canonical_names
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -274,6 +323,16 @@ impl PricingLookup<'_> {
             }
         }
         self.lookup(model)
+    }
+
+    fn resolve_cursor(&self, model: &str) -> Option<ModelRates> {
+        if let Some(canonical) = self.supplement.cursor_canonical_name(model) {
+            let prefixed = format!("cursor-{canonical}");
+            if let Some(r) = self.lookup(&prefixed).or_else(|| self.lookup(&canonical)) {
+                return Some(r);
+            }
+        }
+        self.resolve(model)
     }
 
     fn lookup(&self, name: &str) -> Option<ModelRates> {
@@ -409,17 +468,11 @@ impl PricingLookup<'_> {
 
 impl PricingSupplement {
     fn canonical_name(&self, model: &str) -> Option<String> {
-        for rule in &self.alias_rules {
-            if let Some(ref forbidden) = rule.forbidden_prefix {
-                if model == forbidden {
-                    continue;
-                }
-            }
-            if rule.pattern.is_match(model) {
-                return Some(rule.canonical.clone());
-            }
-        }
-        None
+        canonical_name_in(&self.alias_rules, model)
+    }
+
+    fn cursor_canonical_name(&self, model: &str) -> Option<String> {
+        canonical_name_in(&self.cursor_alias_rules, model)
     }
 
     fn fast_multiplier(&self, model: &str) -> Option<f64> {
@@ -465,6 +518,7 @@ fn load_supplement(json: &str) -> PricingSupplement {
         pricing: HashMap::new(),
         fast_multipliers: HashMap::new(),
         alias_rules: vec![],
+        cursor_alias_rules: vec![],
         updated_at: None,
         retired_pricing_keys: Vec::new(),
         retired_alias_patterns: None,
@@ -476,8 +530,9 @@ fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
     for key in file.retired_pricing_keys {
         file.pricing.remove(&key);
     }
-    if let Some(retired) = file.retired_alias_patterns {
+    if let Some(retired) = &file.retired_alias_patterns {
         file.alias_rules.retain(|rule| !retired.contains(&rule.pattern));
+        file.cursor_alias_rules.retain(|rule| !retired.contains(&rule.pattern));
     }
     let mut pricing = HashMap::new();
     for (model, entry) in file.pricing {
@@ -507,8 +562,32 @@ fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
             },
         );
     }
-    let alias_rules = file
-        .alias_rules
+    let alias_rules = compile_rules(file.alias_rules);
+    let cursor_alias_rules = compile_rules(file.cursor_alias_rules);
+    PricingSupplement {
+        pricing,
+        fast_multipliers: file.fast_multipliers,
+        alias_rules,
+        cursor_alias_rules,
+    }
+}
+
+fn canonical_name_in(rules: &[AliasRule], model: &str) -> Option<String> {
+    for rule in rules {
+        if let Some(ref forbidden) = rule.forbidden_prefix {
+            if model == forbidden {
+                continue;
+            }
+        }
+        if rule.pattern.is_match(model) {
+            return Some(rule.canonical.clone());
+        }
+    }
+    None
+}
+
+fn compile_rules(rules: Vec<AliasRuleFile>) -> Vec<AliasRule> {
+    rules
         .into_iter()
         .filter_map(|rule| {
             compile_alias_pattern(&rule.pattern).map(|(pattern, forbidden_prefix)| AliasRule {
@@ -517,12 +596,7 @@ fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
                 canonical: rule.canonical,
             })
         })
-        .collect();
-    PricingSupplement {
-        pricing,
-        fast_multipliers: file.fast_multipliers,
-        alias_rules,
-    }
+        .collect()
 }
 
 /// Upstream Swift NSRegularExpression accepts `(?i)` inline flags and `(?=-)` lookaheads.

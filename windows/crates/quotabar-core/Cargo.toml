@@ -42,4 +42,5 @@ tempfile = "3"
 libc = "0.2"
 
 [dev-dependencies]
+quotabar-engine = { path = "../../../Rust/quotabar-engine", features = ["test-support"] }
 serial_test = "3.5"

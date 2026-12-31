@@ -1,5 +1,5 @@
 use super::{
-    CURRENT_LITELLM_JSON, MODELS_DEV_JSON, ModelPricing, ModelRates, PricingSupplement,
+    LITELLM_JSON, MODELS_DEV_JSON, ModelPricing, ModelRates, PricingSupplement,
     PromptRateTier, SUPPLEMENT_JSON, SupplementFile, build_supplement,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -152,7 +152,7 @@ fn decode(source: Source, cache: &CachedSource, pricing: &ModelPricing) -> anyho
         }
         Source::LiteLlm => {
             let entries = lite_llm(body)?;
-            Ok(Layer::LiteLlm(merge_catalog(pricing.primary.clone(), entries, cache.retrieved_ms, CURRENT_LITELLM_JSON)))
+            Ok(Layer::LiteLlm(merge_catalog(pricing.primary.clone(), entries, cache.retrieved_ms, LITELLM_JSON)))
         }
         Source::ModelsDev => {
             let (entries, conflicts) = models_dev(body)?;
@@ -217,6 +217,9 @@ fn merge_supplement(live: SupplementFile) -> anyhow::Result<PricingSupplement> {
     let mut aliases = newer.alias_rules;
     let mut seen: HashSet<_> = aliases.iter().map(|rule| rule.pattern.clone()).collect();
     aliases.extend(base.alias_rules.into_iter().filter(|rule| seen.insert(rule.pattern.clone())));
+    let mut cursor_aliases = newer.cursor_alias_rules;
+    let mut cursor_seen: HashSet<_> = cursor_aliases.iter().map(|rule| rule.pattern.clone()).collect();
+    cursor_aliases.extend(base.cursor_alias_rules.into_iter().filter(|rule| cursor_seen.insert(rule.pattern.clone())));
     let mut retired = if let Some(newer_retired) = newer.retired_alias_patterns {
         newer_retired
     } else {
@@ -226,6 +229,7 @@ fn merge_supplement(live: SupplementFile) -> anyhow::Result<PricingSupplement> {
         retired.extend(keep_retired_aliases);
     }
     base.alias_rules = aliases;
+    base.cursor_alias_rules = cursor_aliases;
     base.retired_alias_patterns = Some(retired);
     Ok(build_supplement(base))
 }
@@ -365,5 +369,48 @@ mod tests {
         };
         assert!(!merged.contains_key("collision"));
         assert_eq!(merged["new-model"].input_per_million, 3.0);
+    }
+
+    #[test]
+    fn live_supplement_cursor_aliases_merge_with_bundled_rules() {
+        let newer_live: SupplementFile = serde_json::from_value(json!({
+            "updated_at": "2030-01-01T00:00:00Z",
+            "pricing": {},
+            "fast_multipliers": {},
+            "alias_rules": [],
+            "cursor_alias_rules": [
+                {"pattern": "^fixture-live-cursor$", "canonical": "claude-opus-5-5"}
+            ]
+        }))
+        .unwrap();
+        let merged = merge_supplement(newer_live).unwrap();
+        assert_eq!(
+            merged.cursor_canonical_name("fixture-live-cursor").as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert!(
+            merged.cursor_canonical_name("Grok 4.7 (Auto Balanced)").is_some(),
+            "bundled cursor rules must survive a newer live feed"
+        );
+
+        let older_live: SupplementFile = serde_json::from_value(json!({
+            "updated_at": "2020-01-01T00:00:00Z",
+            "pricing": {},
+            "fast_multipliers": {},
+            "alias_rules": [],
+            "cursor_alias_rules": [
+                {"pattern": "^fixture-legacy-cursor$", "canonical": "claude-opus-5-5"}
+            ]
+        }))
+        .unwrap();
+        let merged = merge_supplement(older_live).unwrap();
+        assert_eq!(
+            merged.cursor_canonical_name("fixture-legacy-cursor").as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert!(
+            merged.cursor_canonical_name("Grok 4.7 (Auto Balanced)").is_some(),
+            "bundled cursor rules must survive an older live feed"
+        );
     }
 }
