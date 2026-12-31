@@ -1,7 +1,7 @@
 //! Codex-specific spend math (upstream OpenUsage 0.7.6 #995).
 
 use crate::log_usage_types::TokenBreakdown;
-use crate::model_pricing::{ModelPricing, ModelRates};
+use crate::model_pricing::{ModelPricing, ModelRates, pricing_tokens};
 use chrono::{DateTime, Utc};
 
 pub struct CodexCostInput<'a> {
@@ -115,22 +115,22 @@ pub fn estimated_cost_dollars_at(
         canonical
     };
     let base_rates = pricing.resolve(&rate_model);
-    let mut rates = base_rates.clone().or_else(|| pricing.resolve(trimmed))?;
     let applies_codex_fast = if is_fast_alias {
         base_rates.is_some()
     } else {
         event.is_fast || event.is_ultrafast
     };
+    let mut rates = (*base_rates.or_else(|| pricing.resolve(trimmed))?).clone();
 
     if let Some((input, output, cache_read)) = codex_long_context_rates(&rate_model) {
-        rates.input_above_200k = Some(input);
-        rates.output_above_200k = Some(output);
-        rates.cache_read_above_200k = Some(cache_read);
+        rates.input_above_200k_per_million = Some(input);
+        rates.output_above_200k_per_million = Some(output);
+        rates.cache_read_above_200k_per_million = Some(cache_read);
         rates.long_context_threshold_tokens = 272_000;
     }
     if codex_model_has_no_cache_discount(&rate_model) || !rates.cache_read_is_explicit {
         rates.cache_read_per_million = rates.input_per_million;
-        rates.cache_read_above_200k = rates.input_above_200k;
+        rates.cache_read_above_200k_per_million = rates.input_above_200k_per_million;
     }
     let ultrafast = if event.is_ultrafast {
         codex_ultrafast_multiplier(&rate_model, timestamp)
@@ -140,15 +140,19 @@ pub fn estimated_cost_dollars_at(
     rates.fast_multiplier = ultrafast.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
 
     let non_cached = event.input.saturating_sub(event.cached).max(0);
-    let tokens = TokenBreakdown {
+    let tokens = pricing_tokens(&TokenBreakdown {
         input: non_cached,
         cache_write5m: 0,
         cache_write1h: 0,
         cache_read: event.cached.max(0),
         output: event.output,
         is_fast: applies_codex_fast,
-    };
-    Some(rates.cost_dollars_at(&tokens, timestamp, true))
+    });
+    Some(rates.cost_dollars(
+        &tokens,
+        timestamp.map(|at| at.timestamp() as f64),
+        true,
+    ))
 }
 
 #[cfg(test)]

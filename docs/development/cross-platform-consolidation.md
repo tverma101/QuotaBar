@@ -4,7 +4,7 @@
 
 Use a **shared Rust core with two native shells** so both platforms can consume the same provider and
 accounting logic. The [Rust engine](rust-core.md) already serves macOS through a C ABI. Windows still
-uses its own Rust core and QuickJS plugins. Windows uses the shared engine to read and normalize OpenCode-billed Hermes sessions. The standalone Hermes provider and other scanners are still separate.
+uses its own Rust core and QuickJS plugins. Windows uses the shared engine for pricing and to read and normalize OpenCode-billed Hermes sessions. The standalone Hermes provider and other scanners are still separate.
 
 - **macOS shell:** SwiftUI/AppKit, `NSStatusItem`/custom `NSPanel`, Keychain, Apple notifications, iCloud, Sparkle later.
 - **Windows shell:** Tauri/React/WebView2, Win32 tray/window behavior, Windows credential mechanisms, Tauri updater.

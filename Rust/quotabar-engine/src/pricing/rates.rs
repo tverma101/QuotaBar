@@ -49,21 +49,49 @@ impl PromptRateTier {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UtcPriceRateOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "utc_days", skip_serializing_if = "Option::is_none")]
     pub utc_days: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "utc_start_minute",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub utc_start_minute: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "utc_end_minute",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub utc_end_minute: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "input_per_million",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub input_per_million: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "output_per_million",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub output_per_million: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "cache_write_per_million",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cache_write_per_million: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "cache_read_per_million",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cache_read_per_million: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "cache_write_1h_per_million",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cache_write_1h_per_million: Option<f64>,
 }
 
@@ -119,49 +147,66 @@ pub const DEFAULT_LONG_CONTEXT_THRESHOLD: i64 = 200_000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRates {
+    #[serde(alias = "input_per_million")]
     pub input_per_million: f64,
+    #[serde(alias = "output_per_million")]
     pub output_per_million: f64,
     /// 5-minute cache writes; equals the input rate for providers without a separate price.
+    #[serde(alias = "cache_write_per_million")]
     pub cache_write_per_million: f64,
+    #[serde(alias = "cache_read_per_million")]
     pub cache_read_per_million: f64,
     /// Explicit 1-hour cache-write rate; otherwise 2x the selected input rate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "cache_write_1h_per_million",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cache_write_1h_per_million: Option<f64>,
-    #[serde(default)]
+    #[serde(default, alias = "prompt_rate_tiers")]
     pub prompt_rate_tiers: Vec<PromptRateTier>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "utc_rate_overrides",
+        alias = "utc_price_overrides",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub utc_price_overrides: Option<Vec<UtcPriceRateOverride>>,
     #[serde(
         default,
         rename = "inputAbove200kPerMillion",
+        alias = "input_above_200k",
         skip_serializing_if = "Option::is_none"
     )]
     pub input_above_200k_per_million: Option<f64>,
     #[serde(
         default,
         rename = "outputAbove200kPerMillion",
+        alias = "output_above_200k",
         skip_serializing_if = "Option::is_none"
     )]
     pub output_above_200k_per_million: Option<f64>,
     #[serde(
         default,
         rename = "cacheWriteAbove200kPerMillion",
+        alias = "cache_write_above_200k",
         skip_serializing_if = "Option::is_none"
     )]
     pub cache_write_above_200k_per_million: Option<f64>,
     #[serde(
         default,
         rename = "cacheReadAbove200kPerMillion",
+        alias = "cache_read_above_200k",
         skip_serializing_if = "Option::is_none"
     )]
     pub cache_read_above_200k_per_million: Option<f64>,
     /// Whether the source published the cache-read rate. When not, cache reads bill at the selected
     /// input rate rather than an invented discount.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", alias = "cache_read_is_explicit")]
     pub cache_read_is_explicit: bool,
-    #[serde(default = "default_threshold")]
+    #[serde(default = "default_threshold", alias = "long_context_threshold_tokens")]
     pub long_context_threshold_tokens: i64,
-    #[serde(default = "default_multiplier")]
+    #[serde(default = "default_multiplier", alias = "fast_multiplier")]
     pub fast_multiplier: f64,
 }
 
@@ -513,6 +558,47 @@ mod tests {
             1.0
         );
         assert_eq!(rates.cost_dollars(&tokens(1_000_000, 0), None, true), 1.0);
+    }
+
+    #[test]
+    fn legacy_windows_snake_case_rates_deserialize() {
+        let legacy = serde_json::json!({
+            "input_per_million": 3.0,
+            "output_per_million": 15.0,
+            "cache_write_per_million": 3.75,
+            "cache_read_per_million": 0.3,
+            "cache_write_1h_per_million": 5.0,
+            "prompt_rate_tiers": [],
+            "utc_rate_overrides": [{
+                "utc_days": ["monday"],
+                "utc_start_minute": 1320,
+                "utc_end_minute": 60,
+                "input_per_million": 1.5,
+                "output_per_million": null,
+                "cache_write_per_million": null,
+                "cache_read_per_million": null,
+                "cache_write_1h_per_million": null
+            }],
+            "input_above_200k": 6.0,
+            "output_above_200k": 22.5,
+            "cache_write_above_200k": 7.5,
+            "cache_read_above_200k": 0.6,
+            "cache_read_is_explicit": true,
+            "long_context_threshold_tokens": 272000,
+            "fast_multiplier": 2.0
+        });
+        let rates: ModelRates = serde_json::from_value(legacy).expect("legacy rates decode");
+        assert_eq!(rates.input_per_million, 3.0);
+        assert_eq!(rates.cache_write_1h_per_million, Some(5.0));
+        assert_eq!(rates.input_above_200k_per_million, Some(6.0));
+        assert_eq!(rates.output_above_200k_per_million, Some(22.5));
+        assert_eq!(rates.cache_write_above_200k_per_million, Some(7.5));
+        assert_eq!(rates.cache_read_above_200k_per_million, Some(0.6));
+        assert_eq!(rates.long_context_threshold_tokens, 272_000);
+        assert_eq!(rates.fast_multiplier, 2.0);
+        let override_ = &rates.utc_price_overrides.as_ref().expect("utc lanes")[0];
+        assert_eq!(override_.utc_start_minute, Some(1320));
+        assert_eq!(override_.input_per_million, Some(1.5));
     }
 
     #[test]

@@ -429,7 +429,8 @@ fn aggregate_entries<'a>(
     // Large local histories repeat one model thousands of times. Canonical alias matching walks
     // regex rules and price resolution locks the shared catalog cache; memoize both per scan.
     let mut canonical_by_model: HashMap<&str, Option<String>> = HashMap::new();
-    let mut rates_by_model: HashMap<&str, Option<crate::model_pricing::ModelRates>> = HashMap::new();
+    let mut rates_by_model: HashMap<&str, Option<std::sync::Arc<crate::model_pricing::ModelRates>>> =
+        HashMap::new();
     // Entries without a provider ID still get a content fingerprint. Identical rows are
     // deduplicated only across different source files, so repeated legitimate events inside
     // one log continue to count while copied/overlapping exports do not double-count.
@@ -489,7 +490,13 @@ fn aggregate_entries<'a>(
                     .entry(entry.model.as_str())
                     .or_insert_with(|| pricing.resolve(&entry.model))
                     .as_ref()
-                    .map(|rate| rate.cost_dollars_at(&entry.tokens, Some(entry.timestamp), true));
+                    .map(|rate| {
+                        rate.cost_dollars(
+                            &crate::model_pricing::pricing_tokens(&entry.tokens),
+                            Some(entry.timestamp.timestamp() as f64),
+                            true,
+                        )
+                    });
                 cost_by_request_shape.insert(cost_key, cost);
                 cost
             }
