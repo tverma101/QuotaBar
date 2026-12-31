@@ -74,6 +74,30 @@ fn every_alias_canonical_resolves() {
 }
 
 #[test]
+fn merged_gemini_muse_and_grok_bot_aliases_resolve() {
+    let p = pricing();
+    for (alias, canonical) in [
+        ("gemini-2.5-flash-n", "gemini-2.5-flash"),
+        ("gemini-3-flash-n", "gemini-3-flash-preview"),
+        ("gemini-3.5-flash-n", "gemini-3.5-flash"),
+        ("gemini-3.6-flash-n", "gemini-3.6-flash"),
+        ("gemini-3.7-flash-n", "gemini-3.7-flash"),
+        ("gemini-3.8-flash-n", "gemini-3.8-flash"),
+        ("gemini-3-pro-n", "gemini-3-pro-preview"),
+        ("gemini-3.1-pro-n", "gemini-3.1-pro-preview"),
+        ("gemini-pro-default", "gemini-3.1-pro-preview"),
+        ("gemini-pro-agent", "gemini-3.1-pro-preview"),
+    ] {
+        assert_eq!(p.canonical_name(alias).as_deref(), Some(canonical), "{alias}");
+        assert!(r(alias).is_some(), "{alias} must price");
+    }
+    assert_eq!(r("muse-spark-1.3-high"), r("muse-spark-1.3"));
+    assert_eq!(r("muse-spark-1.3-xhigh"), r("muse-spark-1.3"));
+    assert_eq!(r("grok-bot-default"), r("grok-4.6-fast"));
+    assert_eq!(r("grok-bot-automation"), r("grok-4.6"));
+}
+
+#[test]
 fn cursor_scoped_pricing_aliases_resolve_to_their_cursor_rates() {
     for model in [
         "grok-4.7",

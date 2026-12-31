@@ -25,9 +25,9 @@ enum WireValue<'a> {
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub(crate) struct StepIdentity {
-    pub(crate) uuid: Option<String>,
-    pub(crate) bot_id: Option<String>,
+pub struct StepIdentity {
+    pub uuid: Option<String>,
+    pub bot_id: Option<String>,
 }
 
 fn unique_field(number: u32, bytes: &[u8]) -> Option<Option<WireValue<'_>>> {
@@ -64,7 +64,7 @@ fn identifier(number: u32, bytes: &[u8]) -> Option<Option<String>> {
     }
 }
 
-pub(crate) fn generation_identity(blob: &[u8]) -> Option<StepIdentity> {
+pub fn generation_identity(blob: &[u8]) -> Option<StepIdentity> {
     let wrapped = unique_bytes(1, blob)??;
     let usage = unique_bytes(4, wrapped)??;
     Some(StepIdentity {
@@ -73,7 +73,7 @@ pub(crate) fn generation_identity(blob: &[u8]) -> Option<StepIdentity> {
     })
 }
 
-pub(crate) fn step_identity_timestamp(blob: &[u8]) -> Option<(StepIdentity, i64)> {
+pub fn step_identity_timestamp(blob: &[u8]) -> Option<(StepIdentity, i64)> {
     let bot_id = match unique_bytes(9, blob)? {
         Some(usage) => identifier(7, usage)?,
         None => None,
@@ -95,7 +95,7 @@ pub(crate) fn step_identity_timestamp(blob: &[u8]) -> Option<(StepIdentity, i64)
 /// Decode the token lanes of a primary ACP step whose timestamp and identity were already
 /// validated. This source is deliberately stricter than the generation decoder: duplicate or
 /// wrongly typed accounting fields reject the row rather than guessing a partial lane.
-pub(crate) fn primary_acp_step_event(
+pub fn primary_acp_step_event(
     blob: &[u8],
     timestamp_seconds: i64,
 ) -> Option<GenerationEvent> {
@@ -234,7 +234,7 @@ fn token_lane(number: u32, usage: &[u8]) -> Option<u64> {
 
 /// `gen_metadata.data` wraps its event in field 1: model 19, token counts 4, timestamp 9.
 /// An absent model stays visibly unpriced instead of silently borrowing another Gemini rate.
-pub(crate) fn generation_event_with_timestamp(
+pub fn generation_event_with_timestamp(
     blob: &[u8],
     fallback: impl FnOnce() -> Option<i64>,
 ) -> Option<GenerationEvent> {
@@ -278,6 +278,11 @@ pub(crate) fn generation_event_with_timestamp(
     })
 }
 
+/// Decode a generation event from its `gen_metadata.data` blob without a timestamp fallback.
+pub fn generation_event(blob: &[u8]) -> Option<GenerationEvent> {
+    generation_event_with_timestamp(blob, || None)
+}
+
 fn embedded_timestamp(wrapped: &[u8]) -> Option<i64> {
     let timing = bytes_field(9, wrapped)?;
     let wall = bytes_field(4, timing)?;
@@ -286,8 +291,7 @@ fn embedded_timestamp(wrapped: &[u8]) -> Option<i64> {
         .filter(|&v| v > 0)
 }
 
-#[cfg(test)]
-pub(crate) fn encode_varint(mut value: u64) -> Vec<u8> {
+pub fn encode_varint(mut value: u64) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
         let mut byte = (value & 0x7f) as u8;
@@ -303,28 +307,24 @@ pub(crate) fn encode_varint(mut value: u64) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
 fn encode_key(field: u32, wire: u8) -> Vec<u8> {
     encode_varint(u64::from(field) << 3 | u64::from(wire))
 }
 
-#[cfg(test)]
-pub(crate) fn encode_bytes_field(field: u32, data: &[u8]) -> Vec<u8> {
+pub fn encode_bytes_field(field: u32, data: &[u8]) -> Vec<u8> {
     let mut out = encode_key(field, 2);
     out.extend(encode_varint(data.len() as u64));
     out.extend_from_slice(data);
     out
 }
 
-#[cfg(test)]
-pub(crate) fn encode_varint_field(field: u32, value: u64) -> Vec<u8> {
+pub fn encode_varint_field(field: u32, value: u64) -> Vec<u8> {
     let mut out = encode_key(field, 0);
     out.extend(encode_varint(value));
     out
 }
 
-#[cfg(test)]
-pub(crate) fn encode_generation_blob(
+pub fn encode_generation_blob(
     model: &str,
     system_prompt: u64,
     input: u64,

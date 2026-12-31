@@ -1,5 +1,5 @@
 use super::{
-    CURRENT_LITELLM_JSON, MODELS_DEV_JSON, ModelPricing, ModelRates, PricingSupplement,
+    LITELLM_JSON, MODELS_DEV_JSON, ModelPricing, ModelRates, PricingSupplement,
     PromptRateTier, SUPPLEMENT_JSON, SupplementFile, build_supplement,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -152,7 +152,7 @@ fn decode(source: Source, cache: &CachedSource, pricing: &ModelPricing) -> anyho
         }
         Source::LiteLlm => {
             let entries = lite_llm(body)?;
-            Ok(Layer::LiteLlm(merge_catalog(pricing.primary.clone(), entries, cache.retrieved_ms, CURRENT_LITELLM_JSON)))
+            Ok(Layer::LiteLlm(merge_catalog(pricing.primary.clone(), entries, cache.retrieved_ms, LITELLM_JSON)))
         }
         Source::ModelsDev => {
             let (entries, conflicts) = models_dev(body)?;

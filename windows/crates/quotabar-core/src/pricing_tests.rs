@@ -128,7 +128,8 @@ fn grok_4_5_and_kimi_k2_7_aliases() {
     let grok = p.resolve("grok-4.5-fast-high").expect("grok fast high");
     let grok_fast = p.resolve("grok-4.5-fast").expect("grok fast");
     assert!((grok.input_per_million - grok_fast.input_per_million).abs() < 0.01);
-    assert!((grok_fast.output_per_million - 12.0).abs() < 0.01);
+    // Shared supplement rate (docs.x.ai/developers/pricing): fast output is 3x the $6/M base.
+    assert!((grok_fast.output_per_million - 18.0).abs() < 0.01);
     assert!(p.can_price("cursor-grok-4.5-fast-xhigh"));
     assert!(p.can_price("kimi-k2.7-code"));
     assert!(p.can_price("kimi-k2p7"));
@@ -232,6 +233,25 @@ fn v0715_gemini_none_shorthand_aliases() {
     assert_eq!(p.canonical_name("gemini-3-pro-none").as_deref(), Some("gemini-3-pro-preview"));
     assert_eq!(p.canonical_name("gemini-3-pro"), None);
     assert_eq!(p.canonical_name("gemini-3.1-pro-n").as_deref(), Some("gemini-3.1-pro-preview"));
+}
+
+#[test]
+fn cursor_scoped_aliases_price_cursor_labels_and_slugs() {
+    let p = ModelPricing::from_bundled();
+    let lane = |model: &str| {
+        let r = p
+            .resolve_cursor(model)
+            .unwrap_or_else(|| panic!("{model} must price"));
+        [r.input_per_million, r.output_per_million]
+    };
+    assert_eq!(lane("Grok 4.5 Fast (Auto Balanced)"), [4.0, 18.0]);
+    assert_eq!(lane("grok-4.5-fast-high"), [4.0, 18.0]);
+    assert_eq!(lane("grok-4.6-fast-high"), [4.0, 12.0]);
+    assert_eq!(lane("Cursor Grok 4.6 (Auto Balanced)"), [2.0, 6.0]);
+    assert_eq!(lane("Grok 4.7 Fast (Auto Balanced)"), lane("grok-4.7-fast"));
+    // Cursor-only slugs (effort before -fast) still resolve through the cursor path.
+    assert_eq!(lane("grok-4.6-high-fast"), [4.0, 12.0]);
+    assert!(p.resolve_cursor("grok-4.5-fast-high").is_some());
 }
 
 #[test]

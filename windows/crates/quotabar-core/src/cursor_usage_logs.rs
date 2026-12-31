@@ -335,7 +335,7 @@ fn saved_daily(home: &Path, since: NaiveDate, now: f64) -> Vec<serde_json::Value
         let t = row.tokens;
         let input = t.input + t.cache_write_5m + t.cache_read;
         let cost = (!row.cost_is_opaque_grok_bot)
-            .then(|| pricing.resolve(&row.model))
+            .then(|| pricing.resolve_cursor(&row.model))
             .flatten()
             .map(|rates| {
                 rates.cost_dollars_with_options(

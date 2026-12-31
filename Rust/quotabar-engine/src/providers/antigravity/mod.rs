@@ -5,7 +5,7 @@
 
 mod cli_usage;
 mod mapper;
-mod proto;
+pub mod proto;
 mod scanner;
 pub(crate) mod timing;
 mod timing_proto;
