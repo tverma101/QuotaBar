@@ -95,10 +95,7 @@ pub fn step_identity_timestamp(blob: &[u8]) -> Option<(StepIdentity, i64)> {
 /// Decode the token lanes of a primary ACP step whose timestamp and identity were already
 /// validated. This source is deliberately stricter than the generation decoder: duplicate or
 /// wrongly typed accounting fields reject the row rather than guessing a partial lane.
-pub fn primary_acp_step_event(
-    blob: &[u8],
-    timestamp_seconds: i64,
-) -> Option<GenerationEvent> {
+pub fn primary_acp_step_event(blob: &[u8], timestamp_seconds: i64) -> Option<GenerationEvent> {
     let usage = unique_bytes(9, blob)??;
     let count = |field| match unique_field(field, usage)? {
         Some(WireValue::Varint(value)) => i64::try_from(value).ok(),
@@ -278,11 +275,6 @@ pub fn generation_event_with_timestamp(
     })
 }
 
-/// Decode a generation event from its `gen_metadata.data` blob without a timestamp fallback.
-pub fn generation_event(blob: &[u8]) -> Option<GenerationEvent> {
-    generation_event_with_timestamp(blob, || None)
-}
-
 fn embedded_timestamp(wrapped: &[u8]) -> Option<i64> {
     let timing = bytes_field(9, wrapped)?;
     let wall = bytes_field(4, timing)?;
@@ -291,6 +283,7 @@ fn embedded_timestamp(wrapped: &[u8]) -> Option<i64> {
         .filter(|&v| v > 0)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn encode_varint(mut value: u64) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
@@ -307,10 +300,12 @@ pub fn encode_varint(mut value: u64) -> Vec<u8> {
     out
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn encode_key(field: u32, wire: u8) -> Vec<u8> {
     encode_varint(u64::from(field) << 3 | u64::from(wire))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn encode_bytes_field(field: u32, data: &[u8]) -> Vec<u8> {
     let mut out = encode_key(field, 2);
     out.extend(encode_varint(data.len() as u64));
@@ -318,12 +313,14 @@ pub fn encode_bytes_field(field: u32, data: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn encode_varint_field(field: u32, value: u64) -> Vec<u8> {
     let mut out = encode_key(field, 0);
     out.extend(encode_varint(value));
     out
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn encode_generation_blob(
     model: &str,
     system_prompt: u64,

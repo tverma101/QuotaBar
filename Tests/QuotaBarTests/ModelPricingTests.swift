@@ -53,6 +53,25 @@ final class ModelPricingTests: XCTestCase {
         }
     }
 
+    func testAliasRulesCoverLegacyEffortBracketAndRouterLabelForms() throws {
+        let supplement = #"""
+        {
+          "pricing": {
+            "claude-opus-5-5": {"input_per_million": 5, "output_per_million": 25},
+            "gemini-3.8-flash": {"input_per_million": 0.5, "output_per_million": 2}
+          },
+          "alias_rules": [
+            {"pattern": "^claude-opus-5[.-]5(?:-thinking)?(?:-(?:low|medium|high|xhigh|max))?$", "canonical": "claude-opus-5-5"},
+            {"pattern": "(?i)^Gemini 3[.]8 Flash(?: [(][^)]*[)])?$", "canonical": "gemini-3.8-flash"}
+          ]
+        }
+        """#
+        let pricing = try makePricing(supplementJSON: supplement)
+        XCTAssertEqual(pricing.resolve(model: "claude-opus-5.5-thinking-high")?.inputPerMillion, 5)
+        XCTAssertEqual(pricing.resolve(model: "Gemini 3.8 Flash")?.inputPerMillion, 0.5)
+        XCTAssertEqual(pricing.resolve(model: "Gemini 3.8 Flash (Auto Balanced)")?.inputPerMillion, 0.5)
+    }
+
     func testCursorGeminiRateDoesNotReplacePublicOpenRouterCacheWriteRate() throws {
         let supplement = #"""
         {
