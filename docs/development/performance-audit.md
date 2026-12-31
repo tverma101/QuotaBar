@@ -16,6 +16,7 @@ blocking work from the main actor, not as a measured speedup.
 | Scan queue (`HistoryScanQueue`) | Reading the scan mode, checking the archive backfill, claiming jobs, and finishing jobs all touched queue files (including JSON decode and the cross-process lock) on the main actor every wake. | A `HistoryScanQueueWorker` actor runs those queue operations off the main actor. |
 | File log sink (`LogFile`) | Every log line took a lock and ran `fstat`, write, and possible rotation on the caller's thread, including the main actor and the Rust log callback. `open()` also ran the launch trim synchronously. | The shared sink queues open, appends, and rotation on a serial utility queue so lines stay ordered and callers never wait on the disk. The app flushes at termination; the CLI and one-shot app modes flush before exit. See [logging.md](logging.md). Tests and explicit sinks keep synchronous writes. |
 | Log bursts (`LogFile`) | The asynchronous sink still took one `fstat` and one write per line, so a debug-level burst cost one syscall pair per line. | Queued lines collect in a buffer owned by the serial queue. A burst that fits under the cap is written with one `fstat` and one write; a burst that crosses the cap falls back to the single-line path so rotation stays byte-for-byte the same. |
+| Local usage API (`LocalUsageServer`) | `LocalUsageAPI.respond` built and encoded the JSON response on the main actor when a loopback request arrived. | The main actor now captures the Sendable request state and checks access; response building and JSON encoding run on a detached task, and delivery returns to the main actor. The head timeout marks the received head and cancels its timer once the full request head is parsed, so a slow JSON encode cannot lose the response. |
 
 ## What the audit found already healthy
 
@@ -44,9 +45,6 @@ blocking work from the main actor, not as a measured speedup.
 - Each provider completion in a multi-provider batch calls `rebuildRenderedSnapshots()` on the main
   actor (rendered snapshots, total spend, and widget data maps), so an 11-provider batch repeats
   that work 11 times. Coalescing it changes when partial results publish; measure it first.
-- The local HTTP API (`LocalUsageAPI.respond`) builds and encodes its response on the main actor
-  when `LocalUsageServer` routes a request. Request rates are normally low; move encoding off the
-  main actor only if polling shows up in profiles.
 - Cold and small-append Rust scan allocation (the scanner target still calls out cold and append
   scans in [scanner-performance.md](scanner-performance.md)).
 
