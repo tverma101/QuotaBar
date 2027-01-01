@@ -8,6 +8,7 @@ if ci_regular_markdown_only "${1-}" \
     windows \
     Rust/quotabar-engine \
     fixtures/customization \
+    fixtures/providers \
     Sources/QuotaBar/Resources/portable_layout.json \
     Sources/QuotaBar/Resources/pricing_litellm_snapshot.json \
     Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json \

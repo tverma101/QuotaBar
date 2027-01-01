@@ -43,7 +43,8 @@ struct HermesTokenCounts: Sendable, Equatable {
     var cacheWrite: Int
     var reasoning: Int
 
-    var total: Int { input + output + cacheRead + cacheWrite + reasoning }
+    // Hermes includes reasoning in output; this reference scanner must count it once.
+    var total: Int { input + output + cacheRead + cacheWrite }
 }
 
 /// One period's Hermes usage: token buckets, the sum of Hermes' per-session estimated cost, and the
@@ -579,7 +580,7 @@ struct HermesUsageScanner: Sendable {
 
     private static func tokenSumExpression(alias: String?) -> String {
         let prefix = alias.map { $0 + "." } ?? ""
-        return "(COALESCE(\(prefix)input_tokens,0) + COALESCE(\(prefix)output_tokens,0) + COALESCE(\(prefix)cache_read_tokens,0) + COALESCE(\(prefix)cache_write_tokens,0) + COALESCE(\(prefix)reasoning_tokens,0))"
+        return "(COALESCE(\(prefix)input_tokens,0) + COALESCE(\(prefix)output_tokens,0) + COALESCE(\(prefix)cache_read_tokens,0) + COALESCE(\(prefix)cache_write_tokens,0))"
     }
 
     private static func costCompletenessExpression(tokenExpression: String, costExpression: String) -> String {

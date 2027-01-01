@@ -9,6 +9,11 @@ import XCTest
 final class HermesUsageMapperTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_777_507_200)
 
+    func testReasoningIsAlreadyIncludedInOutputTokens() {
+        let counts = HermesTokenCounts(input: 1_000, output: 200, cacheRead: 8_000, cacheWrite: 100, reasoning: 50)
+        XCTAssertEqual(counts.total, 9_300)
+    }
+
     private func scan(models: [HermesModelUsage]) -> HermesUsageScan {
         let total = models.reduce(0) { $0 + $1.tokens }
         let cost = models.compactMap(\.costUSD).reduce(0, +)

@@ -233,6 +233,7 @@ fn forget_account_usage(instance_id: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     coord.revoke(instance_id);
+    quotabar_core::engine_bridge::cancel(instance_id);
     local_http_api::forget_provider(instance_id);
 }
 
@@ -1819,6 +1820,7 @@ pub fn run() {
             ensure_quotabar_user_config_file();
 
             let app_data_dir = app.path().app_data_dir().expect("no app data dir");
+            quotabar_core::engine_bridge::configure_once(&app_data_dir);
             #[cfg(target_os = "windows")]
             quotabar_core::model_pricing::enable_live_pricing(&app_data_dir);
             // `tauri dev` often has no packaged `resource_dir()` (returns Err) — do not panic;

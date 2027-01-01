@@ -9,7 +9,12 @@ pub fn redact_absolute_paths(text: &str) -> String {
     let path_re = PATH_RE.get_or_init(|| Regex::new(
         r#"(/(?:Users|home)/[^/"'<>|:*?\r\n]+/[^\s"')]*|/(?:Users|home|opt|private|var|tmp|Applications|mnt)/[^\s"')]+|\b[A-Za-z]:[\\/]+(?:(?i:users)[\\/]+[^\\/"'<>|:*?\r\n]+[\\/]+)?[^\s"')]*|\\\\[^\s"')]+)"#,
     ).expect("valid absolute path regex"));
-    path_re.replace_all(text, "[PATH]").into_owned()
+    path_re
+        .replace_all(
+            &quotabar_engine::redact::redact_quoted_absolute_paths(text),
+            "[PATH]",
+        )
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -39,6 +44,27 @@ mod tests {
         assert_eq!(
             redact_absolute_paths(r"open D:/work/test.log and \\server\share\file failed"),
             "open [PATH] and [PATH] failed"
+        );
+    }
+
+    #[test]
+    fn masks_quoted_profile_roots_without_leaking_the_last_name() {
+        for path in [
+            r"C:\Users\Fixture User",
+            r"C:\\Users\\Fixture User",
+            "c:/users/Fixture User",
+            "/home/Fixture User",
+            "/Users/Fixture User",
+            "/Users/Fixture O'Neil/My Documents/state.db",
+        ] {
+            assert_eq!(
+                redact_absolute_paths(&format!("open \"{path}\" failed")),
+                "open \"[PATH]\" failed"
+            );
+        }
+        assert_eq!(
+            redact_absolute_paths("open '/Users/Fixture User' failed"),
+            "open '[PATH]' failed"
         );
     }
 }

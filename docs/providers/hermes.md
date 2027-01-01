@@ -17,8 +17,8 @@ breakdown — which model used how many tokens — from Hermes' own attribution 
 usage reads "No data".
 
 The token counts come straight from Hermes' accounting (`input_tokens`, `output_tokens`,
-`cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`), so they include cached and reasoning
-tokens the way Hermes bills them. OpenCode-billed sessions appear on the OpenCode card, which reflects
+`cache_read_tokens`, `cache_write_tokens`). Hermes includes reasoning tokens in `output_tokens`,
+so QuotaBar counts them once. OpenCode-billed sessions appear on the OpenCode card, which reflects
 the account that paid for them; including them here as well would double count those tokens in Total
 Spend. The dollar figure is Hermes' own per-session estimate; tokens are always measured. Sessions whose `ended_at` is still empty are marked Partial on the provider row, in
 spend totals, their affected model breakdown rows, and Usage History until Hermes closes them. The
@@ -35,7 +35,8 @@ publishing a smaller subtotal.
 ## Where the data comes from
 
 Use Hermes as usual. QuotaBar reads Hermes' session database at `~/.hermes/state.db` (or
-`$HERMES_HOME/state.db` if you've set it) — the same SQLite store Hermes keeps its sessions, token
+`$HERMES_HOME/state.db` if you've set it). On Windows, QuotaBar first checks
+`%LOCALAPPDATA%\hermes\state.db` when there is no explicit `HERMES_HOME`. This is the SQLite store Hermes keeps its sessions, token
 counters, and billing metadata in. Read-only: QuotaBar never writes to it, and no data leaves your Mac.
 
 ## Troubleshooting

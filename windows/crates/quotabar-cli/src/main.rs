@@ -288,6 +288,9 @@ fn exit_unknown_plugin(id: &str) -> ! {
         // `[1]+ Stopped`, etc.) — same idea as the interactive dashboard.
         tui::ignore_sigtstp();
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+        if let Some(app_data) = cu_paths::app_data_dir() {
+            quotabar_core::engine_bridge::configure_once(&app_data);
+        }
         let plain = cli.plain;
 
         if cli.daemon && cli.command.is_some() {

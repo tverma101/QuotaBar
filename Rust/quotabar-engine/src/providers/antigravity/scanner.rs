@@ -1022,7 +1022,11 @@ mod tests {
     #[test]
     fn checkpoint_survives_a_worker_restart_and_observes_wal_edits_and_database_removal() {
         let dir = TempDir::new().unwrap();
-        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        let conversations = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("conversations");
         fs::create_dir_all(&conversations).unwrap();
         let database = conversations.join("session.db");
         let checkpoint_path = dir.path().join("engine-cache/antigravity.sqlite3");
@@ -1191,7 +1195,11 @@ mod tests {
     fn oversized_generation_projection_is_checkpointed_and_survives_restart() {
         AntigravityScanner::unload_caches();
         let dir = TempDir::new().unwrap();
-        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        let conversations = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("conversations");
         fs::create_dir_all(&conversations).unwrap();
         let database = conversations.join("session.db");
         let checkpoint_path = dir.path().join("usage-accounting/antigravity.sqlite3");
@@ -1255,7 +1263,11 @@ mod tests {
     fn changed_unreadable_database_uses_same_file_checkpoint_until_repaired() {
         AntigravityScanner::unload_caches();
         let dir = TempDir::new().unwrap();
-        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        let conversations = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("conversations");
         fs::create_dir_all(&conversations).unwrap();
         let database_a = conversations.join("a.db");
         let database_b = conversations.join("b.db");
@@ -1390,7 +1402,11 @@ mod tests {
     fn cached_fold_is_kept_when_source_changes_after_discovery_revision() {
         AntigravityScanner::unload_caches();
         let dir = TempDir::new().unwrap();
-        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        let conversations = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("conversations");
         fs::create_dir_all(&conversations).unwrap();
         let database = conversations.join("session.db");
         let checkpoint_path = dir.path().join("usage-accounting/antigravity.sqlite3");
@@ -1419,6 +1435,8 @@ mod tests {
             .unwrap();
         assert!(DatabaseRevision::read(&database).unwrap() != discovered);
 
+        // Require the saved checkpoint; parallel tests may clear the shared memory fold cache.
+        AntigravityScanner::unload_caches();
         let mut checkpoint = Checkpoint::open(checkpoint_path.clone());
         let reused = scanner.read_fold(
             &database,

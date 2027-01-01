@@ -39,6 +39,12 @@ Linux Desktop CI runs when the Windows and Linux app or its shared inputs change
 For local Rust changes in `windows/`, use `cargo test --locked -p quotabar-core -p quotabar-cli`.
 Use `--release` for optimized measurements or to match the CI profile.
 
+Shared-provider fixtures live under `fixtures/providers/`. Hermes uses a synthetic SQLite schema,
+a fixed clock, and hand-checked output. The Windows core integration suite also runs the retained
+Hermes plugin on that database and compares daily tokens and costs, including reasoning already
+included in output. Run it with `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --test engine_bridge_fixture`
+from the repository root. It uses temporary data folders and does not read a real Hermes account.
+
 Run `bun scripts/benchmark-reports.ts` in `windows/` to measure six History range changes,
 30 selections of one day's model details, and the first Token Speed chart. It measures the
 effect of reusing the History index, looking up the selected days directly, and building only

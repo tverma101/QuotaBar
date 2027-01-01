@@ -47,12 +47,11 @@ pub struct HermesTokenCounts {
 
 impl HermesTokenCounts {
     pub fn total(self) -> i64 {
+        // Hermes records reasoning as part of output_tokens. Keep it available as a breakdown
+        // without charging it again, matching the shared OpenCode gateway fold.
         adding_saturating(
-            adding_saturating(
-                adding_saturating(self.input, self.output),
-                adding_saturating(self.cache_read, self.cache_write),
-            ),
-            self.reasoning,
+            adding_saturating(self.input, self.output),
+            adding_saturating(self.cache_read, self.cache_write),
         )
     }
 }

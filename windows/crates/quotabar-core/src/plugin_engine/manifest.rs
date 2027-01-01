@@ -103,15 +103,19 @@ pub fn load_single_plugin(
 
     let entry_path = plugin_dir.join(&manifest.entry);
     let canonical_plugin_dir = plugin_dir.canonicalize()?;
-    let canonical_entry_path = entry_path.canonicalize()?;
-    if !canonical_entry_path.starts_with(&canonical_plugin_dir) {
-        return Err("plugin entry must remain within plugin directory".into());
-    }
-    if !canonical_entry_path.is_file() {
-        return Err("plugin entry must be a file".into());
-    }
-
-    let entry_script = std::fs::read_to_string(&canonical_entry_path)?;
+    // A provider the engine refreshes needs no script, only this manifest and its icon.
+    let entry_script = if !entry_path.exists() && crate::engine_bridge::serves(&manifest.id) {
+        String::new()
+    } else {
+        let canonical_entry_path = entry_path.canonicalize()?;
+        if !canonical_entry_path.starts_with(&canonical_plugin_dir) {
+            return Err("plugin entry must remain within plugin directory".into());
+        }
+        if !canonical_entry_path.is_file() {
+            return Err("plugin entry must be a file".into());
+        }
+        std::fs::read_to_string(&canonical_entry_path)?
+    };
 
     let icon_file_path = plugin_dir.join(&manifest.icon).canonicalize()?;
     if !icon_file_path.starts_with(&canonical_plugin_dir) {
