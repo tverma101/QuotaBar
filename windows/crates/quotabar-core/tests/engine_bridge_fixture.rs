@@ -240,6 +240,94 @@ fn hermes_refuses_an_extra_account() {
 
 #[test]
 #[serial]
+fn engine_history_is_deferred_until_the_caller_accepts_the_probe() {
+    app_data();
+    let saved = tempfile::tempdir().unwrap();
+    let data = saved.path().to_path_buf();
+    std::fs::write(
+        data.join("settings.json"),
+        r#"{"persistUsageHistory":true,"usageHistoryRetentionDays":0}"#,
+    )
+    .unwrap();
+    let home = hermes_home();
+    let database = rusqlite::Connection::open(home.path().join("state.db")).unwrap();
+    database
+        .execute_batch(include_str!(
+            "../../../../fixtures/providers/hermes/state.sql"
+        ))
+        .unwrap();
+    let started = chrono::Local::now().timestamp() - 60;
+    database
+        .execute(
+            "DELETE FROM sessions WHERE id NOT IN ('today','running','gateway')",
+            [],
+        )
+        .unwrap();
+    database.execute("UPDATE sessions SET started_at=?1, ended_at=CASE WHEN id='running' THEN NULL ELSE ?1+1 END", [started]).unwrap();
+    drop(database);
+    let account = ProviderAccountContext {
+        instance_id: "hermes".into(),
+        base_provider_id: "hermes".into(),
+        label: String::new(),
+        credential: None,
+        codex_home: None,
+        store_path: None,
+    };
+    for _ in 0..2 {
+        let (output, payloads) =
+            run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account.clone());
+        assert!(quotabar_core::limits_export::probe_error_message(&output).is_none());
+        assert_eq!(payloads.len(), 1);
+        assert!(!quotabar_core::usage_history::usage_history_db_path(&data).exists());
+        let payload: Value = serde_json::from_str(&payloads[0]).unwrap();
+        assert_eq!(payload["daily"][0]["totalTokens"], 9_900);
+        assert_eq!(payload["daily"][0]["costUsd"], 0.75);
+        assert_eq!(payload["daily"][0]["isPartial"], true);
+        // The gateway session is excluded, and collecting or discarding either result writes nothing.
+    }
+    let (_, payloads) = run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account);
+    assert!(quotabar_core::usage_daily::ingest_json(&data, "hermes", &payloads[0]).unwrap());
+    assert!(!quotabar_core::usage_daily::ingest_json(&data, "hermes", &payloads[0]).unwrap());
+    let rows = quotabar_core::usage_daily::list_all(&data).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].total_tokens, Some(9_900));
+    assert_eq!(rows[0].cost_usd, Some(0.75));
+    assert_eq!(rows[0].is_partial, Some(true));
+    assert_eq!(rows[0].token_count_saturated, Some(false));
+}
+
+#[test]
+#[serial]
+fn failed_engine_probes_never_return_history() {
+    let data = app_data();
+    let home = hermes_home();
+    let mut account = ProviderAccountContext {
+        instance_id: "hermes".into(),
+        base_provider_id: "hermes".into(),
+        label: String::new(),
+        credential: None,
+        codex_home: None,
+        store_path: None,
+    };
+    for corrupt in [false, true] {
+        if corrupt {
+            std::fs::write(home.path().join("state.db"), "not a database".repeat(100)).unwrap();
+        }
+        let (output, payloads) =
+            run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account.clone());
+        assert!(!error(&output).is_empty());
+        assert!(payloads.is_empty());
+    }
+    account.instance_id = "hermes:work".into();
+    account.label = "Work".into();
+    let (output, payloads) =
+        run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account);
+    assert!(error(&output).starts_with("Extra Hermes accounts"));
+    assert!(payloads.is_empty());
+}
+
+#[test]
+#[serial]
 fn an_engine_provider_loads_without_a_script() {
     app_data();
     let plugins = tempfile::tempdir().unwrap();

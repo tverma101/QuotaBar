@@ -4,6 +4,7 @@
 //! moves, and one refresh uses the engine or the plugin, never both.
 
 use crate::engine_host::EngineHost;
+use crate::plugin_engine::host_api::DeferredUsage;
 use crate::plugin_engine::manifest::LoadedPlugin;
 use crate::plugin_engine::runtime::{
     BarChartPoint, MetricLine, ModelSpendBreakdown, PluginOutput, ProgressFormat, UsageMeasurement,
@@ -22,6 +23,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
+
+mod history;
 
 /// Providers that may refresh in the engine on Windows.
 pub const PROVIDERS: &[&str] = &["hermes"];
@@ -136,13 +139,14 @@ impl Drop for InFlight {
     }
 }
 
-/// The engine's side of a probe. The Windows history-persistence adapter is added separately
-/// during provider cutover (#346); the opt-in does not persist daily rows yet.
+/// The engine's side of a probe. History returns through the caller's deferred buffer;
+/// only the caller's accepted publication may write it to the Windows history store.
 pub(crate) fn probe(
     plugin: &LoadedPlugin,
     instance_id: &str,
     display_name: &str,
     timeout: Duration,
+    deferred_usage: Option<DeferredUsage>,
 ) -> PluginOutput {
     let failed = |message: String| probe_fault_output(plugin, instance_id, display_name, message);
     let name = &plugin.manifest.name;
@@ -162,6 +166,24 @@ pub(crate) fn probe(
     // result as success, even if it has not classified the cancellation itself.
     if Instant::now() >= deadline {
         return failed(format!("probe timed out after {}s", timeout.as_secs()));
+    }
+    if let Some(usage) = deferred_usage {
+        let payload = match history::hermes_payload(&snapshot, display_name) {
+            Ok(payload) => payload,
+            Err(error) => {
+                log::error!("[engine:{instance_id}] history serialization failed: {error}");
+                return failed("Couldn't prepare usage history. Try refreshing again.".into());
+            }
+        };
+        if Instant::now() >= deadline {
+            return failed(format!("probe timed out after {}s", timeout.as_secs()));
+        }
+        if let Some(payload) = payload {
+            if let Err(message) = usage.borrow_mut().push(payload) {
+                log::error!("[engine:{instance_id}] history queue failed: {message}");
+                return failed("Usage history is too large to save. Try refreshing again.".into());
+            }
+        }
     }
     plugin_output(snapshot, instance_id, display_name, &plugin.icon_data_url)
 }

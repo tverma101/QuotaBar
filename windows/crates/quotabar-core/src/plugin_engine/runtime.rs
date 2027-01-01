@@ -288,7 +288,7 @@ fn run_probe_with_account_timeout(
         .map(|account| format!("{} ({})", plugin.manifest.name, account.label.trim()))
         .unwrap_or_else(|| plugin.manifest.name.clone());
     if crate::engine_bridge::serves(&plugin.manifest.id) {
-        return crate::engine_bridge::probe(plugin, &plugin_id, &display_name, timeout);
+        return crate::engine_bridge::probe(plugin, &plugin_id, &display_name, timeout, deferred_usage);
     }
     let runtime_error = || probe_fault_output(plugin, &plugin_id, &display_name, "runtime error".to_string());
     let timeout_message = format!("probe timed out after {}s", timeout.as_secs());
