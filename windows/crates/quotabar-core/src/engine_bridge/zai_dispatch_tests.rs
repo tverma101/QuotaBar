@@ -54,9 +54,12 @@ fn assert_base_history(output: &PluginOutput, payloads: &[String]) {
 #[test]
 #[serial]
 fn saved_aliases_and_warm_machine_history_stay_with_their_selected_accounts() {
-    assert_eq!(PROVIDERS, ["hermes"]);
+    assert_eq!(PROVIDERS, ["hermes", "openrouter"]);
     assert!(!serves("zai"));
     let accounts = Accounts::new();
+    // Cache admission requires settled filesystem revisions. Establish that state
+    // before proving an extra account cannot inherit a base account's warm cache.
+    std::thread::sleep(Duration::from_millis(2100));
     let base = accounts.save("zai", Some(BASE));
     let extra = accounts.save_credential(
         "zai:work",
@@ -110,6 +113,10 @@ fn saved_aliases_and_warm_machine_history_stay_with_their_selected_accounts() {
                 .unwrap();
             if account.instance_id == "zai" {
                 base_scanned = true;
+                assert!(
+                    accounts.path().join("scanner-cache/zcode-usage.json").is_file(),
+                    "the base cache must be warm before the next extra-account probe"
+                );
             } else if !base_scanned {
                 assert!(!accounts.path().join("scanner-cache").exists());
             }
@@ -129,10 +136,6 @@ fn saved_aliases_and_warm_machine_history_stay_with_their_selected_accounts() {
             (QUOTA_URL, BASE),
             (SUBSCRIPTION_URL, BASE),
         ],
-    );
-    assert!(
-        accounts.path().join("scanner-cache").exists(),
-        "base history must actually scan"
     );
     accounts.assert_unchanged();
 }

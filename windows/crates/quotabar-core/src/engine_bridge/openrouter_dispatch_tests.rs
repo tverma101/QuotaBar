@@ -175,7 +175,7 @@ fn assert_requests(requests: &[Request], keys: &[&str]) {
 #[test]
 #[serial]
 fn every_fixture_runs_through_saved_account_runtime_dispatch_twice() {
-    assert_eq!(PROVIDERS, ["hermes"]);
+    assert_eq!(PROVIDERS, ["hermes", "openrouter"]);
     assert!(!serves("openrouter"));
     let accounts = Accounts::new();
     let base = accounts.save("openrouter", Some(BASE_KEY));

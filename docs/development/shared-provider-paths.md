@@ -6,8 +6,9 @@ through the host: a process value wins over a supported directory setting saved 
 Secrets are not read from persisted environment settings.
 
 This matrix records the shared engine and the existing Windows implementation. It is a migration
-checklist; only Hermes can currently opt into engine refresh on Windows. Other providers keep their
-existing Windows implementations until their credential, history, and fixture work is complete.
+checklist; Hermes and OpenRouter can explicitly opt into engine refresh on Windows. Every provider
+still uses its plugin by default. Other providers keep their existing Windows implementations until
+their credential, history, and fixture work is complete.
 
 ## Root names
 
@@ -94,7 +95,8 @@ Removal, replacement, or a newly preferred primary credential rejects the late r
 before acceptance also rejects it. Debug output omits tokens, credential fingerprints and file paths.
 
 This prepares credential discovery only. Saved-account binding, identity-safe history publication
-and complete provider fixtures still block Cursor cutover; Hermes remains the sole engine opt-in.
+and complete provider fixtures still block Cursor cutover. The current engine opt-in supports Hermes
+and OpenRouter.
 
 Path tests use temporary homes and fake redirected known folders. They run Windows search branches
 on macOS and Linux as well as Windows, including conflicting editor/config files, missing explicit

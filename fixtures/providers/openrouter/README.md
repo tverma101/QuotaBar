@@ -9,7 +9,8 @@ The same files run in the engine tests and the Windows core tests. The latter al
 OpenRouter JavaScript plugin in QuickJS through its ordinary account-aware runtime and mock HTTP
 host. Both paths replay every case twice. The plugin uses base and extra account IDs, with synthetic
 saved keys; local credential discovery is disabled. No live probe runs both implementations.
-The fixtures do not enable OpenRouter engine refresh; Hermes remains the only engine opt-in.
+The fixtures do not change provider selection. Hermes and OpenRouter support explicit engine opt-in;
+all providers still use their plugins by default.
 
 Windows core tests also send every case twice through saved base and extra accounts, runtime
 dispatch, the bridge and an injected engine containing the real OpenRouter provider. Each account
@@ -47,7 +48,7 @@ Identity and icon are checked separately for both base and extra accounts.
 ## Existing legacy differences
 
 Three cases include a separate legacy expectation and an explanation. These describe existing
-behavior; they do not change the provider:
+behavior. Explicit engine opt-in accepts these choices:
 
 | Case | Engine | Retained Windows plugin | Decision |
 | --- | --- | --- | --- |
@@ -56,10 +57,17 @@ behavior; they do not change the provider:
 | numeric-plan | Numeric 1 maps to Free tier, matching macOS Foundation compatibility | Only a JSON boolean sets a plan | Keep the existing engine mapping |
 
 The retained plugin does not expose error categories. The comparison checks its exact error text
-and badge, while the engine's category is checked against the shared facts. These differences need
-an explicit decision if the Windows provider is later switched. Credential discovery, missing saved
-keys, cancellation and transport exceptions also have separate provider/account unit tests; this
-corpus and dispatch tests still do not qualify real HTTP transport or the entire cutover contract.
+and badge, while the engine's category is checked against the shared facts. Explicit opt-in also
+keeps the engine's friendly network error for transport failures and reports an unreadable saved
+configuration when no usable environment fallback exists. These improve diagnostics without
+changing measured usage or metric defaults.
+
+Credential discovery, missing saved keys, cancellation and transport exceptions have separate
+provider/account tests. A process-isolated rollout test uses the real global engine and HTTP client
+through a CONNECT-rejecting loopback proxy, then proves JavaScript rollback after restart against
+the same encrypted accounts. No live provider request is made. The synthetic corpus and local
+transport tests qualify explicit opt-in; live TLS/remote proxies, the default switch and plugin
+deletion remain separate cutover work.
 
 ## Run and update
 

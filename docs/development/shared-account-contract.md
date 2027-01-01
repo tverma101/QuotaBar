@@ -5,9 +5,9 @@ credentials for one refresh. Provider family selects the runtime; Windows instan
 select the card and saved history. Do not reinterpret Windows IDs such as `openrouter:work` as the
 engine's identity-checked Claude/Codex `@` card IDs.
 
-Every Windows provider still uses its plugin by default. Only Hermes can opt into engine refresh.
-The OpenRouter and Z.ai bindings below are preparation; they do not enable engine refresh for
-either provider.
+Every Windows provider still uses its plugin by default. Hermes and OpenRouter can explicitly opt
+into engine refresh with `QUOTABAR_ENGINE_PROVIDERS`. Z.ai remains gated. See the
+[rollout and rollback steps](rust-core.md#refreshing-a-windows-provider-in-the-engine).
 
 ## OpenRouter binding
 
@@ -15,7 +15,8 @@ The bridge checks that the supplied account has the requested instance and provi
 access token (or the existing session-key alias) becomes a typed, per-refresh
 `AccountCredentials::OpenRouterApiKey`. Its debug output is redacted; it is not serialized into
 `RefreshContext.config` or copied into process environment. Renaming the card changes its label,
-not its key.
+not its key. Each alias is trimmed before selection, so a blank access token cannot hide a usable
+session key in an older account store.
 
 A saved key is exclusive, for both base and extra accounts. Invalid, empty or cancelled explicit
 keys never retry through machine discovery. An extra account without a usable saved key fails with
@@ -27,9 +28,12 @@ This mapping uses the account context already loaded by the Windows caller. Exis
 storage and publication fences remain in Windows. Synthetic tests now cover OpenRouter's complete
 saved-account dispatch and acceptance path, including both account keys, errors, cancellation and
 the absence of local history. [Local transport tests](http-transport.md) cover the host's routing
-policy. Canonical descriptors and physical icons are prepared independently of runtime plugin assets;
-live endpoint behavior and remaining fixture differences still need qualification before cutover.
-The mapping is not a new account-store reader.
+policy. Canonical descriptors and physical icons work independently of runtime plugin assets.
+Process-isolated tests exercise the real global engine and HTTP client through a local rejecting
+proxy, then restart without the selection to prove JavaScript rollback against the same saved accounts.
+The explicit opt-in accepts the documented [fixture differences](../../fixtures/providers/openrouter/README.md#existing-legacy-differences).
+Live endpoint TLS and remote proxies remain unverified; default cutover and plugin deletion are
+separate work. The mapping is not a new account-store reader.
 
 ## Z.ai binding
 
@@ -88,8 +92,8 @@ engine cutovers.
 
 ## Provider matrix
 
-This table records the behavior that Windows engine refresh must preserve. Except for Hermes and
-the prepared OpenRouter and Z.ai bindings, these are requirements for later work, not implemented mappings.
+This table records the behavior that Windows engine refresh must preserve. Hermes, OpenRouter and
+the prepared Z.ai binding have implemented mappings; other rows are requirements for later work.
 All saved-account rotations must use the existing expected-credential update operation. A late
 refresh must not recreate a removed account or overwrite a replacement credential.
 
@@ -104,7 +108,7 @@ refresh must not recreate a removed account or overwrite a replacement credentia
 | Grok | Saved token, otherwise local auth file | Saved access/refresh token required | Saved account store including expiry, or matching file entry with conflict check | Machine CLI history base-only; plan cache account scoped |
 | Hermes | Local state DB | Reject extras | None | Machine-local base only; deferred rows saved after accepted publication |
 | OpenCode | Saved key, otherwise local DB/auth file | Saved key required; map Windows `opencode-go` family deliberately | Preserve the owning key store | DB/gateway history base-only; extras get only their key's live data |
-| OpenRouter | Saved key, otherwise config then environment | Prepared typed key binding; extras require a saved key | No writes or rotation | Live key/account totals; no machine-history migration |
+| OpenRouter | Saved key, otherwise config then environment | Typed key binding; extras require a saved key | No writes or rotation | Live key/account totals; no machine-history migration |
 | Z.ai | Saved key, otherwise config/environment | Prepared typed key binding; extras require a saved key | No writes or rotation | Prepared base-only ZCode history/entitlements; subscription cache keyed by API key |
 
 ## Configuration and host work still required
