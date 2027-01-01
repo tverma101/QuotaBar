@@ -189,8 +189,11 @@ fn keychain_permission_refusal_and_service_only_guards() {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(&store.gh_hosts_paths[0], "github.com:\n  user: octo\n").unwrap();
-        std::fs::set_permissions(&store.gh_hosts_paths[0], std::fs::Permissions::from_mode(0o000))
-            .unwrap();
+        std::fs::set_permissions(
+            &store.gh_hosts_paths[0],
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
         let h2 = Arc::new(TestKeychainHost::new(|_| {
             panic!("must not query service-only keychain when hosts.yml is unreadable")
         }));
@@ -203,8 +206,11 @@ fn keychain_permission_refusal_and_service_only_guards() {
                 INVALID_CREDENTIALS_MSG
             );
         });
-        std::fs::set_permissions(&store.gh_hosts_paths[0], std::fs::Permissions::from_mode(0o644))
-            .unwrap();
+        std::fs::set_permissions(
+            &store.gh_hosts_paths[0],
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
     }
 }
 
