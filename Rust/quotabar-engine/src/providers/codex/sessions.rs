@@ -6,6 +6,10 @@
 use super::archive_owners::retain_account_files;
 use super::event::Event;
 use super::rollout_parse::CodexLineParser;
+pub(crate) use super::service_tier::codex_service_tier_multiplier;
+use super::service_tier::dated_base_model;
+#[cfg(test)]
+use super::service_tier::GPT62_ULTRAFAST_PROMOTION_END;
 use crate::accounting::{
     day_key, DailyUsageAccumulator, DayZone, LogUsageScan, RowOptions, SAVED_TOTALS_LAYOUT,
 };
@@ -843,36 +847,6 @@ pub(crate) fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 
     }
 }
 
-/// GPT-6.2's promotional Ultrafast price ends when March 1, 2027 starts in Pacific time.
-const GPT62_ULTRAFAST_PROMOTION_END: f64 = 1_803_888_000.0;
-
-/// OpenAI publishes service-tier multipliers for the models that offer Ultrafast
-/// (https://developers.openai.com/api/docs/pricing); other models and unknown tiers stay standard.
-pub(crate) fn codex_service_tier_multiplier(
-    model: &str,
-    service_tier: Option<&str>,
-    timestamp: f64,
-) -> Option<f64> {
-    let base = dated_base_model(model);
-    let slug = base
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .next_back()
-        .unwrap_or(&base);
-    let ultrafast = match slug {
-        "gpt-6.1-sol" | "gpt-6-astra" => 6.0,
-        "gpt-6.2-sol" | "gpt-6.2-astra" if timestamp < GPT62_ULTRAFAST_PROMOTION_END => 3.0,
-        "gpt-6.2-sol" | "gpt-6.2-astra" => 6.0,
-        _ => return None,
-    };
-    match service_tier?.to_lowercase().as_str() {
-        "fast" | "priority" => Some(2.0),
-        "flex" | "batch" => Some(0.5),
-        "ultrafast" => Some(ultrafast),
-        _ => None,
-    }
-}
-
 fn codex_model_has_no_cache_discount(model: &str) -> bool {
     matches!(
         dated_base_model(model).as_str(),
@@ -894,38 +868,6 @@ fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
         "gpt-6-luna" => Some((0.2, 0.75, 0.02)),
         _ => None,
     }
-}
-
-fn dated_base_model(model: &str) -> String {
-    strip_dated_suffix(model, true)
-        .or_else(|| strip_dated_suffix(model, false))
-        .unwrap_or_else(|| model.to_string())
-}
-
-fn strip_dated_suffix(model: &str, separated: bool) -> Option<String> {
-    let bytes = model.as_bytes();
-    let suffix_len = if separated { 11 } else { 9 };
-    if bytes.len() < suffix_len {
-        return None;
-    }
-    let start = bytes.len() - suffix_len;
-    if bytes[start] != b'-' {
-        return None;
-    }
-    if separated {
-        for offset in 1..=10 {
-            if offset == 5 || offset == 8 {
-                if bytes[start + offset] != b'-' {
-                    return None;
-                }
-            } else if !bytes[start + offset].is_ascii_digit() {
-                return None;
-            }
-        }
-    } else if !(1..=8).all(|offset| bytes[start + offset].is_ascii_digit()) {
-        return None;
-    }
-    Some(model[..start].to_string())
 }
 
 /// Convenience for the provider: fold pi's scan beside native events.

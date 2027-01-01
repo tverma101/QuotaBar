@@ -14,6 +14,7 @@ pub mod reset_claim;
 pub mod rollout_parse;
 pub mod rollout_state;
 pub mod router;
+pub mod service_tier;
 pub mod sessions;
 
 pub use auth::{CodexAuth, CodexAuthError, CodexAuthState, CodexAuthStore, CodexTokens};

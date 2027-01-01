@@ -58,7 +58,9 @@ Costs are computed per usage event from input, cache, and output token buckets. 
 
 When a vendor serves a model free for a limited time, QuotaBar can still use its announced list price so the estimate shows what the usage is worth. Muse Ember 1.1 works this way: it is free through December 15, 2026, and every day is priced at the rate that applies afterwards. Expired discounts are removed instead. GPT-5.6 Sol's promotional price ended on November 21, 2026, so recalculated days show the list price, including earlier days that cost less at the time.
 
-Codex events for GPT-6.1 Sol, GPT-6.2 Sol, GPT-6 Astra, and GPT-6.2 Astra preserve their reported service tier: Fast is estimated at 2× standard, Flex and Batch at 0.5×, and Ultrafast at 6×. GPT-6.2 Ultrafast is 3× standard until OpenAI's promotional price ends on February 28, 2027. Unknown tiers and other models keep their standard or existing Codex priority pricing. The bundled LiteLLM snapshot carries GPT-6.1 Sol's published long-context tiers for offline use.
+On macOS and Windows, Codex events for GPT-6.1 Sol, GPT-6.2 Sol, GPT-6 Astra, and GPT-6.2 Astra preserve their reported service tier: Fast is estimated at 2× standard, Flex and Batch at 0.5×, and Ultrafast at 6×. GPT-6.2 Ultrafast is 3× standard until March 1, 2027 starts in Pacific time. Other models keep their standard or existing Codex priority pricing. The bundled LiteLLM snapshot carries GPT-6.1 Sol's published long-context tiers for offline use.
+
+A missing tier update keeps the previous setting. An explicit null, blank, unknown, or malformed tier clears the previous setting and leaves that event's dollars unknown while retaining measured tokens. A later valid update restores pricing. Nested thread settings take precedence over a top-level tier, including when the nested setting is invalid. Both native scanners use the same tier rules.
 
 ## Privacy
 

@@ -14,6 +14,7 @@ use super::event::Event;
 use super::quota_rollout::{Evidence, RolloutLimits};
 use super::raw_usage::RawUsage;
 use super::rollout_state::{ReplayGate, RolloutState};
+use super::service_tier::service_tier_update;
 use crate::scan::{LineError, LineParser};
 use crate::time::parse_iso8601;
 use memchr::memmem::Finder;
@@ -127,52 +128,6 @@ fn model_name_update(json: &Map<String, Value>) -> ModelNameUpdate {
         }
     }
     ModelNameUpdate::Absent
-}
-
-struct ServiceTierUpdate {
-    tier: Option<Arc<str>>,
-    is_valid: bool,
-}
-
-const KNOWN_TIERS: [&str; 8] = [
-    "auto",
-    "default",
-    "standard",
-    "priority",
-    "fast",
-    "flex",
-    "batch",
-    "ultrafast",
-];
-
-fn parsed_service_tier(raw: &Value) -> ServiceTierUpdate {
-    let Some(text) = raw.as_str() else {
-        return ServiceTierUpdate {
-            tier: None,
-            is_valid: false,
-        };
-    };
-    let tier = text.trim().to_lowercase();
-    let is_valid = KNOWN_TIERS.contains(&tier.as_str());
-    ServiceTierUpdate {
-        tier: (!tier.is_empty()).then(|| Arc::from(tier)),
-        is_valid,
-    }
-}
-
-fn service_tier_update(payload: &Map<String, Value>) -> Option<ServiceTierUpdate> {
-    if let Some(raw_settings) = payload.get("thread_settings") {
-        let Some(settings) = raw_settings.as_object() else {
-            return Some(ServiceTierUpdate {
-                tier: None,
-                is_valid: false,
-            });
-        };
-        if let Some(raw_tier) = settings.get("service_tier") {
-            return Some(parsed_service_tier(raw_tier));
-        }
-    }
-    payload.get("service_tier").map(parsed_service_tier)
 }
 
 fn has_non_null_value(value: Option<&Value>) -> bool {
