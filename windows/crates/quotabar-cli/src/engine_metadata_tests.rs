@@ -1,4 +1,4 @@
-//! Process-isolated opt-in: never alter the parent test runner's provider selection.
+//! Process-isolated provider selection: never alter the parent test runner's selection.
 use quotabar_core::paths::{CliPaths, ResourceDirResolution};
 use std::{fs, path::Path, process::Command};
 
@@ -20,21 +20,29 @@ fn cli_inventory_and_read_preserve_install_fallbacks_and_lazy_metadata() {
         }
     }
     let _cleanup = Cleanup(root.clone());
-    for selection in ["", "hermes,openrouter,zai"] {
-        let output = Command::new(std::env::current_exe().unwrap())
+    for (index, selection) in [Some(""), None, Some("hermes,openrouter,zai")]
+        .into_iter()
+        .enumerate()
+    {
+        let case_root = root.join(format!("case-{index}"));
+        fs::create_dir_all(&case_root).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--exact",
                 "engine_metadata_tests::isolated_metadata_cases",
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .current_dir(&root)
-            .env("QUOTABAR_METADATA_TEST_ROOT", &root)
-            .env("QUOTABAR_ENGINE_PROVIDERS", selection)
-            .env("HERMES_HOME", root.join("hermes-home"))
-            .env_remove("QUOTABAR_PLUGINS_DIR")
-            .output()
-            .unwrap();
+            .current_dir(&case_root)
+            .env("QUOTABAR_METADATA_TEST_ROOT", &case_root)
+            .env("HERMES_HOME", case_root.join("hermes-home"))
+            .env_remove("QUOTABAR_PLUGINS_DIR");
+        match selection {
+            Some(value) => command.env("QUOTABAR_ENGINE_PROVIDERS", value),
+            None => command.env_remove("QUOTABAR_ENGINE_PROVIDERS"),
+        };
+        let output = command.output().unwrap();
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -75,10 +83,8 @@ fn isolated_metadata_cases() {
         return;
     };
     let root = Path::new(&root);
-    if std::env::var("QUOTABAR_ENGINE_PROVIDERS")
-        .unwrap()
-        .is_empty()
-    {
+    let selection = std::env::var("QUOTABAR_ENGINE_PROVIDERS").ok();
+    if selection.as_deref() == Some("") {
         assert!(
             quotabar_core::plugin_engine::engine_metadata::selected_ids()
                 .next()
@@ -88,6 +94,23 @@ fn isolated_metadata_cases() {
         quotabar_core::plugin_engine::engine_metadata::supplement(root, &mut plugins);
         assert!(plugins.is_empty());
         assert!(fs::read_dir(root).unwrap().next().is_none());
+        println!("metadata cases completed");
+        return;
+    }
+    if selection.is_none() {
+        assert_eq!(
+            quotabar_core::plugin_engine::engine_metadata::selected_ids().collect::<Vec<_>>(),
+            ["hermes"]
+        );
+        let app_data = root.join("default-inventory");
+        fs::create_dir_all(&app_data).unwrap();
+        let mut plugins = Vec::new();
+        quotabar_core::plugin_engine::engine_metadata::supplement(&app_data, &mut plugins);
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(plugins[0].manifest.id, "hermes");
+        assert!(plugins[0].entry_script.is_empty());
+        assert!(plugins[0].icon_file_path.is_file());
+        assert!(!app_data.join("plugins").exists());
         println!("metadata cases completed");
         return;
     }

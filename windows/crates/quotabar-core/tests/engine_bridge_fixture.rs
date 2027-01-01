@@ -1,5 +1,5 @@
 //! Runs Hermes in the shared engine the way the app and CLI do, on synthetic history.
-//! This file is its own process, so it can set the opt-in and the engine's paths.
+//! This file is its own process, so it can set the engine selection and the engine's paths.
 
 use quotabar_core::engine_bridge;
 use quotabar_core::plugin_engine::manifest::{
@@ -133,7 +133,8 @@ fn shared_and_legacy_hermes_report_the_same_daily_tokens_and_costs() {
         legacy.entry_script, original,
         "the legacy clock must be frozen"
     );
-    // All tests in this process are serial. Restore the opt-in even if the comparison fails.
+    // All tests in this process are serial. Override the default selection so only the plugin runs,
+    // then restore it even if the comparison fails.
     struct RestoreSetting(String);
     impl Drop for RestoreSetting {
         fn drop(&mut self) {
@@ -141,7 +142,7 @@ fn shared_and_legacy_hermes_report_the_same_daily_tokens_and_costs() {
         }
     }
     let _restore = RestoreSetting(std::env::var(engine_bridge::PROVIDERS_ENV).unwrap());
-    unsafe { std::env::remove_var(engine_bridge::PROVIDERS_ENV) };
+    unsafe { std::env::set_var(engine_bridge::PROVIDERS_ENV, "") };
     let account = ProviderAccountContext {
         instance_id: "hermes".into(),
         base_provider_id: "hermes".into(),

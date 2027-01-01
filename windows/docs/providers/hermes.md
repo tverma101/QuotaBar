@@ -7,3 +7,7 @@ Tokens include input, output and cache reads/writes. Hermes already counts reaso
 With Save History enabled, the desktop app and CLI retain daily usage after accepting a successful refresh. Saved
 days keep their price coverage and active-session qualifications, so unfinished usage stays marked
 as a lower bound. Disabling Save History prevents new writes; retention and Clear History apply.
+
+Hermes refreshes through the shared Rust engine by default. To return to the bundled plugin for
+rollback, set `QUOTABAR_ENGINE_PROVIDERS` to a value without `hermes` (for example `openrouter`, or
+an empty value), then fully quit and restart QuotaBar. Saved data and settings are unchanged.

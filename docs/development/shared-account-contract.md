@@ -5,8 +5,9 @@ credentials for one refresh. Provider family selects the runtime; Windows instan
 select the card and saved history. Do not reinterpret Windows IDs such as `openrouter:work` as the
 engine's identity-checked Claude/Codex `@` card IDs.
 
-Every Windows provider still uses its plugin by default. Hermes and OpenRouter can explicitly opt
-into engine refresh with `QUOTABAR_ENGINE_PROVIDERS`. Z.ai remains gated. See the
+Hermes refreshes in the shared Windows engine by default. `QUOTABAR_ENGINE_PROVIDERS` overrides
+the selection: it opts OpenRouter in, and listing a subset (or an empty value) rolls Hermes back to
+its retained plugin. Z.ai remains gated. See the
 [rollout and rollback steps](rust-core.md#refreshing-a-windows-provider-in-the-engine).
 
 ## OpenRouter binding

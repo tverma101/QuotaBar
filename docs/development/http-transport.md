@@ -30,5 +30,6 @@ The tests use synthetic credentials and local listeners. They do not qualify liv
 endpoints, remote proxy connectivity or TLS certificates. OpenRouter also has a process-isolated
 runtime test using the production global engine and real HTTP client against a local proxy that
 rejects CONNECT. It verifies failure routing, saved-account retention and restart rollback without
-opening TLS or contacting OpenRouter. Hermes and OpenRouter support explicit engine opt-in;
-providers still use their plugins by default.
+opening TLS or contacting OpenRouter. Hermes refreshes in the shared engine by default on Windows,
+OpenRouter supports explicit engine opt-in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the selection;
+other providers still use their plugins by default.

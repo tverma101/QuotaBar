@@ -19,11 +19,21 @@ fn hermes() -> LoadedPlugin {
 }
 
 #[test]
-fn only_listed_providers_that_are_asked_for_use_the_engine() {
+fn default_and_explicit_selection_choose_engine_providers() {
+    assert_eq!(DEFAULT_PROVIDERS, ["hermes"]);
     assert!(selects("hermes", "hermes"));
     assert!(selects(" cursor , hermes ", "hermes"));
     assert!(!selects("", "hermes"));
     assert!(!selects("cursor", "cursor"));
+    assert!(serves_setting(None, "hermes"));
+    assert!(!serves_setting(None, "openrouter"));
+    assert!(!serves_setting(None, "zai"));
+    assert!(serves_setting(Some("openrouter"), "openrouter"));
+    assert!(!serves_setting(Some("openrouter"), "hermes"));
+    assert!(!serves_setting(Some(""), "hermes"));
+    assert!(serves_setting(Some("hermes,openrouter"), "hermes"));
+    assert!(serves_setting(Some("hermes,openrouter"), "openrouter"));
+    assert!(!serves_setting(Some("zai"), "zai"));
     for id in PROVIDERS {
         assert!(Engine::global().provider(id).is_some(), "{id}");
         assert!(!crate::google_terms::is_antigravity_plugin(id), "{id}");
