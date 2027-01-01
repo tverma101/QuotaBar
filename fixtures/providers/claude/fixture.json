@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provider": "claude",
+  "displayName": "Claude",
+  "description": "Empty Claude configuration directories produce no usage or credential reads.",
+  "categories": [
+    "empty"
+  ],
+  "now": 1784115000,
+  "homeEnv": "CLAUDE_CONFIG_DIR",
+  "inputs": [],
+  "expected": "expected.json"
+}

@@ -1,8 +1,13 @@
 //! Daily token rows ingested from native local CLI log scanners. Same SQLite DB as usage history.
+//!
+//! This is a thin SQLite adapter: day-key normalization, retention cutoffs, model breakdown
+//! validation, and daily merge semantics live in `quotabar_engine::accounting` (`history`).
+//! The SQL projection is an indexed read optimization; `usage_daily::parity_tests` proves it
+//! matches the shared engine `canonicalize_history_rows` fixture.
 
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::usage_history::{
@@ -10,10 +15,11 @@ use crate::usage_history::{
     usage_history_retention_days,
 };
 
-mod ingest;
 #[cfg(test)]
 mod model_tests;
 mod models;
+#[cfg(test)]
+mod parity_tests;
 pub use models::DailyModel;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -55,11 +61,15 @@ pub struct RawUsageDailyRow {
 impl From<UsageDailyRow> for RawUsageDailyRow {
     fn from(row: UsageDailyRow) -> Self {
         Self {
-            instance_id: row.instance_id, day_key: row.day_key, display_name: row.display_name,
+            instance_id: row.instance_id,
+            day_key: row.day_key,
+            display_name: row.display_name,
             total_tokens: row.total_tokens.map(|n| n.to_string()),
             input_tokens: row.input_tokens.map(|n| n.to_string()),
             output_tokens: row.output_tokens.map(|n| n.to_string()),
-            cost_usd: row.cost_usd, cost_incomplete: row.cost_incomplete, source: row.source,
+            cost_usd: row.cost_usd,
+            cost_incomplete: row.cost_incomplete,
+            source: row.source,
             ingested_at_ms: row.ingested_at_ms.to_string(),
         }
     }
@@ -92,36 +102,13 @@ struct DailyEntry {
     legacy_cost_usd: Option<f64>,
     total_cost: Option<f64>,
     #[serde(default)]
+    cost_incomplete: Option<bool>,
+    #[serde(default)]
     models: serde_json::Value,
 }
 
 fn normalize_day_key(raw: &str) -> Option<String> {
-    use chrono::{DateTime, NaiveDate, NaiveDateTime};
-    let s = raw.trim();
-    // Accept complete, explicit calendar dates rather than collecting unrelated
-    // digits from a malformed plugin result. Keep legacy compact/slash dates.
-    for format in ["%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"] {
-        if let Ok(date) = NaiveDate::parse_from_str(s, format)
-            && date.format(format).to_string() == s
-        {
-            return Some(date.format("%Y-%m-%d").to_string());
-        }
-    }
-
-    // Timestamp-shaped daily input retains its written calendar day, as before.
-    // Validate the whole timestamp and use a checked UTF-8 slice for the prefix.
-    let prefix = s.get(..10)?;
-    let date = NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()?;
-    if date.format("%Y-%m-%d").to_string() != prefix {
-        return None;
-    }
-    let valid_timestamp = DateTime::parse_from_rfc3339(s)
-        .is_ok_and(|timestamp| timestamp.date_naive() == date)
-        || ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"]
-            .iter()
-            .any(|format| NaiveDateTime::parse_from_str(s, format)
-                .is_ok_and(|timestamp| timestamp.date() == date));
-    valid_timestamp.then(|| prefix.to_string())
+    quotabar_engine::accounting::normalize_history_day_key(raw)
 }
 
 fn entry_cost(entry: &DailyEntry) -> Option<f64> {
@@ -176,8 +163,22 @@ pub fn ingest_json(
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0);
 
-    let tx = conn.transaction()?;
-    let mut stmt = tx.prepare(&ingest::UPSERT)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut read = tx.prepare_cached(
+        "SELECT display_name, total_tokens, input_tokens, output_tokens, cost_usd, source,
+                ingested_at_ms, models_json, cost_incomplete
+         FROM usage_daily WHERE instance_id = ?1 AND day_key = ?2",
+    )?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO usage_daily (instance_id, day_key, display_name, total_tokens, input_tokens,
+            output_tokens, cost_usd, source, ingested_at_ms, models_json, cost_incomplete)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    let mut update = tx.prepare_cached(
+        "UPDATE usage_daily SET display_name = ?1, total_tokens = ?2, input_tokens = ?3,
+            output_tokens = ?4, cost_usd = ?5, source = ?6, ingested_at_ms = ?7,
+            models_json = ?8, cost_incomplete = ?9 WHERE instance_id = ?10 AND day_key = ?11",
+    )?;
     let mut changed = false;
     for entry in &payload.daily {
         let Some(day_key) = normalize_day_key(&entry.date) else {
@@ -187,7 +188,8 @@ pub fn ingest_json(
             continue;
         }
         let detail = models::validated(&entry.models, entry.total_tokens);
-        let incomplete = detail.iter().any(|model| model.cost_incomplete);
+        let incomplete = entry.cost_incomplete.unwrap_or(false)
+            || detail.iter().any(|model| model.cost_incomplete);
         let json = if detail.is_empty() {
             None
         } else {
@@ -196,21 +198,72 @@ pub fn ingest_json(
                     .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?,
             )
         };
-        changed |= stmt.execute(params![
-            instance_id,
-            day_key,
-            display_name,
-            entry.total_tokens,
-            entry.input_tokens,
-            entry.output_tokens,
-            entry_cost(entry),
-            source,
-            now_ms,
-            json,
-            incomplete,
-        ])? > 0;
+        let existing = read
+            .query_row(params![instance_id, day_key], |row| {
+                Ok(quotabar_engine::accounting::HistoryDailyObservation {
+                    display_name: row.get(0)?,
+                    total_tokens: row.get(1)?,
+                    input_tokens: row.get(2)?,
+                    output_tokens: row.get(3)?,
+                    cost_usd: row.get(4)?,
+                    source: row.get(5)?,
+                    ingested_at_ms: row.get(6)?,
+                    models_json: row.get(7)?,
+                    cost_incomplete: row.get(8)?,
+                })
+            })
+            .optional()?;
+        let incoming = quotabar_engine::accounting::HistoryDailyObservation {
+            display_name: display_name.clone(),
+            total_tokens: entry.total_tokens,
+            input_tokens: entry.input_tokens,
+            output_tokens: entry.output_tokens,
+            cost_usd: entry_cost(entry),
+            source: source.clone(),
+            ingested_at_ms: now_ms,
+            models_json: json,
+            cost_incomplete: incomplete,
+        };
+        let merged =
+            quotabar_engine::accounting::merge_daily_observation(existing.as_ref(), &incoming);
+        if !merged.changed {
+            continue;
+        }
+        let row = merged.row;
+        if existing.is_some() {
+            update.execute(params![
+                row.display_name,
+                row.total_tokens,
+                row.input_tokens,
+                row.output_tokens,
+                row.cost_usd,
+                row.source,
+                row.ingested_at_ms,
+                row.models_json,
+                row.cost_incomplete,
+                instance_id,
+                day_key,
+            ])?;
+        } else {
+            insert.execute(params![
+                instance_id,
+                day_key,
+                row.display_name,
+                row.total_tokens,
+                row.input_tokens,
+                row.output_tokens,
+                row.cost_usd,
+                row.source,
+                row.ingested_at_ms,
+                row.models_json,
+                row.cost_incomplete,
+            ])?;
+        }
+        changed = true;
     }
-    drop(stmt);
+    drop(read);
+    drop(insert);
+    drop(update);
     tx.commit()?;
     Ok(changed)
 }
@@ -227,7 +280,9 @@ pub fn list_recent(
 // Keep original rows intact. For a given day choose one coherent measured observation, not
 // an addition of overlapping aggregates. A disagreement cannot establish the union of receipts;
 // the largest measured observation is a lower bound, and retains its original split and cost.
-const CANONICAL_DAILY_CTE: &str = r"
+static CANONICAL_DAILY_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        r"
 WITH antigravity_local AS (
     SELECT * FROM usage_daily
     WHERE instance_id IN ('antigravity', 'antigravity-cli')
@@ -253,7 +308,7 @@ WITH antigravity_local AS (
 ), projected_daily AS (
     SELECT 'antigravity' AS instance_id, a.day_key, 'Antigravity' AS display_name,
            a.total_tokens, a.input_tokens, a.output_tokens, a.cost_usd,
-           CASE WHEN a.differs THEN 'antigravity_legacy_overlap' ELSE a.source END AS source,
+           CASE WHEN a.differs THEN '{overlap}' ELSE a.source END AS source,
            a.ingested_at_ms, a.cost_incomplete, a.models_json
     FROM ranked_antigravity a WHERE a.rank = 1
     UNION ALL
@@ -266,7 +321,10 @@ WITH antigravity_local AS (
            OR substr(instance_id, 1, 12) = 'antigravity:'
        )))
 )
-";
+",
+        overlap = quotabar_engine::accounting::ANTIGRAVITY_LEGACY_OVERLAP_SOURCE
+    )
+});
 
 const DAILY_COLUMNS: &str = "instance_id, day_key, display_name, total_tokens, input_tokens,
                              output_tokens, cost_usd, source, ingested_at_ms";
@@ -281,11 +339,12 @@ pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<
     let conn = Connection::open(&path)?;
     init_schema(&conn)?;
     let sql = format!(
-        "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, NULL
+        "{} SELECT {DAILY_COLUMNS}, cost_incomplete, NULL
          FROM projected_daily WHERE day_key IN (
              SELECT DISTINCT day_key FROM projected_daily ORDER BY day_key DESC LIMIT ?1
          )
          ORDER BY day_key DESC, instance_id ASC",
+        CANONICAL_DAILY_CTE.as_str(),
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([days], map_daily_row)?;
@@ -331,7 +390,9 @@ pub fn list_all_raw(app_data_dir: &Path) -> rusqlite::Result<Vec<RawUsageDailyRo
 }
 
 fn read_raw_rows(conn: &Connection) -> rusqlite::Result<Vec<RawUsageDailyRow>> {
-    let sql = format!("SELECT {DAILY_COLUMNS}, cost_incomplete, NULL FROM usage_daily ORDER BY day_key DESC, instance_id ASC");
+    let sql = format!(
+        "SELECT {DAILY_COLUMNS}, cost_incomplete, NULL FROM usage_daily ORDER BY day_key DESC, instance_id ASC"
+    );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([], |row| map_daily_row(row).map(RawUsageDailyRow::from))?;
     rows.collect()
@@ -341,14 +402,20 @@ fn read_raw_rows(conn: &Connection) -> rusqlite::Result<Vec<RawUsageDailyRow>> {
 pub fn list_all_export(app_data_dir: &Path) -> rusqlite::Result<UsageDailyExport> {
     let path = usage_history_db_path(app_data_dir);
     if !path.exists() {
-        return Ok(UsageDailyExport { projected: vec![], original: vec![] });
+        return Ok(UsageDailyExport {
+            projected: vec![],
+            original: vec![],
+        });
     }
     let mut conn = Connection::open(&path)?;
     init_schema(&conn)?;
     let tx = conn.transaction()?;
     let mut projected = {
-        let sql = format!("{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, models_json
-                          FROM projected_daily ORDER BY day_key DESC, instance_id ASC");
+        let sql = format!(
+            "{} SELECT {DAILY_COLUMNS}, cost_incomplete, models_json
+                          FROM projected_daily ORDER BY day_key DESC, instance_id ASC",
+            CANONICAL_DAILY_CTE.as_str()
+        );
         let mut stmt = tx.prepare_cached(&sql)?;
         let rows = stmt.query_map([], map_daily_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -356,7 +423,10 @@ pub fn list_all_export(app_data_dir: &Path) -> rusqlite::Result<UsageDailyExport
     let original = read_raw_rows(&tx)?;
     tx.commit()?;
     resolve_freebuff_names(app_data_dir, &mut projected);
-    Ok(UsageDailyExport { projected, original })
+    Ok(UsageDailyExport {
+        projected,
+        original,
+    })
 }
 
 fn list_rows(
@@ -373,11 +443,16 @@ fn list_rows(
     let mut out = Vec::new();
     if let Some(id) = instance_id {
         // The retired base CLI ID remains a compatibility alias.
-        let id = if id == "antigravity-cli" { "antigravity" } else { id };
+        let id = if id == "antigravity-cli" {
+            "antigravity"
+        } else {
+            id
+        };
         let sql = format!(
-            "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, 0, NULL
+            "{} SELECT {DAILY_COLUMNS}, 0, NULL
              FROM projected_daily WHERE instance_id = ?1
              ORDER BY day_key DESC LIMIT ?2",
+            CANONICAL_DAILY_CTE.as_str(),
         );
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![id, limit], map_daily_row)?;
@@ -393,8 +468,9 @@ fn list_rows(
             "0, NULL"
         };
         let sql = format!(
-            "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, {detail}
+            "{} SELECT {DAILY_COLUMNS}, {detail}
              FROM projected_daily ORDER BY day_key DESC, instance_id ASC LIMIT ?1",
+            CANONICAL_DAILY_CTE.as_str(),
         );
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map([limit], map_daily_row)?;
@@ -480,7 +556,12 @@ mod tests {
             assert_eq!(differing.source, "antigravity_legacy_overlap");
             assert_eq!(all[4].total_tokens, Some(99));
             assert_eq!(list_recent(dir.path(), 1, None).unwrap().len(), 1);
-            assert_eq!(list_recent(dir.path(), 50, Some("antigravity-cli")).unwrap().len(), 3);
+            assert_eq!(
+                list_recent(dir.path(), 50, Some("antigravity-cli"))
+                    .unwrap()
+                    .len(),
+                3
+            );
             assert_eq!(list_recent_days(dir.path(), 1).unwrap().len(), 3);
             let exported = list_all_export(dir.path()).unwrap();
             assert_eq!(exported.projected.len(), all.len());
@@ -488,8 +569,14 @@ mod tests {
             let raw = exported.original;
             assert_eq!(raw.len(), 9);
             assert!(raw.iter().any(|row| row.instance_id == "antigravity:work"));
-            assert!(raw.iter().any(|row| row.instance_id == "antigravity-cli" && row.day_key == "2026-12-29"));
-            assert!(raw.iter().any(|row| row.instance_id == "antigravity-cli:other" && row.source == "other"));
+            assert!(
+                raw.iter()
+                    .any(|row| row.instance_id == "antigravity-cli" && row.day_key == "2026-12-29")
+            );
+            assert!(
+                raw.iter()
+                    .any(|row| row.instance_id == "antigravity-cli:other" && row.source == "other")
+            );
         }
     }
 
@@ -561,15 +648,21 @@ mod tests {
         ]}"#;
         ingest_json(dir.path(), "fixture", payload).unwrap();
         let rows = list_all(dir.path()).unwrap();
-        let dates_and_tokens: Vec<_> = rows.iter().map(|r| (r.day_key.as_str(), r.total_tokens)).collect();
-        assert_eq!(dates_and_tokens, [
-            ("2026-03-04", Some(60)),
-            ("2026-03-03", Some(50)),
-            ("2026-03-02", Some(40)),
-            ("2026-03-01", Some(30)),
-            ("2024-12-31", Some(20)),
-            ("2024-02-29", Some(10)),
-        ]);
+        let dates_and_tokens: Vec<_> = rows
+            .iter()
+            .map(|r| (r.day_key.as_str(), r.total_tokens))
+            .collect();
+        assert_eq!(
+            dates_and_tokens,
+            [
+                ("2026-03-04", Some(60)),
+                ("2026-03-03", Some(50)),
+                ("2026-03-02", Some(40)),
+                ("2026-03-01", Some(30)),
+                ("2024-12-31", Some(20)),
+                ("2024-02-29", Some(10)),
+            ]
+        );
     }
 
     #[test]
@@ -642,7 +735,10 @@ mod tests {
 
     #[test]
     fn day_key_normalization_rejects_malformed_without_panicking() {
-        assert_eq!(normalize_day_key(" 2026-05-01T12:00:00Z "), Some("2026-05-01".into()));
+        assert_eq!(
+            normalize_day_key(" 2026-05-01T12:00:00Z "),
+            Some("2026-05-01".into())
+        );
         assert_eq!(normalize_day_key("20260502"), Some("2026-05-02".into()));
         // Byte 10 falls inside the two-byte 'é'; slicing without the ASCII
         // check used to panic while parsing a plugin date.
@@ -882,7 +978,8 @@ mod tests {
         let estimated = r#"{"source":"cursor_events","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
         let unpriced_csv = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":900,"inputTokens":500,"outputTokens":400}]}"#;
         let billed = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":900,"inputTokens":500,"outputTokens":400,"costUsd":0.0}]}"#;
-        let transcripts = r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":4000}]}"#;
+        let transcripts =
+            r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":4000}]}"#;
         ingest_json(dir.path(), "cursor", estimated).unwrap();
         ingest_json(dir.path(), "cursor", unpriced_csv).unwrap();
         let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
@@ -903,7 +1000,27 @@ mod tests {
         assert_eq!(rows[0].source, "cursor_events");
         assert_eq!(rows[0].cost_usd, Some(2.5));
         ingest_json(dir.path(), "cursor", transcripts).unwrap();
-        assert_eq!(list_recent(dir.path(), 10, Some("cursor")).unwrap()[0].source, "cursor_events");
+        assert_eq!(
+            list_recent(dir.path(), 10, Some("cursor")).unwrap()[0].source,
+            "cursor_events"
+        );
+    }
+
+    #[test]
+    fn daily_cost_incomplete_flag_is_persisted_and_merged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let incomplete = r#"{"daily":[{"date":"2026-05-01","totalTokens":100,"costIncomplete":true}]}"#;
+        ingest_json(dir.path(), "claude", incomplete).unwrap();
+        let rows = list_all(dir.path()).unwrap();
+        assert!(rows[0].cost_incomplete);
+
+        let complete = r#"{"daily":[{"date":"2026-05-01","totalTokens":150,"inputTokens":60,"outputTokens":90,"costUsd":2.0}]}"#;
+        ingest_json(dir.path(), "claude", complete).unwrap();
+        let rows = list_all(dir.path()).unwrap();
+        assert!(!rows[0].cost_incomplete);
+        assert_eq!(rows[0].input_tokens, Some(60));
+        assert_eq!(rows[0].output_tokens, Some(90));
     }
 
     #[test]
@@ -919,5 +1036,4 @@ mod tests {
         assert_eq!(rows[0].cost_usd, Some(1.5));
         assert_eq!(rows[0].total_tokens, Some(1000));
     }
-
 }

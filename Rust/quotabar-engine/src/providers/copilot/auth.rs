@@ -15,6 +15,7 @@ pub const GH_KEYCHAIN_SERVICE: &str = "gh:github.com";
 
 pub const NOT_LOGGED_IN_MSG: &str =
     "Sign in to GitHub Copilot in your editor, or run gh auth login, and try again.";
+pub const MISSING_ACCOUNT_TOKEN_MSG: &str = "Add a GitHub token for this Copilot account.";
 pub const CREDENTIAL_PERMISSION_MSG: &str =
     "macOS needs permission to read your Copilot Keychain item. Refresh to be asked once, then choose Always Allow.";
 pub const CREDENTIALS_UNREADABLE_MSG: &str =
@@ -67,12 +68,80 @@ pub struct CopilotAuthStore {
     pub gh_hosts_path: PathBuf,
 }
 
+fn expand_for(home: &Path, raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if raw == "~" {
+        return home.to_path_buf();
+    }
+    match raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(raw),
+    }
+}
+
+fn env_text(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    env(name)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Editor and GitHub CLI credential paths on one platform. Windows checks `%LOCALAPPDATA%`'s
+/// `github-copilot` folder first, then `~/.config/github-copilot`; GitHub CLI prefers
+/// `GH_CONFIG_DIR`, then Roaming AppData `GitHub CLI`, then `~/.config/gh`.
+pub fn live_paths_for(
+    platform: paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&Path>,
+    known_local: Option<&Path>,
+) -> (PathBuf, PathBuf, PathBuf) {
+    let (apps, hosts) = if platform == paths::Platform::Windows {
+        let local_root =
+            paths::local_app_data_for(platform, home, env, known_local).join("github-copilot");
+        let fallback_root = home.join(".config/github-copilot");
+        let root =
+            if local_root.join("apps.json").exists() || local_root.join("hosts.json").exists() {
+                local_root
+            } else {
+                fallback_root
+            };
+        (root.join("apps.json"), root.join("hosts.json"))
+    } else {
+        (
+            home.join(".config/github-copilot/apps.json"),
+            home.join(".config/github-copilot/hosts.json"),
+        )
+    };
+    let gh_hosts = if let Some(override_dir) = env_text(env, "GH_CONFIG_DIR") {
+        expand_for(home, &override_dir).join("hosts.yml")
+    } else if platform == paths::Platform::Windows {
+        let roaming = paths::roaming_app_data_for(platform, home, env, known_roaming);
+        let candidates = [
+            roaming.join("GitHub CLI/hosts.yml"),
+            home.join("AppData/Roaming/GitHub CLI/hosts.yml"),
+            home.join(".config/gh/hosts.yml"),
+        ];
+        paths::first_existing_path(&candidates).unwrap_or_else(|| candidates[2].clone())
+    } else {
+        home.join(".config/gh/hosts.yml")
+    };
+    (apps, hosts, gh_hosts)
+}
+
 impl CopilotAuthStore {
     pub fn live() -> Self {
+        let home = paths::home();
+        let (editor_apps_path, editor_hosts_path, gh_hosts_path) = live_paths_for(
+            paths::Platform::current(),
+            &home,
+            &host::env_var,
+            paths::known_roaming_app_data().as_deref(),
+            paths::known_local_app_data().as_deref(),
+        );
         CopilotAuthStore {
-            editor_apps_path: paths::expand_home("~/.config/github-copilot/apps.json"),
-            editor_hosts_path: paths::expand_home("~/.config/github-copilot/hosts.json"),
-            gh_hosts_path: paths::expand_home("~/.config/gh/hosts.yml"),
+            editor_apps_path,
+            editor_hosts_path,
+            gh_hosts_path,
         }
     }
 
@@ -80,6 +149,23 @@ impl CopilotAuthStore {
         &self,
         ctx: Option<&RefreshContext>,
     ) -> Result<Option<String>, CopilotAuthError> {
+        self.load_token_with_config(ctx, None)
+    }
+
+    /// Resolve a token for a host-configured account. A saved token wins over every local
+    /// source; an extra or saved account never falls back to this computer's editor or gh login.
+    pub fn load_token_with_config(
+        &self,
+        ctx: Option<&RefreshContext>,
+        config: Option<&Value>,
+    ) -> Result<Option<String>, CopilotAuthError> {
+        let config = config.or_else(|| ctx.and_then(|ctx| ctx.config.as_ref()));
+        if let Some(token) = crate::providers::api_key::configured_key(config) {
+            return Ok(Some(token));
+        }
+        if crate::providers::api_key::is_scoped_account(config) {
+            return Ok(None);
+        }
         let mut saw_unreadable = false;
         let mut saw_invalid = false;
 
@@ -172,6 +258,77 @@ impl CopilotAuthStore {
                 Err(CopilotAuthError::CredentialsUnreadable)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn windows_paths_match_the_editor_and_gh_cli_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let roaming = temp.path().join("roaming");
+        let local = temp.path().join("local");
+        let env = |_: &str| None;
+        let (apps, hosts, gh) = live_paths_for(
+            paths::Platform::Windows,
+            &home,
+            &env,
+            Some(&roaming),
+            Some(&local),
+        );
+        assert_eq!(gh, home.join(".config/gh/hosts.yml"));
+        assert!(apps.ends_with("github-copilot/apps.json"));
+        assert!(hosts.ends_with("github-copilot/hosts.json"));
+        let roaming_gh = roaming.join("GitHub CLI/hosts.yml");
+        std::fs::create_dir_all(roaming_gh.parent().unwrap()).unwrap();
+        std::fs::write(&roaming_gh, "").unwrap();
+        let (_, _, gh) = live_paths_for(
+            paths::Platform::Windows,
+            &home,
+            &env,
+            Some(&roaming),
+            Some(&local),
+        );
+        assert_eq!(gh, roaming_gh);
+
+        let local_root = local.join("github-copilot");
+        std::fs::create_dir_all(&local_root).unwrap();
+        std::fs::write(local_root.join("apps.json"), "{}").unwrap();
+        let (apps, hosts, _) = live_paths_for(
+            paths::Platform::Windows,
+            &home,
+            &env,
+            Some(&roaming),
+            Some(&local),
+        );
+        assert_eq!(apps, local_root.join("apps.json"));
+        assert_eq!(hosts, local_root.join("hosts.json"));
+
+        let custom = temp.path().join("gh-config");
+        let gh_env =
+            |name: &str| (name == "GH_CONFIG_DIR").then(|| custom.to_string_lossy().into_owned());
+        let (_, _, gh) = live_paths_for(
+            paths::Platform::Windows,
+            &home,
+            &gh_env,
+            Some(&roaming),
+            Some(&local),
+        );
+        assert_eq!(gh, custom.join("hosts.yml"));
+    }
+
+    #[test]
+    fn macos_paths_keep_the_existing_config_locations() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let (apps, hosts, gh) =
+            live_paths_for(paths::Platform::MacOs, &home, &|_| None, None, None);
+        assert_eq!(apps, home.join(".config/github-copilot/apps.json"));
+        assert_eq!(hosts, home.join(".config/github-copilot/hosts.json"));
+        assert_eq!(gh, home.join(".config/gh/hosts.yml"));
     }
 }
 

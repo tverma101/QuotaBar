@@ -65,7 +65,10 @@ describe("public builds and Google's terms", () => {
   })
   afterEach(() => vi.useRealTimers())
 
-  for (const id of ["antigravity", "antigravity-cli"]) {
+  // The shared `antigravity` provider refreshes in the Rust engine; its fail-closed Google-terms
+  // tests live in engine_bridge/absent-credential tests. `antigravity-cli` keeps its retired
+  // local-history plugin for the public bundle checks and is tested here.
+  for (const id of ["antigravity-cli"]) {
     for (const flag of [undefined, false, true]) {
       it(`${id} reads and ingests only local history with legacy flag ${flag}`, async () => {
         const { ctx, forbidden } = publicCtx(flag)
@@ -74,7 +77,7 @@ describe("public builds and Google's terms", () => {
         expect(plugin.id).toBe(id)
         const result = plugin.probe(ctx)
 
-        expect(result.plan).toBe(id === "antigravity" ? null : undefined)
+        expect(result.plan).toBeUndefined()
         expect(result.lines.map((line) => line.label)).toEqual([
           "Today", "Yesterday", "Last 30 Days", "Usage Trend",
         ])
@@ -83,16 +86,11 @@ describe("public builds and Google's terms", () => {
         expect(result.lines[2].value).toBe("$0.37 · 6.5K tokens")
         expect(result.lines[3].type).toBe("barChart")
         expect(result.lines[3].points.map((point) => point.value)).toEqual([3000, 2000, 1500])
-        if (id === "antigravity") {
-          expect(result.lines[0].modelBreakdown).toEqual([
-            { model: "fixture-model", tokens: 1500, costUsd: 0.12, percent: 100 },
-          ])
-        }
         expect(ctx.host.antigravityLogs.queryDaily).toHaveBeenCalledExactlyOnceWith({
           since: localDateDaysAgo(29).replaceAll("-", ""),
         })
         expect(ctx.host.usageDaily.ingest).toHaveBeenCalledExactlyOnceWith({
-          displayName: id === "antigravity" ? "Antigravity" : "Antigravity CLI",
+          displayName: "Antigravity CLI",
           daily,
         })
         expectNoGoogleAccess(forbidden)
@@ -117,7 +115,7 @@ describe("public builds and Google's terms", () => {
     })
   }
 
-  for (const id of ["antigravity", "antigravity-cli"]) {
+  for (const id of ["antigravity-cli"]) {
     for (const flag of [undefined, false, true]) {
       it(`${id} refuses extra accounts before reading history or Google login with legacy flag ${flag}`, async () => {
         const { ctx, forbidden } = publicCtx(flag)

@@ -1,11 +1,14 @@
 //! Local SQLite snapshots after successful probes (desktop app). CLI uses separate JSONL.
+//!
+//! Storage stays Windows-owned; retention boundaries and verified history-identity validation
+//! come from the shared engine accounting rules.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use crate::plugin_engine::runtime::PluginOutput;
@@ -43,14 +46,20 @@ impl DebounceTracker {
         if self.entries.len() >= MAX_DEBOUNCE_ENTRIES {
             // Record the new account rather than losing its snapshot. If the
             // cache is full, evict the oldest completed reservation only.
-            let oldest = self.entries.iter().filter_map(|(key, entry)| match entry {
-                DebounceEntry::Recorded(at) => Some((key, at)),
-                DebounceEntry::Pending(_) => None,
-            }).min_by_key(|(_, at)| *at).map(|(key, _)| key.clone())?;
+            let oldest = self
+                .entries
+                .iter()
+                .filter_map(|(key, entry)| match entry {
+                    DebounceEntry::Recorded(at) => Some((key, at)),
+                    DebounceEntry::Pending(_) => None,
+                })
+                .min_by_key(|(_, at)| *at)
+                .map(|(key, _)| key.clone())?;
             self.entries.remove(&oldest);
         }
         let generation = Arc::new(());
-        self.entries.insert(key, DebounceEntry::Pending(generation.clone()));
+        self.entries
+            .insert(key, DebounceEntry::Pending(generation.clone()));
         Some(generation)
     }
 
@@ -63,7 +72,8 @@ impl DebounceTracker {
         }
         match recorded_at {
             Some(at) => {
-                self.entries.insert(key.clone(), DebounceEntry::Recorded(at));
+                self.entries
+                    .insert(key.clone(), DebounceEntry::Recorded(at));
             }
             None => {
                 self.entries.remove(key);
@@ -86,9 +96,15 @@ struct DebounceReservation {
 impl DebounceReservation {
     fn reserve(app_data_dir: &Path, instance_id: &str) -> Option<Self> {
         let key = (app_data_dir.to_path_buf(), instance_id.to_owned());
-        let generation = DEBOUNCE_LAST.lock().expect("usage history debounce mutex poisoned")
+        let generation = DEBOUNCE_LAST
+            .lock()
+            .expect("usage history debounce mutex poisoned")
             .reserve(key.clone(), Instant::now())?;
-        Some(Self { key, generation, recorded_at: None })
+        Some(Self {
+            key,
+            generation,
+            recorded_at: None,
+        })
     }
 
     fn record_success(&mut self) {
@@ -99,7 +115,9 @@ impl DebounceReservation {
 impl Drop for DebounceReservation {
     fn drop(&mut self) {
         // A panic during I/O cannot leave a permanent pending entry.
-        DEBOUNCE_LAST.lock().unwrap_or_else(|poison| poison.into_inner())
+        DEBOUNCE_LAST
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
             .finish(&self.key, &self.generation, self.recorded_at);
     }
 }
@@ -182,10 +200,7 @@ pub(crate) fn daily_cutoff(days: u32) -> Option<String> {
 }
 
 fn daily_cutoff_at(days: u32, today: chrono::NaiveDate) -> Option<String> {
-    (days > 0).then(|| {
-        let day = today - chrono::Duration::days(i64::from(days));
-        day.format("%Y-%m-%d").to_string()
-    })
+    quotabar_engine::accounting::retention_day_cutoff(days, today)
 }
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -285,7 +300,8 @@ pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusq
     {
         return Ok(());
     }
-    let Some(mut reservation) = DebounceReservation::reserve(app_data_dir, &output.provider_id) else {
+    let Some(mut reservation) = DebounceReservation::reserve(app_data_dir, &output.provider_id)
+    else {
         return Ok(());
     };
 
@@ -650,26 +666,37 @@ mod tests {
              INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
              SELECT 'fixture-old', ?2, 'Test', 50 FROM seq",
             params![MAX_ROWS, now - 1],
-        ).unwrap();
+        )
+        .unwrap();
         conn.execute_batch(
             "CREATE TRIGGER fixture_trim_failure BEFORE DELETE ON usage_history
              BEGIN SELECT RAISE(FAIL, 'synthetic trim failure'); END;",
-        ).unwrap();
+        )
+        .unwrap();
         let out = sample_output("fixture-trim-retry");
         assert!(append_probe_snapshot(dir.path(), &out).is_err());
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM usage_history WHERE instance_id = 'fixture-trim-retry'",
-            [], |r| r.get(0),
-        ).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_history WHERE instance_id = 'fixture-trim-retry'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 0, "failed trim must not leave a committed snapshot");
-        conn.execute_batch("DROP TRIGGER fixture_trim_failure").unwrap();
+        conn.execute_batch("DROP TRIGGER fixture_trim_failure")
+            .unwrap();
         append_probe_snapshot(dir.path(), &out).unwrap();
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM usage_history WHERE instance_id = 'fixture-trim-retry'",
-            [], |r| r.get(0),
-        ).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_history WHERE instance_id = 'fixture-trim-retry'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 1);
-        let total: i64 = conn.query_row("SELECT COUNT(*) FROM usage_history", [], |r| r.get(0)).unwrap();
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM usage_history", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(total, MAX_ROWS);
     }
 
@@ -688,7 +715,11 @@ mod tests {
         assert!(tracker.reserve(key.clone(), later).is_none());
         tracker.finish(&key, &second, Some(later));
         assert!(tracker.reserve(key.clone(), later).is_none());
-        assert!(tracker.reserve(key, later + DEBOUNCE_PER_INSTANCE).is_some());
+        assert!(
+            tracker
+                .reserve(key, later + DEBOUNCE_PER_INSTANCE)
+                .is_some()
+        );
     }
 
     #[test]
@@ -703,8 +734,16 @@ mod tests {
             tracker.finish(&key, &token, Some(now));
         }
         assert_eq!(tracker.entries.len(), MAX_DEBOUNCE_ENTRIES);
-        assert!(tracker.reserve(pending, now + DEBOUNCE_PER_INSTANCE * 2).is_none());
-        assert_eq!(tracker.entries.len(), 1, "expired completed entries are pruned");
+        assert!(
+            tracker
+                .reserve(pending, now + DEBOUNCE_PER_INSTANCE * 2)
+                .is_none()
+        );
+        assert_eq!(
+            tracker.entries.len(),
+            1,
+            "expired completed entries are pruned"
+        );
     }
 
     fn write_settings_with_retention(dir: &Path, persist: bool, retention_days: u32) {
@@ -776,6 +815,46 @@ mod tests {
             );
             assert_eq!(snapshots[0].captured_at_ms, instant_cutoff);
         }
+    }
+
+    #[test]
+    fn legacy_schema_migrates_rows_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE usage_daily (
+                instance_id TEXT NOT NULL, day_key TEXT NOT NULL, display_name TEXT NOT NULL,
+                total_tokens INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+                cost_usd REAL, ingested_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(instance_id, day_key));
+             INSERT INTO usage_daily VALUES
+                ('codex','2026-05-01','Codex',9007199254740993,600,400,3.25,1);",
+        )
+        .unwrap();
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+        let rows = crate::usage_daily::list_all(dir.path()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, Some(9_007_199_254_740_993));
+        assert_eq!(rows[0].cost_usd, Some(3.25));
+        assert_eq!(rows[0].source, "ccusage");
+        assert!(!rows[0].cost_incomplete);
+        let raw = crate::usage_daily::list_all_raw(dir.path()).unwrap();
+        assert_eq!(raw[0].total_tokens.as_deref(), Some("9007199254740993"));
+        assert_eq!(raw[0].ingested_at_ms, "1");
+    }
+
+    #[test]
+    fn history_settings_fall_back_to_a_valid_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), b"{broken").unwrap();
+        std::fs::write(
+            dir.path().join("settings.json.bak"),
+            r#"{"persistUsageHistory":true,"usageHistoryRetentionDays":7}"#,
+        )
+        .unwrap();
+        assert!(persist_usage_history_enabled(dir.path()));
+        assert_eq!(usage_history_retention_days(dir.path()), 7);
     }
 
     #[test]

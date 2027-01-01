@@ -123,7 +123,8 @@ mod tests {
     fn every_entry_names_a_bundled_provider() {
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         for id in FILES.iter().map(|entry| entry.0).chain(SETTINGS.iter().map(|entry| entry.0)) {
-            assert!(plugins.join(id).join("plugin.json").exists(), "{id}");
+            let embedded = crate::plugin_engine::engine_providers::get(id).is_some();
+            assert!(embedded || plugins.join(id).join("plugin.json").exists(), "{id}");
         }
     }
 }

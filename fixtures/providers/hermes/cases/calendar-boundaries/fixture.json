@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "displayName": "Hermes",
+  "description": "Rows sit on the local week start, month start, previous month, exact refresh time, and the future-tolerance limit (2026-07-15T11:30:00Z, a Wednesday, with midday times safe across UTC-11 through UTC+12).",
+  "categories": ["timestamp-boundary"],
+  "now": 1784115000,
+  "homeEnv": "HERMES_HOME",
+  "inputs": [
+    {
+      "kind": "sqlite-sql",
+      "target": "state.db",
+      "sql": "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL NOT NULL, ended_at REAL, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0, api_call_count INTEGER DEFAULT 0, estimated_cost_usd REAL DEFAULT 0, billing_provider TEXT, billing_base_url TEXT); INSERT INTO sessions (id, model, started_at, ended_at, input_tokens, estimated_cost_usd) VALUES ('week-start', 'boundary/week-start', 1783940400, 1783940500, 10, 0.10), ('month-start', 'boundary/month-start', 1782903600, 1782903700, 20, 0.20), ('previous-month', 'boundary/previous-month', 1782817200, 1782817300, 40, 0.40), ('exact-now', 'boundary/now', 1784115000, 1784115100, 80, 0.80), ('future-limit', 'boundary/future-limit', 1784115300, 1784115400, 160, 1.60);"
+    }
+  ],
+  "expected": "expected.json"
+}

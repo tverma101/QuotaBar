@@ -190,4 +190,18 @@ mod tests {
         assert!(roots.directories.is_empty());
         assert!(roots.failures.is_empty());
     }
+
+    #[test]
+    fn discovers_roots_under_a_windows_profile_shaped_home() {
+        let home = TempDir::new().unwrap();
+        let profile = home.path().join("Users/dana");
+        let native = profile.join(".gemini/antigravity/conversations");
+        let xdg = profile.join(XDG_CONVERSATIONS_SUBPATH);
+        make_dir(&native);
+        make_dir(&xdg);
+        let roots = ConversationRoots::discover(&profile);
+        assert!(roots.failures.is_empty());
+        let actual: BTreeSet<_> = roots.directories.into_iter().collect();
+        assert_eq!(actual, BTreeSet::from([native, xdg]));
+    }
 }

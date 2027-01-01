@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "displayName": "Hermes",
+  "description": "The state database is a text file, so the provider must report an unreadable database instead of empty usage.",
+  "categories": ["corrupt"],
+  "now": 1784115000,
+  "homeEnv": "HERMES_HOME",
+  "inputs": [
+    { "kind": "write-text", "target": "state.db", "text": "This is not a SQLite database.\n" }
+  ],
+  "expected": "expected.json"
+}

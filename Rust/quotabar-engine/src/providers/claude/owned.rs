@@ -2,7 +2,7 @@
 
 use super::logs::ClaudeLogScanner;
 use super::ownership::{shared_identity, OwnershipLookup};
-use super::roots::{claude_app_support, cowork_base};
+use super::roots::{claude_app_support, cowork_bases};
 use super::util::{normalized_uuid, resolve_path, stable_fingerprint};
 use crate::context::CancelToken;
 use crate::host::{self, diagnostic_gate};
@@ -25,7 +25,10 @@ impl ClaudeLogScanner {
         organization_id: &str,
         cancel: &CancelToken,
     ) -> Option<Vec<DiscoveredFile>> {
-        let cowork_prefix = cowork_base(&resolve_path(&self.home));
+        let cowork_prefixes: Vec<PathBuf> = cowork_bases(&resolve_path(&self.home))
+            .into_iter()
+            .map(|base| resolve_path(&base))
+            .collect();
         let configured_projects: Vec<_> = self
             .additional_history_directories
             .iter()
@@ -48,7 +51,10 @@ impl ClaudeLogScanner {
                 continue;
             }
             let canonical = std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone());
-            if let Ok(relative) = canonical.strip_prefix(&cowork_prefix) {
+            if let Some(relative) = cowork_prefixes
+                .iter()
+                .find_map(|prefix| canonical.strip_prefix(prefix).ok())
+            {
                 let components: Vec<String> = relative
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy().to_lowercase())

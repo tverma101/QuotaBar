@@ -95,8 +95,12 @@ fn delayed_update_fails_without_recreating_deleted_account() {
             ..Default::default()
         },
     ] {
-        let error = save_account(dir, ui_account(id, "After", credential), AccountSaveMode::Update)
-            .unwrap_err();
+        let error = save_account(
+            dir,
+            ui_account(id, "After", credential),
+            AccountSaveMode::Update,
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(get_account(dir, id).unwrap(), None);
     }
@@ -109,17 +113,27 @@ fn add_rejects_collision_and_base_login_can_still_be_created() {
     provider_accounts_crypto::set_test_master_key(Some([7_u8; 32]));
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let existing = ui_account("codex:fixture", "Before", ProviderCredential {
-        access_token: Some("fixture-old".into()),
-        ..Default::default()
-    });
+    let existing = ui_account(
+        "codex:fixture",
+        "Before",
+        ProviderCredential {
+            access_token: Some("fixture-old".into()),
+            ..Default::default()
+        },
+    );
     save_account(dir, existing.clone(), AccountSaveMode::Create).unwrap();
-    let replacement = ui_account("codex:fixture", "After", ProviderCredential {
-        access_token: Some("fixture-replacement".into()),
-        ..Default::default()
-    });
+    let replacement = ui_account(
+        "codex:fixture",
+        "After",
+        ProviderCredential {
+            access_token: Some("fixture-replacement".into()),
+            ..Default::default()
+        },
+    );
     assert_eq!(
-        save_account(dir, replacement.clone(), AccountSaveMode::Create).unwrap_err().kind(),
+        save_account(dir, replacement.clone(), AccountSaveMode::Create)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::AlreadyExists
     );
     assert_eq!(get_account(dir, "codex:fixture").unwrap(), Some(existing));
@@ -128,7 +142,10 @@ fn add_rejects_collision_and_base_login_can_still_be_created() {
         replacement
     );
     let base = ui_account("codex", "Base", ProviderCredential::default());
-    assert_eq!(save_account(dir, base.clone(), AccountSaveMode::Base).unwrap(), base);
+    assert_eq!(
+        save_account(dir, base.clone(), AccountSaveMode::Base).unwrap(),
+        base
+    );
     provider_accounts_crypto::set_test_master_key(None);
 }
 
@@ -150,18 +167,61 @@ fn linked_home_rename_preserves_home_and_rejects_credential_replacement() {
         dir,
         ui_account(id, new_label, ProviderCredential::default()),
         AccountSaveMode::Update,
-    ).unwrap();
+    )
+    .unwrap();
     linked.label = new_label.into();
     assert_eq!(saved, linked);
     let error = save_account(
         dir,
-        ui_account(id, "Replacement", ProviderCredential {
-            access_token: Some("fixture-token".into()),
-            ..Default::default()
-        }),
+        ui_account(
+            id,
+            "Replacement",
+            ProviderCredential {
+                access_token: Some("fixture-token".into()),
+                ..Default::default()
+            },
+        ),
         AccountSaveMode::Update,
-    ).unwrap_err();
+    )
+    .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(get_account(dir, id).unwrap(), Some(linked));
+    provider_accounts_crypto::set_test_master_key(None);
+}
+
+#[test]
+#[serial]
+fn corrupt_store_and_wrong_master_key_fail_closed() {
+    provider_accounts_crypto::set_test_master_key(Some([13_u8; 32]));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = store_path(dir);
+    fs::write(&path, "{not valid json").unwrap();
+    assert_eq!(
+        load_store_path(&path).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+
+    let store = ProviderAccountsStore {
+        accounts: BTreeMap::from([(
+            "cursor:work".into(),
+            ui_account(
+                "cursor:work",
+                "Work",
+                ProviderCredential {
+                    access_token: Some("synthetic-secret".into()),
+                    ..Default::default()
+                },
+            ),
+        )]),
+    };
+    save_store_path(&path, &store).unwrap();
+    let encrypted = fs::read_to_string(&path).unwrap();
+    assert!(!encrypted.contains("synthetic-secret"));
+    assert_eq!(load_store_path(&path).unwrap(), store);
+
+    provider_accounts_crypto::set_test_master_key(Some([14_u8; 32]));
+    let error = load_store_path(&path).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     provider_accounts_crypto::set_test_master_key(None);
 }

@@ -19,6 +19,25 @@ pub use resolve::ModelPricing;
 pub use store::{shared, shared_if_initialized, PricingStore, SourceId, StoreConfig};
 pub use supplement::{AliasRule, PricingSupplement};
 
+/// Snapshot for local-history/CLI scans that must stay offline: bundled plus already-cached
+/// catalogues, with no network refresh or unknown-model discovery. The desktop app initializes
+/// the shared live store instead, so its probes see refreshed catalogues.
+pub fn offline() -> std::sync::Arc<ModelPricing> {
+    static OFFLINE: std::sync::OnceLock<std::sync::Arc<ModelPricing>> = std::sync::OnceLock::new();
+    OFFLINE
+        .get_or_init(|| {
+            let cache_dir = crate::paths::app_data().join("pricing");
+            migration::migrate_legacy_windows_caches(&cache_dir);
+            let store = PricingStore::new(StoreConfig {
+                cache_dir: Some(cache_dir),
+                source_urls: std::collections::HashMap::new(),
+                ..StoreConfig::default()
+            });
+            store.cached()
+        })
+        .clone()
+}
+
 /// Swift `GatewaySlug.identity`: a slug carrying a routing path (`vendor/openai/model`) groups under
 /// the model its suffix resolved to; bare slugs (including deliberately distinct identities such as
 /// `gpt-reserve`) keep their own name.

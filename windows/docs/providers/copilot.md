@@ -2,9 +2,12 @@
 
 Tracks GitHub Copilot usage quotas for both paid and free tier users.
 
+On Windows, Copilot refreshes through the shared Rust engine (`Rust/quotabar-engine/src/providers/copilot/`)
+by default; the legacy plugin is deleted.
+
 ## Authentication
 
-The plugin looks for a GitHub token in this order:
+QuotaBar looks for a GitHub token in this order:
 
 1. **Selected account** — An explicitly saved credential is used on its own. Additional accounts without a usable saved token report an error and never borrow the machine's editor, GitHub CLI, keychain, or state-file credentials. The other sources below are only for the base Copilot account with no saved token.
 2. **Copilot editor** — `apps.json` or `hosts.json` in `%LOCALAPPDATA%\github-copilot` or `~/.config/github-copilot`. If GitHub rejects a token, QuotaBar tries the remaining editor tokens before moving to GitHub CLI.
@@ -24,7 +27,7 @@ brew install gh
 gh auth login
 ```
 
-Choose "GitHub.com" and follow the prompts. The plugin will automatically read the token from the gh CLI keychain.
+Choose "GitHub.com" and follow the prompts. QuotaBar will automatically read the token from the gh CLI keychain.
 
 GitHub Enterprise host entries are not used against GitHub.com. For organization-managed seats, QuotaBar can show a personal credits count and, if authorized, separate organization-wide credits and spend. Denied organization billing does not hide personal usage.
 

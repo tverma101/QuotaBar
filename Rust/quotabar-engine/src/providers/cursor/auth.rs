@@ -4,8 +4,8 @@ use super::grok_bot::{GrokBotBackend, LiveGrokBot, NoGrokBot};
 use super::safe_storage;
 use crate::context::RefreshContext;
 use crate::host::{
-    self, auth_tag, diagnostic_gate, SecureAccount, SecureReadOutcome, SecureReadRequest,
-    SecureWriteOutcome, SecureWriteRequest,
+    self, auth_tag, diagnostic_gate, SavedCredentialFields, SecureAccount, SecureReadOutcome,
+    SecureReadRequest, SecureWriteOutcome, SecureWriteRequest,
 };
 use crate::parse;
 use crate::{paths, qlog};
@@ -51,10 +51,15 @@ pub fn new_unresolved_identity_key() -> String {
 pub enum CursorAuthSource {
     Sqlite,
     Keychain,
+    /// A plaintext login written by `agent login`. Read-only: only the CLI owns this file.
+    CliFile,
     /// Grok Bot.app's login. Read-only: QuotaBar never renews or rewrites it.
     GrokBot,
     /// The desktop app's encrypted login. Read-only: only the desktop app can renew it.
     EncryptedSqlite,
+    /// A saved account credential supplied in the refresh config. It never reads or writes
+    /// another login's local files.
+    SavedCredential,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,11 +187,61 @@ impl KeychainBackend for HostKeychainBackend {
     }
 }
 
+/// Cursor's state database on one platform. Windows follows the plugin host order: redirected
+/// Roaming AppData, `~/AppData/Roaming`, `~/.config`, then Application Support. macOS/Linux keep
+/// the existing Application Support path.
+pub fn state_db_path_for(
+    platform: paths::Platform,
+    home: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&std::path::Path>,
+) -> PathBuf {
+    if platform == paths::Platform::Windows {
+        let candidates = paths::app_support_candidates_for(
+            STATE_DB_RELATIVE,
+            platform,
+            home,
+            env,
+            known_roaming,
+        );
+        paths::first_existing_path(&candidates)
+            .or_else(|| candidates.into_iter().next())
+            .unwrap_or_else(|| home.join("AppData/Roaming").join(STATE_DB_RELATIVE))
+    } else {
+        paths::platform_app_support_for(platform, home, env, known_roaming).join(STATE_DB_RELATIVE)
+    }
+}
+
+/// Plaintext CLI login candidates. Windows matches the plugin's `firstExistingAppSupport` order for
+/// both app-folder spellings; other platforms keep the existing database/Keychain-only lookup.
+pub fn cli_auth_paths_for(
+    platform: paths::Platform,
+    home: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    if platform != paths::Platform::Windows {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for relative in ["Cursor/auth.json", "cursor/auth.json"] {
+        for candidate in
+            paths::app_support_candidates_for(relative, platform, home, env, known_roaming)
+        {
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
+    paths
+}
+
 #[derive(Clone)]
 pub struct CursorAuthStore {
     sql: Arc<dyn SqlBackend>,
     keychain: Arc<dyn KeychainBackend>,
     grok_bot: Arc<dyn GrokBotBackend>,
+    cli_auth_paths: Vec<PathBuf>,
     /// Whether encrypted desktop logins can be decrypted on this platform.
     decrypts_desktop: bool,
     remembers_desktop_key: bool,
@@ -194,7 +249,20 @@ pub struct CursorAuthStore {
 
 impl CursorAuthStore {
     pub fn live() -> Self {
-        Self::at_path(paths::platform_app_support().join(STATE_DB_RELATIVE))
+        let platform = paths::Platform::current();
+        let home = paths::home();
+        let env = crate::host::env_var;
+        let known_roaming = paths::known_roaming_app_data();
+        let db_path = state_db_path_for(platform, &home, &env, known_roaming.as_deref());
+        let cli_auth_paths = cli_auth_paths_for(platform, &home, &env, known_roaming.as_deref());
+        CursorAuthStore {
+            sql: Arc::new(LiveSqlBackend { path: db_path }),
+            keychain: Arc::new(HostKeychainBackend),
+            grok_bot: Arc::new(LiveGrokBot::live()),
+            cli_auth_paths,
+            decrypts_desktop: cfg!(target_os = "macos"),
+            remembers_desktop_key: true,
+        }
     }
 
     pub fn at_path(db_path: PathBuf) -> Self {
@@ -202,9 +270,16 @@ impl CursorAuthStore {
             sql: Arc::new(LiveSqlBackend { path: db_path }),
             keychain: Arc::new(HostKeychainBackend),
             grok_bot: Arc::new(LiveGrokBot::live()),
+            cli_auth_paths: Vec::new(),
             decrypts_desktop: cfg!(target_os = "macos"),
             remembers_desktop_key: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_cli_auth_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.cli_auth_paths = paths;
+        self
     }
 
     pub fn with_backends(sql: Arc<dyn SqlBackend>, keychain: Arc<dyn KeychainBackend>) -> Self {
@@ -212,6 +287,7 @@ impl CursorAuthStore {
             sql,
             keychain,
             grok_bot: Arc::new(NoGrokBot),
+            cli_auth_paths: Vec::new(),
             decrypts_desktop: true,
             remembers_desktop_key: false,
         }
@@ -238,6 +314,7 @@ impl CursorAuthStore {
             Ok(None) | Err(_) => {}
         }
         self.keychain.item_exists(KEYCHAIN_ACCESS_SERVICE) == Some(true)
+            || self.cli_auth_paths.iter().any(|path| path.exists())
     }
 
     pub fn load_auth_state(
@@ -405,6 +482,15 @@ impl CursorAuthStore {
             }
         }
 
+        if let Some((access_token, refresh_token)) = self.read_cli_auth_file() {
+            return Ok(Some(CursorAuthState {
+                access_token,
+                refresh_token,
+                membership_type: membership,
+                source: CursorAuthSource::CliFile,
+            }));
+        }
+
         if let Some(issue) = grok_bot_issue {
             return Err(issue);
         }
@@ -468,7 +554,9 @@ impl CursorAuthStore {
                     return Err(CursorAuthError::CredentialsUnreadable);
                 }
             }
-            // Grok Bot renews its own login; QuotaBar never writes it.
+            // The CLI owns its auth file; keep a refreshed token in memory only. Grok Bot renews
+            // its own login; QuotaBar never writes it.
+            CursorAuthSource::CliFile | CursorAuthSource::SavedCredential => {}
             CursorAuthSource::GrokBot | CursorAuthSource::EncryptedSqlite => {
                 return Err(CursorAuthError::SessionExpired)
             }
@@ -574,6 +662,31 @@ impl CursorAuthStore {
             .filter(|s| !s.is_empty())
     }
 
+    fn read_cli_auth_file(&self) -> Option<(String, Option<String>)> {
+        for path in &self.cli_auth_paths {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let field = |name: &str| {
+                value
+                    .get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            let access = field("accessToken");
+            let refresh = field("refreshToken");
+            if access.is_some() || refresh.is_some() {
+                return Some((access.unwrap_or_default(), refresh));
+            }
+        }
+        None
+    }
+
     fn read_keychain_item(
         &self,
         service: &str,
@@ -611,6 +724,133 @@ pub fn needs_refresh(token: &str, now: f64) -> bool {
     token_expiry(token).is_some_and(|exp| exp <= now + REFRESH_LEEWAY_SECS)
 }
 
+/// The Windows account config a refresh carries. A saved account never falls back to the
+/// machine's own login, and an extra account needs its own saved credential.
+#[derive(Clone, Debug, Default)]
+pub struct SavedCredentialConfig {
+    provider_id: Option<String>,
+    base_provider_id: Option<String>,
+    credential_source: Option<String>,
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    session_key: Option<String>,
+    effective_access_token: Option<String>,
+    api_key: Option<String>,
+}
+
+impl SavedCredentialConfig {
+    pub fn from_ctx(ctx: &RefreshContext) -> Self {
+        Self::from_value(ctx.config.as_ref())
+    }
+
+    pub fn from_value(value: Option<&serde_json::Value>) -> Self {
+        let Some(map) = value.and_then(serde_json::Value::as_object) else {
+            return Self::default();
+        };
+        let nested = map.get("credential").and_then(serde_json::Value::as_object);
+        let string = |key: &str| {
+            map.get(key)
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| {
+                    nested
+                        .and_then(|credential| credential.get(key))
+                        .and_then(serde_json::Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        SavedCredentialConfig {
+            provider_id: string("providerID").or_else(|| string("providerId")),
+            base_provider_id: string("baseProviderID").or_else(|| string("baseProviderId")),
+            credential_source: string("credentialSource"),
+            access_token: string("accessToken"),
+            refresh_token: string("refreshToken"),
+            session_key: string("sessionKey"),
+            effective_access_token: string("effectiveAccessToken"),
+            api_key: string("apiKey"),
+        }
+    }
+
+    pub fn is_extra(&self) -> bool {
+        matches!(
+            (&self.base_provider_id, &self.provider_id),
+            (Some(base), Some(id)) if !base.is_empty() && !id.is_empty() && base != id
+        )
+    }
+
+    pub fn instance_id(&self) -> Option<&str> {
+        self.provider_id.as_deref()
+    }
+
+    pub fn expected_fields(&self) -> SavedCredentialFields {
+        SavedCredentialFields {
+            access_token: self.access_token.clone(),
+            refresh_token: self.refresh_token.clone(),
+            session_key: self.session_key.clone(),
+            expires_at: None,
+        }
+    }
+
+    pub fn updated_fields(
+        &self,
+        access_token: &str,
+        refresh_token: Option<String>,
+        expires_at: Option<i64>,
+    ) -> SavedCredentialFields {
+        let token = Some(access_token.trim().to_string()).filter(|value| !value.is_empty());
+        let (next_access, next_session) = if self.access_token.is_some() {
+            (token, None)
+        } else if self.session_key.is_some() {
+            (None, token)
+        } else {
+            (token, None)
+        };
+        SavedCredentialFields {
+            access_token: next_access,
+            refresh_token,
+            session_key: next_session,
+            expires_at,
+        }
+    }
+
+    fn is_saved(&self) -> bool {
+        self.credential_source.as_deref() == Some("saved")
+    }
+
+    /// True when this refresh belongs to a saved or extra account and must not read machine logins.
+    pub fn requires_saved_credential(&self) -> bool {
+        self.is_saved() || self.is_extra()
+    }
+
+    pub fn has_credential(&self) -> bool {
+        self.access_token.is_some()
+            || self.session_key.is_some()
+            || self.refresh_token.is_some()
+            || self.effective_access_token.is_some()
+            || self.api_key.is_some()
+    }
+
+    pub fn auth_state(&self) -> Option<CursorAuthState> {
+        let access_token = self
+            .access_token
+            .clone()
+            .or_else(|| self.session_key.clone())
+            .or_else(|| self.effective_access_token.clone())
+            .or_else(|| self.api_key.clone())
+            .unwrap_or_default();
+        if access_token.is_empty() && self.refresh_token.is_none() {
+            return None;
+        }
+        Some(CursorAuthState {
+            access_token,
+            refresh_token: self.refresh_token.clone(),
+            membership_type: None,
+            source: CursorAuthSource::SavedCredential,
+        })
+    }
+}
+
 pub fn cache_identity_key(state: &CursorAuthState) -> Option<String> {
     if let Some(sub) = token_subject(&state.access_token) {
         return Some(format!("cursor-{}", sha256_hex(sub.as_bytes())));
@@ -629,6 +869,66 @@ fn sha256_hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn windows_paths_match_the_legacy_plugin_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Users/dana");
+        let roaming = temp.path().join("Roaming");
+        let env = |_: &str| None;
+        let db = state_db_path_for(paths::Platform::Windows, &home, &env, Some(&roaming));
+        assert_eq!(db, roaming.join("Cursor/User/globalStorage/state.vscdb"));
+        let roaming_db = roaming.join("Cursor/User/globalStorage/state.vscdb");
+        std::fs::create_dir_all(roaming_db.parent().unwrap()).unwrap();
+        std::fs::write(&roaming_db, []).unwrap();
+        assert_eq!(
+            state_db_path_for(paths::Platform::Windows, &home, &env, Some(&roaming)),
+            roaming_db
+        );
+        let cli = cli_auth_paths_for(paths::Platform::Windows, &home, &env, Some(&roaming));
+        assert_eq!(cli[0], roaming.join("Cursor/auth.json"));
+        assert!(cli.contains(&home.join(".config/Cursor/auth.json")));
+        assert!(cli.contains(&roaming.join("cursor/auth.json")));
+        assert!(cli_auth_paths_for(paths::Platform::MacOs, &home, &env, None).is_empty());
+    }
+
+    #[test]
+    fn windows_cli_auth_file_is_read_when_other_sources_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = dir.path().join("auth.json");
+        std::fs::write(
+            &auth,
+            r#"{"accessToken":"cli-access","refreshToken":"cli-refresh"}"#,
+        )
+        .unwrap();
+        let store = CursorAuthStore::with_backends(
+            Arc::new(MemorySqlite::new(HashMap::new())),
+            Arc::new(HostKeychainBackend),
+        )
+        .with_cli_auth_paths(vec![auth]);
+        let state = store
+            .load_auth_state(None, 1_784_115_000.0, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.source, CursorAuthSource::CliFile);
+        assert_eq!(state.access_token, "cli-access");
+        assert_eq!(state.refresh_token.as_deref(), Some("cli-refresh"));
+    }
+
+    #[test]
+    fn macos_path_keeps_application_support() {
+        let home = std::path::Path::new("/Users/dana");
+        let env = |_: &str| None;
+        assert_eq!(
+            state_db_path_for(paths::Platform::MacOs, home, &env, None),
+            home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+        );
+    }
 }
 
 /// In-memory SQLite stub for unit tests (shared with `tests.rs`).

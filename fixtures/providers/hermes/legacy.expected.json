@@ -1,0 +1,87 @@
+{
+  "providerId": "hermes",
+  "displayName": "Hermes",
+  "plan": null,
+  "warning": null,
+  "lines": [
+    {
+      "type": "text",
+      "label": "Today",
+      "value": "~$0.50 · 9.3K tokens",
+      "modelBreakdown": [
+        {
+          "model": "example/large",
+          "tokens": 9300,
+          "percent": 100,
+          "costUsd": 0.5
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "label": "This Week",
+      "value": "~$0.75 · ~9.9K tokens",
+      "modelBreakdown": [
+        {
+          "model": "example/large",
+          "tokens": 9300,
+          "percent": 93.93939393939394,
+          "costUsd": 0.5
+        },
+        {
+          "model": "example/small",
+          "tokens": 600,
+          "percent": 6.0606060606060606,
+          "costUsd": 0.25
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "label": "This Month",
+      "value": "~$1.75 · ~12.3K tokens",
+      "modelBreakdown": [
+        {
+          "model": "example/large",
+          "tokens": 11700,
+          "percent": 95.1219512195122,
+          "costUsd": 1.5
+        },
+        {
+          "model": "example/small",
+          "tokens": 600,
+          "percent": 4.878048780487805,
+          "costUsd": 0.25
+        }
+      ]
+    },
+    {
+      "type": "barChart",
+      "label": "Usage Trend",
+      "points": [
+        {
+          "label": "6/20",
+          "value": 3000,
+          "valueLabel": "3K tokens"
+        },
+        {
+          "label": "7/3",
+          "value": 2400,
+          "valueLabel": "~$1.00 · 2.4K tokens"
+        },
+        {
+          "label": "7/14",
+          "value": 600,
+          "valueLabel": "~$0.25 · ~600 tokens"
+        },
+        {
+          "label": "7/15",
+          "value": 9300,
+          "valueLabel": "~$0.50 · 9.3K tokens"
+        }
+      ],
+      "note": "From your Hermes state database"
+    }
+  ],
+  "iconUrl": "<icon>"
+}

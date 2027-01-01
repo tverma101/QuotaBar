@@ -233,6 +233,7 @@ fn forget_account_usage(instance_id: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     coord.revoke(instance_id);
+    quotabar_core::engine_bridge::cancel(instance_id);
     local_http_api::forget_provider(instance_id);
 }
 
@@ -1061,15 +1062,19 @@ fn run_and_emit_probe(
                 }
             }
         }
+        // Engine providers persist their own daily history payload above. Copilot's engine
+        // provider has no local history scanner, so Windows keeps its post-probe scanner.
+        let engine_served = quotabar_core::engine_bridge::serves(&plugin_id)
+            && plugin_id.split(':').next() != Some("copilot");
         #[cfg(target_os = "windows")]
-        let scan_local_usage = persist && allow_windows_post_probe_local_usage(
+        let scan_local_usage = persist && !engine_served && allow_windows_post_probe_local_usage(
             &plugin_id,
             output.lines.iter().any(|line| {
                 matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "History")
             }),
         );
         #[cfg(not(target_os = "windows"))]
-        let scan_local_usage = persist;
+        let scan_local_usage = persist && !engine_served;
         let _ = handle.emit(
             "probe:result",
             ProbeResult {
@@ -1819,8 +1824,9 @@ pub fn run() {
             ensure_quotabar_user_config_file();
 
             let app_data_dir = app.path().app_data_dir().expect("no app data dir");
+            quotabar_core::engine_bridge::configure_once(&app_data_dir);
             #[cfg(target_os = "windows")]
-            quotabar_core::model_pricing::enable_live_pricing(&app_data_dir);
+            quotabar_core::engine_bridge::configure_pricing(&app_data_dir);
             // `tauri dev` often has no packaged `resource_dir()` (returns Err) — do not panic;
             // `initialize_plugins` falls back to repo `plugins/` via `find_dev_plugins_dir()` and/or
             // copies from bundled resources when a root exists (release / portable).

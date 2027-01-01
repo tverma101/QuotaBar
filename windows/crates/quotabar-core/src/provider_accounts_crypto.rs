@@ -6,6 +6,7 @@ use aes_gcm::{
     aes::Aes256,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use crate::platform_credentials;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -192,7 +193,14 @@ fn read_or_create_master_key(app_data_dir: &Path, allow_create: bool) -> Result<
     resolve_master_key_with(
         app_data_dir,
         allow_create,
-        || read_platform_keyring_password(KEYCHAIN_SERVICE, Some(KEYCHAIN_ACCOUNT)),
+        || match platform_credentials::read_platform_keyring_password(
+            KEYCHAIN_SERVICE,
+            Some(KEYCHAIN_ACCOUNT),
+        ) {
+            Ok(value) => KeyringReadResult::Found(value),
+            Err(error) if error.missing => KeyringReadResult::NotFound,
+            Err(error) => KeyringReadResult::Unavailable(error.message),
+        },
         create_keychain_master_key,
     )
 }
@@ -258,7 +266,11 @@ fn restrict_private_file_permissions(_path: &Path) -> Result<(), String> {
 
 fn create_keychain_master_key() -> Result<String, String> {
     let encoded = create_random_key_b64();
-    write_platform_keyring_password(KEYCHAIN_SERVICE, Some(KEYCHAIN_ACCOUNT), &encoded)?;
+    platform_credentials::write_platform_keyring_password(
+        KEYCHAIN_SERVICE,
+        Some(KEYCHAIN_ACCOUNT),
+        &encoded,
+    )?;
     Ok(encoded)
 }
 
@@ -331,196 +343,6 @@ fn decrypt_aes_256_gcm_envelope(envelope: &str, key: &[u8; 32]) -> io::Result<St
         .decrypt(nonce, ciphertext_and_tag.as_ref())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "decrypt finalize failed"))?;
     String::from_utf8(plaintext).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-}
-
-#[cfg(target_os = "linux")]
-fn dbus_session_bus_address() -> Option<String> {
-    if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
-        let trimmed = addr.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    let uid = unsafe { libc::getuid() };
-    let bus_path = format!("/run/user/{uid}/bus");
-    if std::path::Path::new(&bus_path).exists() {
-        return Some(format!("unix:path={bus_path}"));
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn read_linux_secret_tool_password(service: &str, account: Option<&str>) -> Result<String, String> {
-    let secret_tool = ["secret-tool", "/usr/bin/secret-tool"]
-        .into_iter()
-        .find(|path| std::path::Path::new(path).is_file());
-    let secret_tool = secret_tool.ok_or_else(|| {
-        "secret-tool not installed (install libsecret-tools for Linux keyring access)".to_string()
-    })?;
-
-    let mut cmd = std::process::Command::new(secret_tool);
-    cmd.arg("lookup").arg("service").arg(service);
-    if let Some(user) = account.map(str::trim).filter(|a| !a.is_empty()) {
-        cmd.arg("username").arg(user);
-    }
-    if let Some(addr) = dbus_session_bus_address() {
-        cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
-    }
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("secret-tool failed: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let first_line = stderr.lines().next().unwrap_or("").trim();
-        return Err(if first_line.is_empty() {
-            "secret-tool lookup returned no entry".to_string()
-        } else {
-            first_line.to_string()
-        });
-    }
-    let password = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if password.is_empty() {
-        return Err("secret-tool lookup returned empty secret".to_string());
-    }
-    Ok(password)
-}
-
-#[cfg(target_os = "windows")]
-fn windows_go_keyring_target(service: &str, user: &str) -> String {
-    format!("{service}:{user}")
-}
-
-#[cfg(target_os = "windows")]
-fn read_windows_keyring_password(service: &str, account: Option<&str>) -> KeyringReadResult {
-    let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-    let mut unavailable_errors: Vec<String> = Vec::new();
-    let mut saw_no_entry = false;
-
-    if !user.is_empty() {
-        let go_target = windows_go_keyring_target(service, user);
-        match keyring::Entry::new_with_target(&go_target, service, user) {
-            Ok(entry) => match entry.get_password() {
-                Ok(password) if !password.trim().is_empty() => {
-                    return KeyringReadResult::Found(password)
-                }
-                Ok(_) => saw_no_entry = true,
-                Err(keyring::Error::NoEntry) => saw_no_entry = true,
-                Err(e) => unavailable_errors.push(format!("go-keyring target {service}: {e}")),
-            },
-            Err(e) => unavailable_errors.push(format!("go-keyring target {service}: {e}")),
-        }
-    }
-
-    match keyring::Entry::new(service, user) {
-        Ok(entry) => match entry.get_password() {
-            Ok(password) if !password.trim().is_empty() => {
-                return KeyringReadResult::Found(password)
-            }
-            Ok(_) => saw_no_entry = true,
-            Err(keyring::Error::NoEntry) => saw_no_entry = true,
-            Err(e) => unavailable_errors.push(format!("keyring crate default: {e}")),
-        },
-        Err(e) => unavailable_errors.push(format!("keyring crate default: {e}")),
-    }
-
-    if !unavailable_errors.is_empty() {
-        KeyringReadResult::Unavailable(unavailable_errors.join("; "))
-    } else if saw_no_entry {
-        KeyringReadResult::NotFound
-    } else {
-        KeyringReadResult::NotFound
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn write_windows_keyring_password(
-    service: &str,
-    account: Option<&str>,
-    value: &str,
-) -> Result<(), String> {
-    let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-    if !user.is_empty() {
-        let go_target = windows_go_keyring_target(service, user);
-        if let Ok(entry) = keyring::Entry::new_with_target(&go_target, service, user) {
-            if entry.set_password(value).is_ok() {
-                return Ok(());
-            }
-        }
-    }
-    keyring::Entry::new(service, user)
-        .map_err(|e| e.to_string())?
-        .set_password(value)
-        .map_err(|e| e.to_string())
-}
-
-fn write_platform_keyring_password(
-    service: &str,
-    account: Option<&str>,
-    value: &str,
-) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        return write_windows_keyring_password(service, account, value);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-        keyring::Entry::new(service, user)
-            .map_err(|e| e.to_string())?
-            .set_password(value)
-            .map_err(|e| e.to_string())
-    }
-}
-
-fn read_platform_keyring_password(service: &str, account: Option<&str>) -> KeyringReadResult {
-    #[cfg(target_os = "windows")]
-    {
-        return read_windows_keyring_password(service, account);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-        match keyring::Entry::new(service, user) {
-            Ok(entry) => match entry.get_password() {
-                Ok(password) if !password.trim().is_empty() => {
-                    return KeyringReadResult::Found(password)
-                }
-                Ok(_) => return KeyringReadResult::NotFound,
-                Err(keyring::Error::NoEntry) => {
-                    // Entry genuinely absent in default keyring; on Linux check secret-tool once
-                    // in case an existing entry was stored with different attributes.
-                }
-                Err(e) => {
-                    // Locked keyring, dismissed unlock prompt, or D-Bus error — do NOT fall
-                    // through to secret-tool or key creation (would trigger duplicate prompts).
-                    return KeyringReadResult::Unavailable(e.to_string());
-                }
-            },
-            Err(e) => return KeyringReadResult::Unavailable(e.to_string()),
-        };
-
-        #[cfg(target_os = "linux")]
-        {
-            match read_linux_secret_tool_password(service, account) {
-                Ok(password) => KeyringReadResult::Found(password),
-                Err(err)
-                    if err.contains("returned no entry")
-                        || err.contains("returned empty secret")
-                        || err.contains("secret-tool not installed") =>
-                {
-                    KeyringReadResult::NotFound
-                }
-                Err(err) => KeyringReadResult::Unavailable(err),
-            }
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        {
-            KeyringReadResult::NotFound
-        }
-    }
 }
 
 #[cfg(test)]

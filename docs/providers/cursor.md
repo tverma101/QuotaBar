@@ -24,6 +24,8 @@ into the Grok CLI is not required.
 
 Just be signed into the Cursor app. QuotaBar reads Cursor's local state database for session tokens and uses Keychain as a fallback. When the database already has a usable token, optional Keychain reads are skipped, except when a free-plan account's token subject is needed to select the correct credential. Rotated Keychain tokens are saved under the current-user account and read back before legacy service-only entries. Nothing extra to install or configure.
 
+A saved account credential added in Settings on Windows uses its own access or session key and optional refresh token. It does not read or overwrite the machine's local Cursor login, and it does not receive local Cursor history as a fallback. An extra account without its own saved credential fails closed.
+
 A newer **Refresh Now** supersedes credential reads still queued by an older refresh, so they cannot
 raise a late Keychain dialog or undo the newer action's grant.
 

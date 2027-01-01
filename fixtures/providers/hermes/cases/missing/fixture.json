@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "displayName": "Hermes",
+  "description": "No Hermes state database exists in the fixture home.",
+  "categories": ["missing"],
+  "now": 1784115000,
+  "homeEnv": "HERMES_HOME",
+  "inputs": [],
+  "expected": "expected.json"
+}

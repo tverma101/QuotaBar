@@ -2,8 +2,8 @@
 //! item, account-identity verification, and rotation-safe persistence.
 
 use crate::host::{
-    self, SecureAccount, SecureReadOutcome, SecureReadRequest, SecureWriteOutcome,
-    SecureWriteRequest,
+    self, SavedCredentialFields, SavedCredentialSaveOutcome, SavedCredentialUpdate, SecureAccount,
+    SecureReadOutcome, SecureReadRequest, SecureWriteOutcome, SecureWriteRequest,
 };
 use crate::paths;
 use crate::providers::private_file;
@@ -54,6 +54,8 @@ pub struct CodexAuth {
 pub enum CodexAuthSource {
     File(PathBuf),
     Keychain(String),
+    /// A saved account credential supplied by the host configuration (Windows provider accounts).
+    ProviderAccount,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +131,10 @@ pub struct CodexAuthStore {
     pub candidate_auth_homes: Vec<PathBuf>,
     pub additional_auth_homes: Vec<PathBuf>,
     pub keychain_auth_homes: Vec<PathBuf>,
+    pub saved_access_token: Option<String>,
+    pub saved_refresh_token: Option<String>,
+    pub saved_session_key: bool,
+    pub isolated_account: bool,
 }
 
 impl CodexAuthStore {
@@ -172,7 +178,57 @@ impl CodexAuthStore {
                 .map(PathBuf::from)
                 .collect(),
             keychain_auth_homes: Vec::new(),
+            saved_access_token: None,
+            saved_refresh_token: None,
+            saved_session_key: false,
+            isolated_account: false,
         }
+    }
+
+    pub fn with_saved_credential(
+        mut self,
+        access_token: Option<String>,
+        refresh_token: Option<String>,
+    ) -> Self {
+        self.saved_access_token = access_token
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        self.saved_refresh_token = refresh_token
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        self
+    }
+
+    pub fn with_saved_session_key(mut self, session_key: bool) -> Self {
+        self.saved_session_key = session_key;
+        self
+    }
+
+    pub fn with_isolated_account(mut self, isolated: bool) -> Self {
+        self.isolated_account = isolated;
+        self
+    }
+
+    fn has_saved_credential(&self) -> bool {
+        self.saved_access_token.is_some() || self.saved_refresh_token.is_some()
+    }
+
+    fn saved_state(&self) -> Option<CodexAuthState> {
+        if !self.has_saved_credential() {
+            return None;
+        }
+        Some(CodexAuthState {
+            auth: CodexAuth {
+                tokens: Some(CodexTokens {
+                    access_token: self.saved_access_token.clone(),
+                    refresh_token: self.saved_refresh_token.clone(),
+                    account_id: self.saved_access_token.as_deref().and_then(token_account_id),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            source: CodexAuthSource::ProviderAccount,
+        })
     }
 
     pub fn with_keychain_auth_homes(mut self, homes: &[String]) -> Self {
@@ -222,6 +278,18 @@ impl CodexAuthStore {
     }
 
     pub fn load_auth_candidates(&self) -> Result<Vec<CodexAuthState>, CodexAuthError> {
+        if let Some(state) = self.saved_state() {
+            if !self.matches_expected_account(&state.auth) {
+                return Err(CodexAuthError::AccountMismatch);
+            }
+            return Ok(vec![state]);
+        }
+        if self.isolated_account
+            && self.candidate_auth_homes.is_empty()
+            && self.keychain_auth_homes.is_empty()
+        {
+            return Ok(Vec::new());
+        }
         let mut candidates = Vec::new();
         let mut first_error = None;
         for path in self.auth_paths() {
@@ -280,6 +348,9 @@ impl CodexAuthStore {
         &self,
         ctx: Option<&crate::context::RefreshContext>,
     ) -> Result<Option<CodexAuthState>, CodexAuthError> {
+        if self.has_saved_credential() || self.isolated_account {
+            return Ok(None);
+        }
         self.load_keychain_accounts(self.keychain_account_candidates(), ctx)
     }
 
@@ -288,6 +359,11 @@ impl CodexAuthStore {
         ctx: Option<&crate::context::RefreshContext>,
         allow_default: bool,
     ) -> Result<Option<CodexAuthState>, CodexAuthError> {
+        if self.has_saved_credential()
+            || (self.isolated_account && self.keychain_auth_homes.is_empty())
+        {
+            return Ok(None);
+        }
         let mut seen = std::collections::HashSet::new();
         let mut accounts = Vec::new();
         for account in self.scoped_keychain_account_candidates() {
@@ -392,15 +468,75 @@ impl CodexAuthStore {
 
     pub fn save(
         &self,
+        ctx: &crate::context::RefreshContext,
         state: &CodexAuthState,
         replacing: &CodexAuthState,
     ) -> Result<(), CodexAuthError> {
         if state.source != replacing.source {
             return Err(CodexAuthError::TokenConflict);
         }
+        if matches!(replacing.source, CodexAuthSource::ProviderAccount) {
+            // Never overwrite a local login. The Windows host writes the saved row with a
+            // compare-and-swap so a concurrent account edit is not clobbered.
+            let previous_tokens = replacing.auth.tokens.as_ref();
+            let next_tokens = state.auth.tokens.as_ref();
+            let route = |token: Option<String>| {
+                if self.saved_session_key {
+                    (None, token)
+                } else {
+                    (token, None)
+                }
+            };
+            let (expected_access, expected_session) =
+                route(previous_tokens.and_then(|tokens| tokens.access_token.clone()));
+            let (next_access, next_session) =
+                route(next_tokens.and_then(|tokens| tokens.access_token.clone()));
+            let expected = SavedCredentialFields {
+                access_token: expected_access,
+                refresh_token: previous_tokens.and_then(|tokens| tokens.refresh_token.clone()),
+                session_key: expected_session,
+                expires_at: None,
+            };
+            let update = SavedCredentialFields {
+                access_token: next_access,
+                refresh_token: next_tokens.and_then(|tokens| tokens.refresh_token.clone()),
+                session_key: next_session,
+                expires_at: next_tokens
+                    .and_then(|tokens| tokens.access_token.as_deref())
+                    .and_then(access_token_expires_at)
+                    .map(|seconds| seconds.round() as i64),
+            };
+            let outcome = match host::saved_instance_id(ctx) {
+                Some(instance_id) => host::save_saved_credential(&SavedCredentialUpdate {
+                    instance_id,
+                    expected,
+                    update,
+                }),
+                None => SavedCredentialSaveOutcome::NotSupported,
+            };
+            match outcome {
+                SavedCredentialSaveOutcome::Saved => {}
+                SavedCredentialSaveOutcome::Stale => {
+                    crate::qlog!(
+                        Warn,
+                        crate::host::auth_tag(ID),
+                        "saved Codex account changed during token refresh; kept the new token for this refresh only"
+                    );
+                }
+                SavedCredentialSaveOutcome::NotSupported | SavedCredentialSaveOutcome::Failed => {
+                    crate::qlog!(
+                        Warn,
+                        crate::host::auth_tag(ID),
+                        "rotated saved-account Codex credential was not persisted by the host"
+                    );
+                }
+            }
+            return Ok(());
+        }
         let live = match &replacing.source {
             CodexAuthSource::File(path) => self.load_auth(path)?,
             CodexAuthSource::Keychain(account) => self.load_keychain_account(account, None)?,
+            CodexAuthSource::ProviderAccount => return Err(CodexAuthError::TokenConflict),
         };
         let Some(mut live) = live else {
             return Err(CodexAuthError::TokenConflict);
@@ -419,6 +555,7 @@ impl CodexAuthStore {
                 .map_err(|_| CodexAuthError::InvalidAuthPayload)?,
             CodexAuthSource::Keychain(_) => serde_json::to_string(&state.auth)
                 .map_err(|_| CodexAuthError::InvalidAuthPayload)?,
+            CodexAuthSource::ProviderAccount => return Err(CodexAuthError::TokenConflict),
         };
         match &state.source {
             CodexAuthSource::File(path) => private_file::write_private_file(path, text.as_bytes())
@@ -435,6 +572,7 @@ impl CodexAuthStore {
                     SecureWriteOutcome::Failed { .. } => Err(CodexAuthError::CredentialsUnreadable),
                 }
             }
+            CodexAuthSource::ProviderAccount => Err(CodexAuthError::TokenConflict),
         }
     }
 
@@ -575,17 +713,8 @@ pub fn has_token_like_auth(auth: &CodexAuth) -> bool {
         || auth.api_key.as_deref().is_some_and(|v| !v.is_empty())
 }
 
-fn identity_parts(auth: &CodexAuth) -> (Option<String>, Option<String>) {
-    let account_id = auth
-        .tokens
-        .as_ref()
-        .and_then(|t| t.account_id.as_deref())
-        .and_then(|v| normalized_identity_key(Some(v)));
-    let id_token_id = auth
-        .tokens
-        .as_ref()
-        .and_then(|t| t.id_token.as_deref())
-        .and_then(jwt_payload)
+fn token_account_id(token: &str) -> Option<String> {
+    jwt_payload(token)
         .and_then(|payload| {
             payload
                 .get("https://api.openai.com/auth")
@@ -595,13 +724,40 @@ fn identity_parts(auth: &CodexAuth) -> (Option<String>, Option<String>) {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
-        .and_then(|v| normalized_identity_key(Some(&v)));
-    (account_id, id_token_id)
+        .and_then(|v| normalized_identity_key(Some(&v)))
+}
+
+fn identity_parts(auth: &CodexAuth) -> (Option<String>, Option<String>) {
+    let tokens = auth.tokens.as_ref();
+    let account_id = tokens
+        .and_then(|t| t.account_id.as_deref())
+        .and_then(|v| normalized_identity_key(Some(v)));
+    let id_token_id = tokens
+        .and_then(|t| t.id_token.as_deref())
+        .and_then(token_account_id);
+    let access_token_id = tokens
+        .and_then(|t| t.access_token.as_deref())
+        .and_then(token_account_id);
+    (account_id, id_token_id.or(access_token_id))
 }
 
 fn has_identity_conflict(auth: &CodexAuth) -> bool {
-    let (account_id, id_token_id) = identity_parts(auth);
-    matches!((account_id, id_token_id), (Some(a), Some(b)) if !a.eq_ignore_ascii_case(&b))
+    let tokens = auth.tokens.as_ref();
+    let account_id = tokens
+        .and_then(|t| t.account_id.as_deref())
+        .and_then(|v| normalized_identity_key(Some(v)));
+    let id_token_id = tokens
+        .and_then(|t| t.id_token.as_deref())
+        .and_then(token_account_id);
+    let access_token_id = tokens
+        .and_then(|t| t.access_token.as_deref())
+        .and_then(token_account_id);
+    let token_ids_conflict = matches!(
+        (&id_token_id, &access_token_id),
+        (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b)
+    );
+    let account_conflicts = |token: &Option<String>| matches!((&account_id, token), (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b));
+    token_ids_conflict || account_conflicts(&id_token_id) || account_conflicts(&access_token_id)
 }
 
 #[cfg(test)]
@@ -663,6 +819,93 @@ mod tests {
         assert!(!store(Some("acct-b")).matches_expected_account(&auth));
     }
 
+    #[test]
+    fn saved_access_token_identity_uses_the_same_jwt_claim() {
+        let token = format!(
+            "x.{}.y",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                serde_json::to_vec(&json!({
+                    "https://api.openai.com/auth": {"chatgpt_account_id": "ACCT-WORK"}
+                }))
+                .unwrap()
+            )
+        );
+        let saved = CodexAuthStore::new(
+            PathBuf::from("/tmp/none"),
+            Arc::new(|_| None),
+            Some("acct-work".into()),
+            vec![],
+            vec![],
+        )
+        .with_saved_credential(Some(token), None)
+        .with_isolated_account(true);
+        let candidates = saved.load_auth_candidates().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].source, CodexAuthSource::ProviderAccount);
+        assert_eq!(
+            CodexAuthStore::account_identity(&candidates[0].auth).as_deref(),
+            Some("acct-work")
+        );
+        assert_eq!(
+            candidates[0]
+                .auth
+                .tokens
+                .as_ref()
+                .and_then(|tokens| tokens.account_id.as_deref()),
+            Some("acct-work")
+        );
+    }
+
+    #[test]
+    fn saved_session_key_rotation_targets_session_key() {
+        struct Capture(std::sync::Mutex<Option<SavedCredentialUpdate>>);
+        impl crate::host::Host for Capture {
+            fn log(&self, _level: crate::host::LogLevel, _tag: &str, _message: &str) {}
+            fn log_level(&self) -> crate::host::LogLevel {
+                crate::host::LogLevel::Error
+            }
+            fn secure_read(&self, _request: &SecureReadRequest) -> SecureReadOutcome {
+                SecureReadOutcome::NotFound
+            }
+            fn save_saved_credential(
+                &self,
+                update: &SavedCredentialUpdate,
+            ) -> SavedCredentialSaveOutcome {
+                *self.0.lock().unwrap() = Some(update.clone());
+                SavedCredentialSaveOutcome::Saved
+            }
+        }
+        let host = Arc::new(Capture(std::sync::Mutex::new(None)));
+        let store = CodexAuthStore::new(
+            PathBuf::from("/tmp/none"),
+            Arc::new(|_| None),
+            None,
+            vec![],
+            vec![],
+        )
+        .with_saved_credential(Some("old-session".into()), Some("old-refresh".into()))
+        .with_saved_session_key(true)
+        .with_isolated_account(true);
+        let original = store.load_auth_candidates().unwrap().remove(0);
+        let mut next = original.clone();
+        next.auth.tokens.as_mut().unwrap().access_token = Some("new-session".into());
+        next.auth.tokens.as_mut().unwrap().refresh_token = Some("new-refresh".into());
+        let mut ctx = crate::context::RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.config = Some(serde_json::json!({
+            "providerID": "codex:work",
+            "baseProviderID": "codex"
+        }));
+        crate::host::with_test_host(host.clone(), || {
+            store.save(&ctx, &next, &original).unwrap();
+        });
+        let update = host.0.lock().unwrap().clone().unwrap();
+        assert_eq!(update.expected.session_key.as_deref(), Some("old-session"));
+        assert_eq!(update.expected.access_token, None);
+        assert_eq!(update.update.session_key.as_deref(), Some("new-session"));
+        assert_eq!(update.update.access_token, None);
+        assert_eq!(update.update.refresh_token.as_deref(), Some("new-refresh"));
+    }
+
     enum ScopedReadBehavior {
         Missing,
         Permission,
@@ -718,6 +961,26 @@ mod tests {
             vec![],
         )
         .with_keychain_auth_homes(&[home.to_string_lossy().into_owned()])
+    }
+
+    #[test]
+    fn windows_profile_home_uses_the_same_config_and_dotfolders() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Users/dana");
+        let store = CodexAuthStore::new(
+            home.clone(),
+            Arc::new(|_| None),
+            None,
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            store.auth_paths(),
+            vec![
+                home.join(".config/codex/auth.json"),
+                home.join(".codex/auth.json"),
+            ]
+        );
     }
 
     #[test]

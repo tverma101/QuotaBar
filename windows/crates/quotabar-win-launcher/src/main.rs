@@ -224,10 +224,10 @@ mod tests {
     fn safe_join_accepts_nested_paths_and_rejects_traversal() {
         let base = Path::new("base");
         assert_eq!(
-            safe_join(base, "resources/bundled_plugins/claude/plugin.js").expect("safe path"),
+            safe_join(base, "resources/bundled_plugins/crofai/plugin.js").expect("safe path"),
             base.join("resources")
                 .join("bundled_plugins")
-                .join("claude")
+                .join("crofai")
                 .join("plugin.js")
         );
         assert!(safe_join(base, "../escape").is_err());

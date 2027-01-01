@@ -2,16 +2,17 @@
 //! OpenCode, Amp, Kimi, and GitHub Copilot.
 //!
 //! Replaces the external `ccusage` Node/npm/bunx subprocess runner with offline, zero-dependency
-//! Rust parsers sharing `log_usage_types` and bundled `model_pricing`.
+//! Rust parsers sharing `log_usage_types` and the engine's bundled pricing snapshot.
 
-use crate::claude_usage_scanner::parse_iso_timestamp;
+use crate::log_usage_types::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, ScanResultCache, TokenBreakdown, UsageFileCache,
     USAGE_FILE_CACHE_MAX_FILES, bounded_token_count, cap_log_files_by_mtime, contains_bytes,
     expand_tilde, for_each_line, since_local_midnight, usage_file_fingerprint,
     usage_scan_file_token_with_fingerprint, usage_scan_result_key, warn_unreadable_usage_file,
 };
-use crate::model_pricing::{ModelPricing, default_pricing};
+use crate::engine_bridge::pricing_snapshot;
+use quotabar_engine::pricing::ModelPricing;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -146,13 +147,13 @@ pub fn query_provider_daily(
     days_back: i32,
 ) -> (LogScanStatus, Vec<DailyUsageRow>) {
     let since = since_local_midnight(days_back);
-    let pricing = default_pricing();
+    let pricing = pricing_snapshot();
     let rows = match provider {
-        LocalCliProvider::OpenCode => scan_opencode_for_env(&opencode_dirs(), since, pricing),
-        LocalCliProvider::Amp => scan_amp(&amp_dirs(), since, pricing),
-        LocalCliProvider::Kimi => scan_kimi(&kimi_dirs(), since, pricing),
+        LocalCliProvider::OpenCode => scan_opencode_for_env(&opencode_dirs(), since, &pricing),
+        LocalCliProvider::Amp => scan_amp(&amp_dirs(), since, &pricing),
+        LocalCliProvider::Kimi => scan_kimi(&kimi_dirs(), since, &pricing),
         LocalCliProvider::Copilot => {
-            scan_copilot(&copilot_sources(), since, pricing)
+            scan_copilot(&copilot_sources(), since, &pricing)
         }
     };
     if rows.is_empty() {
@@ -429,7 +430,7 @@ fn aggregate_entries<'a>(
     // Large local histories repeat one model thousands of times. Canonical alias matching walks
     // regex rules and price resolution locks the shared catalog cache; memoize both per scan.
     let mut canonical_by_model: HashMap<&str, Option<String>> = HashMap::new();
-    let mut rates_by_model: HashMap<&str, Option<std::sync::Arc<crate::model_pricing::ModelRates>>> =
+    let mut rates_by_model: HashMap<&str, Option<std::sync::Arc<quotabar_engine::pricing::ModelRates>>> =
         HashMap::new();
     // Entries without a provider ID still get a content fingerprint. Identical rows are
     // deduplicated only across different source files, so repeated legitimate events inside
@@ -492,7 +493,7 @@ fn aggregate_entries<'a>(
                     .as_ref()
                     .map(|rate| {
                         rate.cost_dollars(
-                            &crate::model_pricing::pricing_tokens(&entry.tokens),
+                            &entry.tokens.engine_tokens(),
                             Some(entry.timestamp.timestamp() as f64),
                             true,
                         )
@@ -519,32 +520,6 @@ fn aggregate_entries<'a>(
 
 #[cfg(any(windows, test))]
 use quotabar_engine::providers::opencode::locations::windows_history_dirs as resolve_windows_opencode_history_dirs;
-
-#[cfg(any(windows, test))]
-pub(crate) fn windows_opencode_history_inputs_match(
-    explicit: &str,
-    xdg: &str,
-    process_explicit: Option<&str>,
-    process_xdg: Option<&str>,
-) -> bool {
-    let primary = process_explicit.unwrap_or_default().trim();
-    explicit == primary && (!primary.is_empty() || xdg == process_xdg.unwrap_or_default().trim())
-}
-
-// Unlike the generic plugin listDir, this history-only enumerator propagates
-// both opening and per-entry failures instead of yielding a partial listing.
-#[cfg(any(windows, test))]
-pub(crate) fn windows_opencode_history_list_dir(path: &Path) -> std::io::Result<Vec<String>> {
-    let mut names = std::fs::read_dir(path)?
-        .map(|entry| {
-            entry?.file_name().into_string().map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "unrepresentable history directory entry")
-            })
-        })
-        .collect::<std::io::Result<Vec<_>>>()?;
-    names.sort();
-    Ok(names)
-}
 
 #[cfg(windows)]
 pub(crate) fn windows_opencode_history_dirs_from_inputs(
@@ -1967,29 +1942,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_opencode_history_listing_rejects_missing_or_unreadable_roots() {
-        let root = temp_dir("opencode-windows-listing");
-        let existing = root.join("existing");
-        fs::create_dir_all(&existing).unwrap();
-        fs::write(existing.join("opencode-next.db"), b"fixture").unwrap();
-        fs::write(existing.join("opencode.db"), b"fixture").unwrap();
-        assert_eq!(windows_opencode_history_list_dir(&existing).unwrap(), vec!["opencode-next.db", "opencode.db"]);
-        assert!(windows_opencode_history_list_dir(&existing.join("opencode.db")).is_err());
-        fs::remove_dir_all(&existing).unwrap();
-        assert!(windows_opencode_history_list_dir(&existing).is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn windows_opencode_history_rejects_conflicting_shell_and_process_roots() {
-        assert!(windows_opencode_history_inputs_match("C:/Data", "", Some(" C:/Data "), None));
-        assert!(!windows_opencode_history_inputs_match("D:/ShellOnly", "", Some("C:/Process"), None));
-        assert!(!windows_opencode_history_inputs_match("D:/ShellOnly", "", None, None));
-        assert!(!windows_opencode_history_inputs_match("", "D:/ShellXdg", None, Some("C:/ProcessXdg")));
-        assert!(windows_opencode_history_inputs_match("C:/Data", "D:/UnusedXdg", Some("C:/Data"), None));
-    }
-
-    #[test]
     fn maps_supported_plugin_ids_including_multi_account_instances() {
         assert_eq!(
             LocalCliProvider::from_plugin_id("opencode"),
@@ -2044,7 +1996,7 @@ mod tests {
             conn.execute("INSERT INTO session_message VALUES (?1, ?2, ?3, ?4)",
                 rusqlite::params![format!("v2-{id}"), now.to_rfc3339(), role, payload]).unwrap();
         }
-        let rows = scan_opencode(&[dir.path().into()], since_local_midnight(7), default_pricing());
+        let rows = scan_opencode(&[dir.path().into()], since_local_midnight(7), &pricing_snapshot());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].total_tokens, 50);
     }
@@ -2087,7 +2039,7 @@ mod tests {
         });
         fs::write(msg_dir.join("msg-2.json"), legacy_msg.to_string()).unwrap();
 
-        let rows = scan_opencode(&[dir.clone()], since_local_midnight(7), default_pricing());
+        let rows = scan_opencode(&[dir.clone()], since_local_midnight(7), &pricing_snapshot());
         assert_eq!(rows.len(), 1);
         // msg-1 (1000+250+300+100 = 1650) + msg-2 (500+100 = 600) = 2250 (no duplicate!)
         assert_eq!(rows[0].total_tokens, 2250);
@@ -2152,7 +2104,7 @@ mod tests {
         });
         fs::write(threads.join("t2.json"), fallback_thread.to_string()).unwrap();
 
-        let rows = scan_amp(&[dir.clone()], since_local_midnight(7), default_pricing());
+        let rows = scan_amp(&[dir.clone()], since_local_midnight(7), &pricing_snapshot());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 500);
         assert_eq!(rows[0].output_tokens, 150);
@@ -2196,7 +2148,7 @@ mod tests {
 
         let roots = vec![dir.clone()];
         let since = since_local_midnight(7);
-        let pricing = default_pricing();
+        let pricing = pricing_snapshot();
         let cold_start = std::time::Instant::now();
         let cold_rows = scan_amp(&roots, since, &pricing);
         let cold = cold_start.elapsed();
@@ -2283,7 +2235,7 @@ mod tests {
         )
         .unwrap();
 
-        let rows = scan_kimi(&[dir.clone()], since_local_midnight(7), default_pricing());
+        let rows = scan_kimi(&[dir.clone()], since_local_midnight(7), &pricing_snapshot());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 300);
         assert_eq!(rows[0].output_tokens, 120);
@@ -2312,7 +2264,7 @@ mod tests {
             fs::write(session.join("wire.jsonl"), format!("{line}
 ")).unwrap();
         }
-        let rows = scan_kimi(&[dir.clone()], since_local_midnight(7), default_pricing());
+        let rows = scan_kimi(&[dir.clone()], since_local_midnight(7), &pricing_snapshot());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 200);
         assert_eq!(rows[0].output_tokens, 80);
@@ -2368,7 +2320,7 @@ mod tests {
         conn.execute_batch("COMMIT").unwrap();
         drop(conn);
 
-        let rows = scan_opencode(&[dir.clone()], since_local_midnight(1), default_pricing());
+        let rows = scan_opencode(&[dir.clone()], since_local_midnight(1), &pricing_snapshot());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 1010);
         assert_eq!(rows[0].output_tokens, 202);
@@ -2399,7 +2351,7 @@ mod tests {
         let cache = Mutex::new(None);
         let dirs = vec![dir.path().to_path_buf()];
         let since = since_local_midnight(7);
-        let pricing = default_pricing();
+        let pricing = pricing_snapshot();
         let mut rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 1000);
@@ -2476,7 +2428,7 @@ mod tests {
         let cache = Mutex::new(None);
         let dirs = vec![dir.clone()];
         let since = since_local_midnight(7);
-        let pricing = default_pricing();
+        let pricing = pricing_snapshot();
         let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 1500);
@@ -2533,7 +2485,7 @@ mod tests {
         let cache = Mutex::new(None);
         let dirs = vec![dir.clone()];
         let since = since_local_midnight(7);
-        let pricing = default_pricing();
+        let pricing = pricing_snapshot();
         let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 400);
@@ -2682,7 +2634,7 @@ mod tests {
             }],
         };
 
-        let rows = scan_copilot(&sources, since_local_midnight(7), default_pricing());
+        let rows = scan_copilot(&sources, since_local_midnight(7), &pricing_snapshot());
         assert_eq!(rows.len(), 1);
         // session-a shutdown (200 in, 90 out+reasoning, 20 cr, 30 cw = 340)
         // + session-b rec (300 in, 40 out = 340)
@@ -2770,7 +2722,7 @@ mod tests {
         let rows = scan_opencode_with_cache(
             &[dir.clone()],
             since_local_midnight(7),
-            &default_pricing(),
+            &pricing_snapshot(),
             &cache,
         );
         assert_eq!(rows.len(), 1);
@@ -2799,7 +2751,7 @@ mod tests {
         let rows = scan_opencode_with_cache(
             &[dir2.clone()],
             since_local_midnight(7),
-            &default_pricing(),
+            &pricing_snapshot(),
             &cache,
         );
         assert_eq!(rows.len(), 1);
@@ -2842,7 +2794,7 @@ mod tests {
         let rows = scan_opencode_with_cache(
             &[dir.clone()],
             since_local_midnight(7),
-            &default_pricing(),
+            &pricing_snapshot(),
             &cache,
         );
         assert_eq!(rows.len(), 1);
@@ -2894,7 +2846,7 @@ mod tests {
         let rows = scan_opencode_with_cache(
             &[dir.clone()],
             since_local_midnight(7),
-            &default_pricing(),
+            &pricing_snapshot(),
             &cache,
         );
         assert_eq!(rows.len(), 1);
@@ -2974,7 +2926,7 @@ mod tests {
         let rows = scan_opencode_with_cache(
             &[dir.clone()],
             since_local_midnight(7),
-            &default_pricing(),
+            &pricing_snapshot(),
             &cache,
         );
         assert_eq!(rows.len(), 1);
@@ -3035,7 +2987,7 @@ mod tests {
         let rows = scan_opencode_with_cache(
             &[dir.clone()],
             since_local_midnight(7),
-            &default_pricing(),
+            &pricing_snapshot(),
             &cache,
         );
         assert_eq!(rows.len(), 1);
@@ -3092,7 +3044,7 @@ mod tests {
         drop(conn);
 
         let cache = Mutex::new(None);
-        let pricing = default_pricing();
+        let pricing = pricing_snapshot();
         let start = std::time::Instant::now();
         let rows = scan_opencode_with_cache(
             &[dir.clone()],
@@ -3160,7 +3112,7 @@ mod tests {
                 &[],
                 Some(&resolved),
                 since_local_midnight(7),
-                &default_pricing(),
+                &pricing_snapshot(),
                 &cache,
             );
             assert_eq!(rows.len(), 1);

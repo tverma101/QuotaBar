@@ -62,21 +62,12 @@ impl ClaudeClient {
         self.http.send(&request, cancel)
     }
 
-    /// `Ok(None)` means verified; `Ok(Some(response))` is a non-2xx profile response that the
-    /// caller should treat as the usage response (Swift returns it unchanged).
-    pub fn verify_account(
+    pub fn fetch_profile(
         &self,
         access_token: &str,
-        expected_identity_key: &str,
         config: &ClaudeOAuthConfig,
         cancel: &crate::context::CancelToken,
-    ) -> Result<Option<http::Response>, ClaudeAuthError> {
-        let mut expected = expected_identity_key.split('|');
-        let (Some(expected_user), Some(expected_org), None) =
-            (expected.next(), expected.next(), expected.next())
-        else {
-            return Err(ClaudeAuthError::SessionExpired);
-        };
+    ) -> Result<http::Response, ClaudeAuthError> {
         let profile_url = match config.usage_url.rsplit_once('/') {
             Some((base, _)) => format!("{base}/profile"),
             None => return Err(ClaudeAuthError::InvalidOAuthUrl(config.usage_url.clone())),
@@ -86,28 +77,63 @@ impl ClaudeClient {
             .header("Accept", "application/json")
             .header("anthropic-beta", "oauth-2025-04-20")
             .timeout(Duration::from_secs(10));
-        let response = self
-            .http
+        self.http
             .send(&request, cancel)
-            .map_err(|_| ClaudeAuthError::SessionExpired)?;
-        if !response.is_success() {
-            return Ok(Some(response));
-        }
-        let profile: Value =
-            serde_json::from_slice(&response.body).map_err(|_| ClaudeAuthError::SessionExpired)?;
+            .map_err(|_| ClaudeAuthError::SessionExpired)
+    }
+
+    /// Verified history identity from a profile response (`account|organization`, or just the
+    /// account when the profile has no organization).
+    pub fn profile_identity(profile: &Value) -> Option<String> {
         let account = profile
             .get("account")
             .and_then(Value::as_object)
             .and_then(|a| a.get("uuid"))
-            .and_then(Value::as_str);
-        let organization = profile
-            .get("organization")
-            .and_then(Value::as_object)
-            .and_then(|o| o.get("uuid"))
-            .and_then(Value::as_str);
-        if !account.is_some_and(|value| value.eq_ignore_ascii_case(expected_user))
-            || !organization.is_some_and(|value| value.eq_ignore_ascii_case(expected_org))
-        {
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?
+            .to_lowercase();
+        match profile.get("organization") {
+            None | Some(Value::Null) => Some(account),
+            Some(Value::Object(organization)) => {
+                let org = organization
+                    .get("uuid")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())?
+                    .to_lowercase();
+                Some(format!("{account}|{org}"))
+            }
+            Some(_) => None,
+        }
+    }
+
+    pub fn parse_profile_identity(body: &[u8]) -> Option<String> {
+        let profile: Value = serde_json::from_slice(body).ok()?;
+        Self::profile_identity(&profile)
+    }
+
+    /// `Ok(None)` means verified; `Ok(Some(response))` is a non-2xx profile response that the
+    /// caller should treat as the usage response (Swift returns it unchanged).
+    pub fn verify_account(
+        &self,
+        access_token: &str,
+        expected_identity_key: &str,
+        config: &ClaudeOAuthConfig,
+        cancel: &crate::context::CancelToken,
+    ) -> Result<Option<http::Response>, ClaudeAuthError> {
+        let expected = expected_identity_key.trim();
+        if expected.split('|').count() != 2 {
+            return Err(ClaudeAuthError::SessionExpired);
+        }
+        let response = self.fetch_profile(access_token, config, cancel)?;
+        if !response.is_success() {
+            return Ok(Some(response));
+        }
+        let Some(identity) = Self::parse_profile_identity(&response.body) else {
+            return Err(ClaudeAuthError::SessionExpired);
+        };
+        if !identity.eq_ignore_ascii_case(expected) {
             return Err(ClaudeAuthError::SessionExpired);
         }
         Ok(None)
@@ -175,6 +201,33 @@ mod tests {
         assert_eq!(
             parse_refresh_response(401, b"<html>proxy</html>"),
             Err(ClaudeAuthError::TokenExpired)
+        );
+    }
+
+    #[test]
+    fn profile_identity_keeps_account_and_optional_organization() {
+        assert_eq!(
+            ClaudeClient::profile_identity(&serde_json::json!({
+                "account": {"uuid": "Acct-1"},
+                "organization": {"uuid": "Org-1"}
+            }))
+            .as_deref(),
+            Some("acct-1|org-1")
+        );
+        assert_eq!(
+            ClaudeClient::profile_identity(&serde_json::json!({
+                "account": {"uuid": "Acct-1"},
+                "organization": null
+            }))
+            .as_deref(),
+            Some("acct-1")
+        );
+        assert_eq!(
+            ClaudeClient::profile_identity(&serde_json::json!({
+                "account": {"uuid": "Acct-1"},
+                "organization": {}
+            })),
+            None
         );
     }
 

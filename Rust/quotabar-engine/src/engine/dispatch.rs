@@ -105,6 +105,7 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             ctx.is_manual = p.is_manual.unwrap_or(false);
             ctx.now = p.now.unwrap_or_else(now_timestamp);
             ctx.request_id = p.request_id;
+            ctx.config = p.config.clone();
             let mut cancel = CancelToken::new();
             engine.register_token(p.request_id, &mut cancel);
             ctx.cancel = cancel;
@@ -122,6 +123,7 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             ctx.is_manual = p.is_manual.unwrap_or(false);
             ctx.now = p.now.unwrap_or_else(now_timestamp);
             ctx.request_id = p.request_id;
+            ctx.config = p.config.clone();
             let mut cancel = CancelToken::new();
             engine.register_token(p.request_id, &mut cancel);
             ctx.cancel = cancel;

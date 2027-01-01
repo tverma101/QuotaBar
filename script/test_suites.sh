@@ -15,6 +15,14 @@ run_script_checks() {
     printf '\n==> CI workflow and coverage contracts\n'
     bash script/test_ci_workflow.sh
 
+    printf '\n==> Cross-platform parity guardrails\n'
+    python3 script/check_cross_platform_parity.py
+    python3 script/check_cross_platform_parity.py --self-test
+
+    printf '\n==> Shared provider fixture contract\n'
+    python3 script/check_provider_fixtures.py
+    python3 script/check_provider_fixtures.py --self-test
+
     printf '\n==> Shell measurement-driver regression tests (mocked Swift)\n'
     bash script/test_measure_token_accounting.sh
 

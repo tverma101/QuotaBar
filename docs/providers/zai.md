@@ -29,6 +29,8 @@ QuotaBar reads it from the first place it finds one, in this order:
 
 Keys saved by older builds at `~/.config/openusage/zai.json` keep working.
 
+On Windows, a key pasted into a saved account (**Add account**) takes precedence over local config files and environment variables. Extra Z.ai accounts use only their own saved key and never borrow the base account's key or environment values. Extra accounts also do not repeat this computer's local ZCode usage history; that history stays on the base account.
+
 You can also add and rotate the key from **Customize → Z.ai → API Key** without touching a file. Either
 way, nothing leaves your Mac except the same API calls Z.ai's own subscription UI makes.
 

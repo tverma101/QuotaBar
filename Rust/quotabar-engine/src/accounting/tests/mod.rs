@@ -4,6 +4,7 @@
 
 mod accumulator;
 mod history;
+mod history_fixtures;
 mod hours;
 mod spend_models;
 mod spend_tiles;

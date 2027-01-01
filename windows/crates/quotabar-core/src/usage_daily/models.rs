@@ -14,41 +14,30 @@ pub struct DailyModel {
 }
 
 pub(super) fn validated(raw: &Value, total: Option<i64>) -> Vec<DailyModel> {
-    let (Some(entries), Some(mut remaining)) = (raw.as_object(), total) else {
-        return Vec::new();
-    };
-    let mut models = Vec::with_capacity(entries.len());
-    for (id, usage) in entries {
-        let Some(tokens) = usage.get("totalTokens").and_then(Value::as_i64) else {
-            log::warn!("Ignoring a model breakdown with an invalid token count");
-            return Vec::new();
-        };
-        if tokens < 0 || tokens > remaining {
-            log::warn!("Ignoring a model breakdown inconsistent with the daily count");
-            return Vec::new();
-        }
-        remaining -= tokens;
-        let name = id.trim();
-        if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
-            log::warn!("Ignoring an invalid model name in daily usage");
-            continue;
-        }
-        let cost_usd = ["costUsd", "costUSD", "totalCost"]
-            .iter()
-            .filter_map(|key| usage.get(key).and_then(Value::as_f64))
-            .find(|value| value.is_finite() && *value >= 0.0);
-        if tokens > 0 || cost_usd.is_some() {
-            models.push(DailyModel {
-                name: name.to_string(),
-                display_name: None,
-                total_tokens: tokens,
-                cost_usd,
-                cost_incomplete: usage.get("costIncomplete") == Some(&Value::Bool(true))
-                    || (tokens > 0 && cost_usd.is_none()),
-            });
+    use quotabar_engine::accounting::{ModelBreakdownError, validate_model_breakdown};
+    match validate_model_breakdown(raw, total) {
+        Ok(models) => models
+            .into_iter()
+            .map(|model| DailyModel {
+                name: model.name,
+                display_name: model.display_name,
+                total_tokens: model.total_tokens,
+                cost_usd: model.cost_usd,
+                cost_incomplete: model.cost_incomplete,
+            })
+            .collect(),
+        Err(error) => {
+            match error {
+                ModelBreakdownError::InvalidTokenCount => {
+                    log::warn!("Ignoring a model breakdown with an invalid token count");
+                }
+                ModelBreakdownError::InconsistentTotal => {
+                    log::warn!("Ignoring a model breakdown inconsistent with the daily count");
+                }
+            }
+            Vec::new()
         }
     }
-    models
 }
 
 pub(super) fn decode(json: Option<&str>) -> Vec<DailyModel> {

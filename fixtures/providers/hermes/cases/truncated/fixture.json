@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "displayName": "Hermes",
+  "description": "A valid database is cut off partway through its first page, as during an interrupted copy or rotation.",
+  "categories": ["truncated"],
+  "now": 1784115000,
+  "homeEnv": "HERMES_HOME",
+  "inputs": [
+    {
+      "kind": "sqlite-sql",
+      "target": "state.db",
+      "sql": "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, ended_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, api_call_count INTEGER, estimated_cost_usd REAL, billing_provider TEXT, billing_base_url TEXT); INSERT INTO sessions VALUES ('today', 'example/model', 1784114400, 1784114700, 2000, 400, 0, 0, 0, 1, 0.5, 'example', NULL);"
+    },
+    { "kind": "truncate", "target": "state.db", "bytes": 256 }
+  ],
+  "expected": "expected.json"
+}

@@ -1,0 +1,16 @@
+{
+  "displayName": "Devin",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "Run devin auth login or sign in to Devin and try again.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "devin",
+  "warning": null
+}

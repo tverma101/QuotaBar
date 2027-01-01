@@ -1,5 +1,10 @@
 # Claude Code
 
+On Windows, Claude refreshes through the shared Rust engine (`Rust/quotabar-engine/src/providers/claude/`)
+by default; the legacy plugin and duplicate scanner are deleted. Rotated tokens for a saved QuotaBar
+account are written atomically back to that account row in `provider_accounts.json`; shared machine
+logins are not overwritten by an extra account.
+
 > Reverse-engineered, undocumented API. May change without notice.
 
 ## Overview
@@ -126,6 +131,6 @@ Content-Type: application/json
 
 When Anthropic rate-limits the usage request, QuotaBar waits out the requested delay between refreshes and keeps showing the last known limits. It never asks more than once a minute.
 
-Native Rust scanner reads Claude Code JSONL session logs. Pi coding-agent daily usage attributed to Claude is merged into Claude spend tiles. `advisor_message` iterations inside a usage event are counted as separate model entries.
+The shared Rust engine scanner reads Claude Code JSONL session logs. Pi coding-agent daily usage attributed to Claude is merged into Claude spend tiles. `advisor_message` iterations inside a usage event are counted as separate model entries.
 
-Daily rows are bucketed by local calendar day, and lookbacks open at local midnight (DST-aware), so a timestamp cutoff and its day keys always agree. The plugin queries from local today minus 29 days, so the "Last 30 Days" tile sums exactly those 30 local calendar days. The native scanner honors any queried `YYYYMMDD` local date at its local midnight with no added day; a missing or impossible date falls back to the local midnight 30 days back.
+Daily rows are bucketed by local calendar day, and lookbacks open at local midnight (DST-aware), so a timestamp cutoff and its day keys always agree. The engine queries from local today minus 29 days, so the "Last 30 Days" tile sums exactly those 30 local calendar days. The engine scanner honors any queried `YYYYMMDD` local date at its local midnight with no added day; a missing or impossible date falls back to the local midnight 30 days back.

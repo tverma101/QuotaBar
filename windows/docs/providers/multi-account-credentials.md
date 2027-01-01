@@ -63,6 +63,36 @@ If multiple accounts refresh in the app at the same time, their rotated credenti
 
 ---
 
+## Shared engine contract
+
+The shared Rust engine reads one account row through `RefreshContext.config`. The Windows bridge builds that config from `provider_accounts.json` and the probe context for all shared providers; `provider_accounts.json` and its encryption envelope stay unchanged. Order, disabled state, and labels stay in the shell's provider settings; the engine only receives per-account values. Plain base accounts keep the shared local login. A saved credential, an extra account, or a registered Codex home scopes the row with `cardID`/`providerID` = instance id.
+
+| Provider | Instance example | Engine config fields | Saved credential | Rotation / history |
+| -------- | ---------------- | -------------------- | ---------------- | ------------------ |
+| Claude | `claude:work` | `cardID`, `providerID`, `displayName`, `accountLabel`, `credentialSource`, `allowsUnattributedSessions=false`, `allowsUnattributedPiUsage=false` | `credential`, `accessToken`, `refreshToken`, `sessionKey`, `expiresAt` | Extra accounts never claim shared history; rotated tokens go to the owning Windows account row, not a shared login. |
+| Codex | `codex:work` | `cardID`, `providerID`, `expectedIdentityKey`, `initialAccountIdentityKey`, `candidateAuthHomes`, `additionalAuthHomes`, `keychainAuthHomes`, `logHomes`, `allowsKeychainFallback=false`, `allowsUnattributedPiUsage` | same common fields | Registered home keeps its own home, keychain account, logs, and identity (`codex_home.account_id`). |
+| Cursor / Cursor Nightly | `cursor:work` | `cardID`, `providerID`, `credentialSource`, `effectiveAccessToken` | `credential`, `accessToken`, `refreshToken`, `sessionKey`, `expiresAt` | `effectiveAccessToken` is `accessToken`, falling back to `sessionKey` (same as the plugin). |
+| Devin | `devin:work` | `cardID`, `providerID`, `credentialSource` | `credential`, `accessToken`, `refreshToken`, `expiresAt` | Access token is the session token. |
+| Grok | `grok:work` | `cardID`, `providerID`, `credentialSource` | `credential`, `accessToken`, `refreshToken`, `expiresAt` | Extra accounts keep their own token pair. |
+| OpenRouter / Z.ai | `openrouter:work`, `zai:work` | `cardID`, `providerID`, `credentialSource` | `credential`, `apiKey`, `accessToken`, `expiresAt` | `apiKey` is the effective saved token. |
+| Copilot | `copilot:work` | `cardID`, `providerID`, `credentialSource` | `credential`, `apiKey`, `accessToken`, `expiresAt` | `apiKey` is the saved GitHub token. |
+| OpenCode / OpenCode Go | `opencode:work`, `opencode-go:work` | `cardID`, `providerID`, `credentialSource`, `activeKeyID` (when saved) | `credential`, `apiKey`, `accessToken`, `expiresAt` | Saved key scopes the active key to the instance. |
+| Antigravity / Hermes | base only | `cardID`, `providerID`, `credentialSource=local` | none | Local history only. The bridge rejects an extra account instead of repeating this PC's history. Google login reads stay denied. |
+
+`credentialSource` is `saved` when pasted credentials exist and `local` otherwise. The `credential` object is the canonical value; flat fields are aliases for provider code that reads one token. Clearing saved credentials deletes the base account row, so the next probe uses `local` again. Renaming an account keeps its stored credentials. A late rotation after an account was renamed keeps the new label; after removal, `update_credential_at_path` returns no update and never recreates the row. The engine persists rotated Claude, Codex, Cursor, and Grok saved-account tokens through `Host::save_saved_credential`, which writes the owning row atomically with compare-and-swap checks.
+
+`EngineHost` exposes the same OS credential adapter as the plugin host and the encrypted account store:
+
+- `NotFound` means the item is absent. A locked or unavailable store returns `Failed`, never `NotFound`.
+- `InteractionRequired`, `Denied`, `Deferred`, and `Cancelled` pass through to the engine. A background read never opens a prompt on a store that can prompt. Windows Credential Manager never prompts, so both background and manual reads are silent there.
+- A cancelled engine refresh returns `Cancelled` before touching the credential store.
+- Google/Antigravity credentials return `Denied` for reads and `Failed` for writes or deletes, matching the plugin host and public-build rules.
+- `secure_exists` checks credential attributes only. It checks the service-only layout and the signed-in user's layout, including the Windows go-keyring and keytar target names.
+
+**Rollback:** `provider_accounts.json` stays in the same format and location. All 11 shared providers refresh through the engine by default. `QUOTABAR_ENGINE_PROVIDERS` is a diagnostic allowlist: when set, only listed shared providers are served, and unlisted shared providers are unavailable because their legacy plugins and scanners are deleted. To roll back a cutover, revert the bridge mapping and restore the provider's legacy code; saved accounts and history stay in the same format.
+
+---
+
 ## Step-by-step by provider
 
 ### Amp

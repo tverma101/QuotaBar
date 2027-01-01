@@ -1,0 +1,16 @@
+{
+  "displayName": "OpenRouter",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "No OpenRouter API key. Set OPENROUTER_API_KEY or add it to ~/.config/quotabar/openrouter.json.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "openrouter",
+  "warning": null
+}

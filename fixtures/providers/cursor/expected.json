@@ -1,0 +1,16 @@
+{
+  "displayName": "Cursor",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "Not logged in. Sign in to the Grok Build desktop app.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "cursor",
+  "warning": null
+}

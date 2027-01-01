@@ -37,17 +37,27 @@ pub struct ScanStore {
     conn: Mutex<Option<Connection>>,
 }
 
+static SHARED: OnceLock<ScanStore> = OnceLock::new();
+
 impl ScanStore {
     /// The engine-wide store under the app data directory.
     pub fn shared() -> &'static ScanStore {
-        static STORE: OnceLock<ScanStore> = OnceLock::new();
-        STORE.get_or_init(|| {
+        SHARED.get_or_init(|| {
             #[cfg(test)]
             let path = test_store_path();
             #[cfg(not(test))]
             let path = crate::paths::cache_dir("scan").join("scan-cache.sqlite3");
             ScanStore::at(path)
         })
+    }
+
+    /// Closes the shared cache connection while keeping the store reusable. Callers that replace
+    /// the app-data directory (tests) must call this first on Windows, where an open SQLite file
+    /// cannot be deleted.
+    pub fn close_shared() {
+        if let Some(store) = SHARED.get() {
+            *store.conn.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        }
     }
 
     pub fn at(path: PathBuf) -> ScanStore {

@@ -16,6 +16,7 @@ The code is grouped by role:
   storage key; `Stores/Layout/` holds the dashboard layout (order, visibility, stars, undo).
 - `Services/` — shared infrastructure (HTTP, the local API, process running).
 - `Support/` — small shared helpers (formatting, parsing, animations).
+- `Updates/` — the updater that only public builds turn on: feed, verification, replacement, and state.
 - `Views/` — the SwiftUI screens, one folder per area:
   - `Dashboard/` — the provider cards, metric rows, and Total Spend.
   - `Accounts/` — the combined card for several accounts of one provider, and its sign-in rows.
@@ -24,6 +25,7 @@ The code is grouped by role:
   - `Settings/` — one file per Settings section, built from the shared `SettingsComponents`.
   - `History/`, `ShareCard/` — the history dashboard and the shareable screenshot cards.
   - `Popover/` — the popover chrome: header, footer, scrolling, and panel sizing.
+  - `Updates/` — the dashboard's update question.
   - `Components/` — small reusable pieces (tooltips, pills, blurred account names, drag reordering).
 - `CQuotabarCore/` — C ABI for the [Rust engine](rust-core.md), which handles macOS provider refreshes
   and also exposes local scanning and pricing primitives.
@@ -142,13 +144,15 @@ the previous session's outgoing page. A newer navigation supersedes pending anim
 ## Windows app
 
 The Windows app is a separate native edge in `windows/`: a Tauri/Rust backend owns the tray,
-window lifecycle, probe scheduler, provider-account store, local HTTP API, updater, and native usage
-scanners, while a React/WebView2 frontend renders the dashboard and settings. Most remote providers
-run as bundled JavaScript plugins inside a sandboxed QuickJS runtime; host capabilities such as HTTP,
-file access, local usage scanners, credential lookup, and usage-history ingestion are exposed by Rust.
-The Windows workspace does not yet link the macOS Rust engine. The
-[cross-platform proposal](cross-platform-consolidation.md) describes how to compare normalized usage
-and reuse provider logic while retaining each platform's UI, windowing, and credential integration.
+window lifecycle, probe scheduler, encrypted provider-account store, local HTTP API, updater, and
+thin SQLite history persistence, while a React/WebView2 frontend renders the dashboard and settings.
+All 11 shared providers refresh in the shared [Rust engine](rust-core.md#refreshing-a-windows-provider-in-the-engine)
+through `engine_bridge.rs`; their metadata and icons are embedded in `quotabar-core`, and duplicate
+Windows plugins and scanners are deleted. The backend also links the engine for pricing and usage
+accounting; `usage_history.sqlite3` keeps the existing schema and commands. Long-tail providers still
+run as bundled JavaScript plugins inside a sandboxed QuickJS runtime with Rust host capabilities.
+The [cross-platform proposal](cross-platform-consolidation.md) records the completed consolidation,
+compatibility window, and remaining owner decisions.
 
 ### Panel rendering
 

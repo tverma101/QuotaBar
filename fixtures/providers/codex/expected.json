@@ -1,0 +1,16 @@
+{
+  "displayName": "Codex",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#A3A3A3",
+      "label": "Status",
+      "subtitle": null,
+      "text": "No usage data",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "codex",
+  "warning": "Live Codex limits unavailable: Not logged in. Run `codex` to authenticate."
+}

@@ -79,7 +79,11 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Mirrors the native CLI/runtime step Windows CI runs.
+      # Mirrors the shared fixture gate and native CLI/runtime steps Windows CI runs.
+      - name: Test Shared Provider Fixtures
+        working-directory: windows
+        run: cargo test --locked --release -p quotabar-core --test provider_fixtures --test engine_bridge_fixture
+
       - name: Test Linux CLI and Provider Runtime
         working-directory: windows
         run: cargo test --locked --release -p quotabar-core -p quotabar-cli

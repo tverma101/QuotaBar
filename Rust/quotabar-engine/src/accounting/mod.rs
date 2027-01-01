@@ -6,6 +6,7 @@ pub mod accumulator;
 mod collate;
 pub mod day;
 mod format;
+pub mod history;
 mod hours;
 mod merge;
 pub mod presentation;
@@ -19,6 +20,12 @@ pub use collate::localized_standard_compare;
 pub(crate) use day::format_day;
 pub use day::{day_key, day_key_from_usage_date, day_key_in, DayZone, UsageHistoryWindow};
 pub use format::format_count_row;
+pub use history::{
+    canonicalize_history_rows, merge_daily_observation, normalize_history_day_key,
+    normalize_history_identity, retention_day_cutoff, validate_model_breakdown,
+    HistoryDailyObservation, HistoryDailyRow, HistoryModel, MergedDailyObservation,
+    ModelBreakdownError, ANTIGRAVITY_LEGACY_OVERLAP_SOURCE,
+};
 pub(crate) use hours::SAVED_TOTALS_LAYOUT;
 pub use merge::{codex_cross_source_model_identity, default_model_identity};
 pub use scan::LogUsageScan;

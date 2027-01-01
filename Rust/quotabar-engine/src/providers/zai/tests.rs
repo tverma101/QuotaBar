@@ -15,6 +15,7 @@ use crate::providers::api_key::{ApiKeyStatus, ReadKeyError};
 use crate::providers::ProviderRuntime;
 use crate::sqlite::{execute as sqlite_execute, SqliteError};
 use crate::time::DISTANT_PAST;
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -994,4 +995,126 @@ fn zcode_expired_and_drained_promotions_and_weekend_build_format() {
         matches!(line, MetricLine::Progress { used, limit, format: ProgressFormat::Count(suffix), detail: Some(detail), .. }
             if *used == 300_000_000.0 && *limit == 300_000_000.0 && suffix == "tokens" && detail.starts_with("Expires"))
     );
+}
+
+// ---- Windows saved-account credentials (bridge config) ----
+
+#[test]
+fn saved_account_key_wins_and_extra_accounts_fail_closed() {
+    with_env(&[], || {
+        let dir = TempDir::new().unwrap();
+        let spec = spec_with_paths(temp_config_paths(&dir));
+        spec.save_key("local-key").unwrap();
+        let http = Arc::new(FnClient::new(|req| {
+            if req.url == QUOTA_URL {
+                Ok(ok_json(QUOTA_BOTH))
+            } else {
+                Ok(ok_json(SUBSCRIPTION))
+            }
+        }));
+        let provider = ZAIProvider::new(spec, http.clone(), empty_scanner(&dir));
+
+        let saved = json!({
+            "providerID": "zai:work",
+            "baseProviderID": "zai",
+            "credentialSource": "saved",
+            "apiKey": "saved-key"
+        });
+        assert!(provider.has_local_credentials_with_config(Some(&saved)));
+        let mut context = ctx(NOW);
+        context.config = Some(saved);
+        let snap = provider.refresh(&context);
+        assert_eq!(snap.error_category, None);
+        {
+            let requests = http.requests.lock().unwrap();
+            assert!(!requests.is_empty());
+            assert!(requests.iter().all(|req| req
+                .headers
+                .contains(&("Authorization".to_string(), "Bearer saved-key".to_string()))));
+        }
+
+        let missing_extra = json!({
+            "providerID": "zai:work",
+            "baseProviderID": "zai",
+            "credentialSource": "local",
+            "cardID": "zai:work"
+        });
+        let no_http = MockClient::new(vec![]);
+        let p = ZAIProvider::new(
+            spec_with_paths(temp_config_paths(&dir)),
+            no_http.clone(),
+            empty_scanner(&dir),
+        );
+        assert!(!p.has_local_credentials_with_config(Some(&missing_extra)));
+        let mut context = ctx(NOW);
+        context.config = Some(missing_extra);
+        let snap = p.refresh(&context);
+        assert_eq!(snap.error_category, Some(ErrorCategory::NotLoggedIn));
+        assert_eq!(
+            error_badge(&snap).as_deref(),
+            Some(auth::MISSING_ACCOUNT_KEY_ERROR)
+        );
+        assert!(no_http.requests.lock().unwrap().is_empty());
+
+        let local_base = json!({
+            "providerID": "zai",
+            "baseProviderID": "zai",
+            "credentialSource": "local"
+        });
+        let local_http = Arc::new(FnClient::new(|req| {
+            if req.url == QUOTA_URL {
+                Ok(ok_json(QUOTA_BOTH))
+            } else {
+                Ok(ok_json(SUBSCRIPTION))
+            }
+        }));
+        let p = ZAIProvider::new(
+            spec_with_paths(temp_config_paths(&dir)),
+            local_http.clone(),
+            empty_scanner(&dir),
+        );
+        assert!(p.has_local_credentials_with_config(Some(&local_base)));
+        let mut context = ctx(NOW);
+        context.config = Some(local_base);
+        let snap = p.refresh(&context);
+        assert_eq!(snap.error_category, None);
+        assert!(local_http.requests.lock().unwrap().iter().any(|req| req
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "Bearer local-key")));
+    });
+}
+
+#[test]
+fn extra_zai_account_does_not_repeat_local_zcode_history() {
+    with_env(&[], || {
+        let dir = TempDir::new().unwrap();
+        let scanner = make_zcode_fixture(
+            &dir,
+            "CREATE TABLE model_usage (input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, model_id, provider_id, started_at);
+             INSERT INTO model_usage VALUES (100, 20, 0, 0, 'glm-4', 'account:zai-start-plan', 1794160000000);",
+            None,
+        );
+        let http = Arc::new(FnClient::new(|req| {
+            if req.url == QUOTA_URL {
+                Ok(ok_json(QUOTA_BOTH))
+            } else {
+                Ok(ok_json(SUBSCRIPTION))
+            }
+        }));
+        let provider = ZAIProvider::new(spec_with_paths(temp_config_paths(&dir)), http, scanner);
+        let config = json!({
+            "providerID": "zai:work",
+            "baseProviderID": "zai",
+            "credentialSource": "saved",
+            "apiKey": "saved-key"
+        });
+        let mut context = ctx(NOW);
+        context.now = 1_794_160_000.0;
+        context.config = Some(config);
+        let snap = provider.refresh(&context);
+        assert_eq!(snap.error_category, None);
+        assert!(snap.usage_history.is_none());
+        assert!(!snap.lines.iter().any(|line| line.label() == "Last 30 Days"));
+    });
 }

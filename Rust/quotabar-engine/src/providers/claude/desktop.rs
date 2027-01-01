@@ -20,11 +20,8 @@ type Aes128CbcDec = cbc::Decryptor<Aes128>;
 
 const CACHE_V1_KEY: &str = "oauth:tokenCache";
 const CACHE_V2_KEY: &str = "oauth:tokenCacheV2";
-const CONFIG_PATH: &str = "Library/Application Support/Claude/config.json";
-const COOKIE_PATHS: [&str; 2] = [
-    "Library/Application Support/Claude/Cookies",
-    "Library/Application Support/Claude/Network/Cookies",
-];
+const CONFIG_FILE: &str = "config.json";
+const COOKIE_FILES: [&str; 2] = ["Cookies", "Network/Cookies"];
 const COOKIE_HOSTS: [&str; 2] = [".claude.ai", "claude.ai"];
 const API_HOST: &str = "https://api.anthropic.com";
 const PRODUCTION_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -58,38 +55,65 @@ pub struct ClaudeDesktopCredentialResult {
 }
 
 pub struct ClaudeDesktopStore {
-    home: PathBuf,
+    roots: Vec<PathBuf>,
 }
 
 impl ClaudeDesktopStore {
     pub fn new(home: PathBuf) -> Self {
-        ClaudeDesktopStore { home }
+        let roots = super::roots::claude_desktop_roots_for(
+            crate::paths::Platform::current(),
+            &home,
+            &crate::host::env_var,
+            crate::paths::known_roaming_app_data().as_deref(),
+            crate::paths::known_local_app_data().as_deref(),
+        );
+        ClaudeDesktopStore { roots }
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
-        self.home.join(relative)
+    #[cfg(test)]
+    fn with_roots(roots: Vec<PathBuf>) -> Self {
+        ClaudeDesktopStore { roots }
+    }
+
+    fn config_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.roots.iter().map(|root| root.join(CONFIG_FILE))
+    }
+
+    fn cookie_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.roots
+            .iter()
+            .flat_map(|root| COOKIE_FILES.iter().map(move |file| root.join(file)))
     }
 
     pub fn credential_material_status(&self) -> ClaudeDesktopCredentialMaterialStatus {
-        let text = match std::fs::read_to_string(self.path(CONFIG_PATH)) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return ClaudeDesktopCredentialMaterialStatus::Absent
+        let mut parsed = None;
+        let mut saw_unreadable = false;
+        for path in self.config_paths() {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    if let Ok(root) = serde_json::from_str::<Value>(&text) {
+                        if root.get(CACHE_V2_KEY).is_some_and(Value::is_string)
+                            || root.get(CACHE_V1_KEY).is_some_and(Value::is_string)
+                        {
+                            parsed = Some(root);
+                            break;
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => saw_unreadable = true,
             }
-            Err(_) => return ClaudeDesktopCredentialMaterialStatus::Unreadable,
-        };
-        let Some(root) = serde_json::from_str::<Value>(&text).ok() else {
-            return ClaudeDesktopCredentialMaterialStatus::Absent;
-        };
-        if !root.get(CACHE_V2_KEY).is_some_and(Value::is_string)
-            && !root.get(CACHE_V1_KEY).is_some_and(Value::is_string)
-        {
-            return ClaudeDesktopCredentialMaterialStatus::Absent;
+        }
+        if parsed.is_none() {
+            return if saw_unreadable {
+                ClaudeDesktopCredentialMaterialStatus::Unreadable
+            } else {
+                ClaudeDesktopCredentialMaterialStatus::Absent
+            };
         }
         let sql = "SELECT 1 FROM cookies WHERE name = 'lastActiveOrg' AND host_key IN ('.claude.ai', 'claude.ai') LIMIT 1";
         let mut saw_unreadable = false;
-        for relative in COOKIE_PATHS {
-            let path = self.path(relative);
+        for path in self.cookie_paths() {
             if !path.exists() {
                 continue;
             }
@@ -107,10 +131,29 @@ impl ClaudeDesktopStore {
     }
 
     pub fn last_known_account_uuid(&self) -> Option<String> {
-        let text = std::fs::read_to_string(self.path(CONFIG_PATH)).ok()?;
-        let root: Value = serde_json::from_str(&text).ok()?;
-        let raw = root.get("lastKnownAccountUuid")?.as_str()?;
-        uuid_like(raw).then(|| raw.to_lowercase())
+        let mut fallback = None;
+        for path in self.config_paths() {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(root) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Some(raw) = root.get("lastKnownAccountUuid").and_then(Value::as_str) else {
+                continue;
+            };
+            if !uuid_like(raw) {
+                continue;
+            }
+            let account = raw.to_lowercase();
+            if root.get(CACHE_V2_KEY).is_some_and(Value::is_string)
+                || root.get(CACHE_V1_KEY).is_some_and(Value::is_string)
+            {
+                return Some(account);
+            }
+            fallback.get_or_insert(account);
+        }
+        fallback
     }
 
     pub fn load(
@@ -227,18 +270,28 @@ impl ClaudeDesktopStore {
     }
 
     fn load_caches(&self, key: &[u8]) -> Result<(Option<Value>, Option<Value>), DesktopError> {
-        let text = std::fs::read_to_string(self.path(CONFIG_PATH))
-            .map_err(|_| DesktopError::ReadFailed)?;
-        let root: Value = serde_json::from_str(&text).map_err(|_| DesktopError::ReadFailed)?;
-        Ok((
-            decode_cache(root.get(CACHE_V2_KEY), key)?,
-            decode_cache(root.get(CACHE_V1_KEY), key)?,
-        ))
+        for path in self.config_paths() {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(root) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if !root.get(CACHE_V2_KEY).is_some_and(Value::is_string)
+                && !root.get(CACHE_V1_KEY).is_some_and(Value::is_string)
+            {
+                continue;
+            }
+            return Ok((
+                decode_cache(root.get(CACHE_V2_KEY), key)?,
+                decode_cache(root.get(CACHE_V1_KEY), key)?,
+            ));
+        }
+        Err(DesktopError::ReadFailed)
     }
 
     fn active_organization(&self, key: &[u8]) -> Option<String> {
-        for relative in COOKIE_PATHS {
-            let database = self.path(relative);
+        for database in self.cookie_paths() {
             if !database.exists() {
                 continue;
             }
@@ -561,6 +614,30 @@ fn parse_cache_key(value: &str) -> Option<CacheKey> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_desktop_material_from_the_first_matching_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        let store = ClaudeDesktopStore::with_roots(vec![first.clone(), second.clone()]);
+        assert_eq!(
+            store.credential_material_status(),
+            ClaudeDesktopCredentialMaterialStatus::Absent
+        );
+        std::fs::create_dir_all(&second).unwrap();
+        let account = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        std::fs::write(
+            second.join(CONFIG_FILE),
+            serde_json::to_vec(&json!({
+                "lastKnownAccountUuid": account,
+                CACHE_V2_KEY: "not-a-valid-cache"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store.last_known_account_uuid().as_deref(), Some(account));
+    }
 
     #[test]
     fn selects_production_full_scope_over_stale_long_ttl() {

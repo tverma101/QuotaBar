@@ -16,7 +16,7 @@ pub mod sources;
 #[cfg(test)]
 mod tests;
 
-use self::auth::{AuthError, GoKey};
+use self::auth::{AuthError, GoKey, KeySource};
 use self::client::{AccountUsage, ClientError, GoClient};
 use self::mapper::account_meter_lines;
 use self::scanner::{FoldSources, OpenCodeScan, ScanError};
@@ -47,6 +47,13 @@ struct Config {
     data_directory: Option<PathBuf>,
     additional_history_directories: Vec<PathBuf>,
     active_key_id: Option<String>,
+    provider_id: Option<String>,
+    base_provider_id: Option<String>,
+    card_id: Option<String>,
+    display_name: Option<String>,
+    account_label: Option<String>,
+    credential_source: Option<String>,
+    saved_key: Option<String>,
     gateway_claude: bool,
     gateway_codex: bool,
     gateway_hermes: bool,
@@ -93,6 +100,20 @@ impl Config {
         };
         let bool_value =
             |key: &str, default: bool| object.get(key).and_then(Value::as_bool).unwrap_or(default);
+        let nested_credential = object.get("credential").and_then(Value::as_object);
+        let nested_string = |key: &str| {
+            nested_credential
+                .and_then(|credential| credential.get(key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let saved_key = string("apiKey")
+            .or_else(|| string("accessToken"))
+            .or_else(|| string("sessionKey"))
+            .or_else(|| nested_string("accessToken"))
+            .or_else(|| nested_string("sessionKey"));
         let string_map = |key: &str, lowercase_keys: bool| {
             object
                 .get(key)
@@ -122,6 +143,13 @@ impl Config {
             additional_history_directories: paths("additionalHistoryDirectories")
                 .unwrap_or_default(),
             active_key_id: string("activeKeyID"),
+            provider_id: string("providerID"),
+            base_provider_id: string("baseProviderID"),
+            card_id: string("cardID"),
+            display_name: string("displayName"),
+            account_label: string("accountLabel"),
+            credential_source: string("credentialSource").map(|value| value.to_ascii_lowercase()),
+            saved_key,
             gateway_claude: bool_value("gatewayClaude", true),
             gateway_codex: bool_value("gatewayCodex", true),
             gateway_hermes: bool_value("gatewayHermes", true),
@@ -160,6 +188,64 @@ impl Config {
                 })
                 .unwrap_or_default(),
         }
+    }
+
+    /// The account row that asked for this refresh, if the host provided one. A base-card
+    /// `activeKeyID` alone is not an account identity: it can select a key saved in local settings.
+    fn account_instance(&self) -> Option<&str> {
+        self.provider_id.as_deref().or(self.card_id.as_deref())
+    }
+
+    /// True for a row such as `opencode:work` or `opencode-go:work`. Only this PC's own OpenCode
+    /// history belongs to the base card, so scoped rows never inherit it.
+    fn is_extra_account(&self) -> bool {
+        let Some(instance) = self
+            .account_instance()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return false;
+        };
+        if matches!(instance, ID | "opencode-go") {
+            return false;
+        }
+        let family = self
+            .base_provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| instance.split_once(':').map_or(instance, |(base, _)| base));
+        instance != family
+    }
+
+    fn owns_local_history(&self) -> bool {
+        !self.is_extra_account()
+    }
+
+    /// A saved account key or its explicit `credentialSource: "saved"` marker must fail closed:
+    /// a missing or cleared saved key never falls back to the machine's local login.
+    fn uses_saved_credential_only(&self) -> bool {
+        self.saved_key.is_some() || self.credential_source.as_deref() == Some("saved")
+    }
+
+    fn account_key(&self) -> Option<GoKey> {
+        let key = self.saved_key.clone()?;
+        let id = self
+            .active_key_id
+            .clone()
+            .or_else(|| self.account_instance().map(str::to_string))
+            .unwrap_or_else(|| ID.to_string());
+        let name = self
+            .account_label
+            .clone()
+            .or_else(|| self.display_name.clone())
+            .unwrap_or_else(|| self.account_instance().unwrap_or(ID).to_string());
+        Some(GoKey {
+            name,
+            key,
+            id,
+            source: KeySource::AppSaved,
+        })
     }
 }
 
@@ -229,7 +315,60 @@ impl OpenCodeProvider {
             .unwrap_or_else(|| auth::data_directory(&self.home, &host::env_var))
     }
 
+    /// History databases on this machine. On Windows the native scanner also reads
+    /// `%LOCALAPPDATA%\opencode` when no explicit data root wins; primary credentials stay on the
+    /// plugin's default `~/.local/share/opencode` root.
+    fn history_databases(&self, config: &Config) -> Result<Vec<PathBuf>, AuthError> {
+        let mut roots = if config.data_directory.is_some() {
+            vec![self.data_directory(config)]
+        } else {
+            auth::history_roots_for(
+                crate::paths::Platform::current(),
+                &self.home,
+                &host::env_var,
+                crate::paths::known_local_app_data().as_deref(),
+            )
+        };
+        for path in &config.additional_history_directories {
+            if !roots.contains(path) {
+                roots.push(path.clone());
+            }
+        }
+        let Some((primary, additional)) = roots.split_first() else {
+            return Ok(Vec::new());
+        };
+        auth::history_databases(primary, additional)
+    }
+
+    fn info_for(&self, config: &Config) -> ProviderInfo {
+        let id = config
+            .account_instance()
+            .map(str::to_string)
+            .unwrap_or_else(|| self.info.id.clone());
+        let is_plugin_base =
+            config.base_provider_id.as_deref() == Some("opencode-go") || id == "opencode-go";
+        let default_name = if is_plugin_base {
+            "OpenCode Go".to_string()
+        } else {
+            self.info.display_name.clone()
+        };
+        let display_name = config
+            .display_name
+            .clone()
+            .or_else(|| config.account_label.clone())
+            .unwrap_or(default_name);
+        ProviderInfo { id, display_name }
+    }
+
     fn keys(&self, config: &Config) -> Result<Vec<GoKey>, AuthError> {
+        // A saved account credential overrides every machine-local source for that row. This is
+        // also the only key an extra account may use; clearing it must not borrow the base login.
+        if let Some(key) = config.account_key() {
+            return Ok(vec![key]);
+        }
+        if config.is_extra_account() || config.uses_saved_credential_only() {
+            return Ok(Vec::new());
+        }
         let data_directory = self.data_directory(config);
         let file = auth::load_auth_file_keys(&data_directory);
         let saved = auth::load_saved_keys(&self.app_data);
@@ -427,10 +566,9 @@ impl OpenCodeProvider {
         ctx: &RefreshContext,
         pricing: Arc<ModelPricing>,
     ) -> Result<Option<OpenCodeScan>, ScanError> {
-        let data_directory = self.data_directory(config);
-        let databases =
-            auth::history_databases(&data_directory, &config.additional_history_directories)
-                .map_err(|_| ScanError::DatabaseUnreadable)?;
+        let databases = self
+            .history_databases(config)
+            .map_err(|_| ScanError::DatabaseUnreadable)?;
         let extra_providers = sources::extra_provider_ids(&self.home).map_err(|error| {
             qlog!(
                 Warn,
@@ -540,6 +678,12 @@ impl ProviderRuntime for OpenCodeProvider {
 
     fn has_local_credentials_with_config(&self, config: Option<&Value>) -> bool {
         let config = Config::from_value(config);
+        if config.saved_key.is_some() {
+            return true;
+        }
+        if config.is_extra_account() || config.uses_saved_credential_only() {
+            return false;
+        }
         if config.data_directory.is_some() {
             let data = self.data_directory(&config);
             if auth::load_auth_file_keys(&data)
@@ -554,7 +698,8 @@ impl ProviderRuntime for OpenCodeProvider {
             {
                 return true;
             }
-            return auth::history_databases(&data, &config.additional_history_directories)
+            return self
+                .history_databases(&config)
                 .map(|files| files.iter().any(|path| database_has_hosted_usage(path)))
                 .unwrap_or(true);
         }
@@ -566,15 +711,28 @@ impl ProviderRuntime for OpenCodeProvider {
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
-        if ctx.is_cancelled() {
-            return cancelled_snapshot(&self.info, ctx);
-        }
         let config = Config::from_value(ctx.config.as_ref());
+        let info = self.info_for(&config);
+        if ctx.is_cancelled() {
+            return cancelled_snapshot(&info, ctx);
+        }
+        // An extra OpenCode row has no local history of its own. Without its saved key there is
+        // nothing safe to show, and the base account's local login must not be borrowed.
+        if config.is_extra_account() && config.saved_key.is_none() {
+            let mut snapshot = ProviderSnapshot::error(
+                &info,
+                "OpenCode Go not detected. Log in with OpenCode Go or use it locally first.",
+                ErrorCategory::NotLoggedIn,
+                ctx.now,
+            );
+            snapshot.clears_prior_menu_bar_quota_state = Some(true);
+            return snapshot;
+        }
         let keys = match self.keys(&config) {
             Ok(keys) => keys,
             Err(error) => {
                 return ProviderSnapshot::error(
-                    &self.info,
+                    &info,
                     error.message(),
                     ErrorCategory::CredentialAccess,
                     ctx.now,
@@ -592,40 +750,45 @@ impl ProviderRuntime for OpenCodeProvider {
             self.fetch_go_accounts(&keys, &config, ctx)
         };
         if accounts.cancelled || ctx.is_cancelled() {
-            return cancelled_snapshot(&self.info, ctx);
+            return cancelled_snapshot(&info, ctx);
         }
         if ctx.scope.skips_local_accounting() {
-            return self.meter_snapshot(accounts, &config, keys.is_empty(), ctx);
+            return self.meter_snapshot(&info, accounts, &config, keys.is_empty(), ctx);
         }
         let pricing = self.pricing(ctx);
-        let scan = match self.scan(&config, ctx, pricing.clone()) {
-            Ok(scan) => scan,
-            Err(ScanError::Cancelled) => return cancelled_snapshot(&self.info, ctx),
-            Err(ScanError::DatabaseUnreadable) => {
-                return ProviderSnapshot::error(
-                    &self.info,
-                    "Couldn't read OpenCode's local database. Quit OpenCode and refresh, or check the data directory's permissions.",
-                    ErrorCategory::CredentialAccess,
-                    ctx.now,
-                )
+        let scan = if config.owns_local_history() {
+            match self.scan(&config, ctx, pricing.clone()) {
+                Ok(scan) => scan,
+                Err(ScanError::Cancelled) => return cancelled_snapshot(&info, ctx),
+                Err(ScanError::DatabaseUnreadable) => {
+                    return ProviderSnapshot::error(
+                        &info,
+                        "Couldn't read OpenCode's local database. Quit OpenCode and refresh, or check the data directory's permissions.",
+                        ErrorCategory::CredentialAccess,
+                        ctx.now,
+                    )
+                }
+                Err(ScanError::Incomplete(source)) => {
+                    return ProviderSnapshot::error(
+                        &info,
+                        "Couldn't read all of OpenCode's local usage history. Check its files and refresh again.",
+                        ErrorCategory::Other,
+                        ctx.now,
+                    )
+                    .with_scan_source(source)
+                }
             }
-            Err(ScanError::Incomplete(source)) => {
-                return ProviderSnapshot::error(
-                    &self.info,
-                    "Couldn't read all of OpenCode's local usage history. Check its files and refresh again.",
-                    ErrorCategory::Other,
-                    ctx.now,
-                )
-                .with_scan_source(source)
-            }
+        } else {
+            None
         };
-        self.history_snapshot(accounts, scan, keys.is_empty(), &pricing, ctx)
+        self.history_snapshot(&info, accounts, scan, keys.is_empty(), &pricing, ctx)
     }
 }
 
 impl OpenCodeProvider {
     fn meter_snapshot(
         &self,
+        info: &ProviderInfo,
         accounts: GoAccountMeters,
         config: &Config,
         no_keys: bool,
@@ -634,7 +797,7 @@ impl OpenCodeProvider {
         if !accounts.meters.is_empty() {
             let mut lines = accounts.meters.clone();
             MetricLine::append_no_data_if_needed(&mut lines);
-            let mut snapshot = ProviderSnapshot::new(&self.info, Some("Go".into()), lines, ctx.now);
+            let mut snapshot = ProviderSnapshot::new(info, Some("Go".into()), lines, ctx.now);
             snapshot.warning = accounts
                 .display_error
                 .as_ref()
@@ -643,11 +806,10 @@ impl OpenCodeProvider {
             return snapshot;
         }
         if no_keys {
-            let data_dir = self.data_directory(config);
-            match auth::history_databases(&data_dir, &config.additional_history_directories) {
+            match self.history_databases(config) {
                 Ok(dbs) if dbs.is_empty() => {
                     let mut snapshot = ProviderSnapshot::error(
-                        &self.info,
+                        info,
                         "OpenCode not detected. Log in with OpenCode Go or use OpenCode locally first.",
                         ErrorCategory::NotLoggedIn,
                         ctx.now,
@@ -658,14 +820,14 @@ impl OpenCodeProvider {
                 Ok(_) => {
                     let mut lines = Vec::new();
                     MetricLine::append_no_data_if_needed(&mut lines);
-                    let mut snapshot = ProviderSnapshot::new(&self.info, None, lines, ctx.now);
+                    let mut snapshot = ProviderSnapshot::new(info, None, lines, ctx.now);
                     snapshot.clears_prior_menu_bar_quota_state =
                         Some(accounts.clears_prior_quota_state);
                     return snapshot;
                 }
                 Err(error) => {
                     let mut snapshot = ProviderSnapshot::error(
-                        &self.info,
+                        info,
                         error.message(),
                         ErrorCategory::CredentialAccess,
                         ctx.now,
@@ -678,7 +840,7 @@ impl OpenCodeProvider {
         }
         let mut lines = Vec::new();
         MetricLine::append_no_data_if_needed(&mut lines);
-        let mut snapshot = ProviderSnapshot::new(&self.info, None, lines, ctx.now);
+        let mut snapshot = ProviderSnapshot::new(info, None, lines, ctx.now);
         snapshot.warning = accounts
             .display_error
             .as_ref()
@@ -689,6 +851,7 @@ impl OpenCodeProvider {
 
     fn history_snapshot(
         &self,
+        info: &ProviderInfo,
         accounts: GoAccountMeters,
         scan: Option<OpenCodeScan>,
         no_keys: bool,
@@ -702,8 +865,7 @@ impl OpenCodeProvider {
             if account_has_usage {
                 let mut lines = account_meters;
                 MetricLine::append_no_data_if_needed(&mut lines);
-                let mut snapshot =
-                    ProviderSnapshot::new(&self.info, Some("Go".into()), lines, ctx.now);
+                let mut snapshot = ProviderSnapshot::new(info, Some("Go".into()), lines, ctx.now);
                 snapshot.warning = account_error
                     .as_ref()
                     .map(|error| error.message().to_string());
@@ -712,18 +874,14 @@ impl OpenCodeProvider {
                 return snapshot;
             }
             if let Some(error) = account_error {
-                let mut snapshot = ProviderSnapshot::error(
-                    &self.info,
-                    error.message(),
-                    error_category(&error),
-                    ctx.now,
-                );
+                let mut snapshot =
+                    ProviderSnapshot::error(info, error.message(), error_category(&error), ctx.now);
                 snapshot.clears_prior_menu_bar_quota_state =
                     Some(accounts.clears_prior_quota_state);
                 return snapshot;
             }
             return ProviderSnapshot::error(
-                &self.info,
+                info,
                 if no_keys {
                     "OpenCode not detected. Log in with OpenCode Go or use OpenCode locally first."
                 } else {
@@ -758,7 +916,7 @@ impl OpenCodeProvider {
         );
         MetricLine::append_no_data_if_needed(&mut lines);
         let plan = account_has_usage.then(|| "Go".to_string());
-        let mut snapshot = ProviderSnapshot::new(&self.info, plan, lines, ctx.now);
+        let mut snapshot = ProviderSnapshot::new(info, plan, lines, ctx.now);
         snapshot.usage_history = Some(ProviderUsageHistory {
             series: scan.log_scan.series.clone(),
             model_usage: scan.log_scan.model_usage.clone(),

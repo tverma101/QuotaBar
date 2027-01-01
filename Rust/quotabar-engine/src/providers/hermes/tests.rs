@@ -2,11 +2,12 @@ use super::mapper::{
     breakdown, lines, usage_history, HermesModelUsage, HermesPeriod, HermesPeriodUsage,
     HermesTokenCounts, HermesUsageScan,
 };
-use super::scanner::{state_db_path_for, HermesUsageScanner};
+use super::scanner::{state_db_path_for, state_db_path_for_platform, HermesUsageScanner};
 use super::*;
 use crate::accounting::DayZone;
 use crate::context::{CancelToken, RefreshContext, Scope};
 use crate::model::{DailyUsageEntry, DailyUsageSeries, ErrorCategory, MetricLine, ModelUsageEntry};
+use crate::paths;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,39 @@ fn create_hermes_db(path: &Path, sql: &str) {
     if !sql.is_empty() {
         conn.execute_batch(sql).unwrap();
     }
+}
+
+#[test]
+fn hermes_windows_prefers_local_app_data_then_home_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("Users/dana");
+    let local = temp.path().join("Local AppData");
+    let env = |name: &str| (name == "LOCALAPPDATA").then(|| local.to_string_lossy().into_owned());
+    let native = local.join("hermes/state.db");
+
+    assert_eq!(
+        state_db_path_for_platform(paths::Platform::Windows, &home, &env, None),
+        home.join(".hermes/state.db")
+    );
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, []).unwrap();
+    assert_eq!(
+        state_db_path_for_platform(paths::Platform::Windows, &home, &env, None),
+        native
+    );
+    assert_eq!(
+        state_db_path_for_platform(
+            paths::Platform::Windows,
+            &home,
+            &|name| (name == "HERMES_HOME").then(|| "~/custom-hermes".to_string()),
+            None,
+        ),
+        home.join("custom-hermes/state.db")
+    );
+    assert_eq!(
+        state_db_path_for_platform(paths::Platform::MacOs, &home, &env, None),
+        home.join(".hermes/state.db")
+    );
 }
 
 #[test]

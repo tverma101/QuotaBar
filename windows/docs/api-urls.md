@@ -27,37 +27,45 @@ The `jetbrains-ai-assistant` and `mock` plugins use local data.
 
 ### claude
 
+Shared provider refreshed by `Rust/quotabar-engine/src/providers/claude/`; the legacy Windows plugin is deleted.
+
 | Symbol / role | File | URL | Purpose |
 |---------------|------|-----|---------|
-| `USAGE_URL` | `plugins/claude/plugin.js` | `https://api.anthropic.com/api/oauth/usage` | OAuth usage |
-| `REFRESH_URL` | `plugins/claude/plugin.js` | `https://platform.claude.com/v1/oauth/token` | Token refresh |
+| `USAGE_URL` | `Rust/quotabar-engine/src/providers/claude/usage.rs` | `https://api.anthropic.com/api/oauth/usage` | OAuth usage |
+| `REFRESH_URL` | `Rust/quotabar-engine/src/providers/claude/auth.rs` | `https://platform.claude.com/v1/oauth/token` | Token refresh |
 
 ### codex
 
+Shared provider refreshed by `Rust/quotabar-engine/src/providers/codex/`; the legacy Windows plugin is deleted.
+
 | Symbol / role | File | URL | Purpose |
 |---------------|------|-----|---------|
-| `REFRESH_URL` | `plugins/codex/plugin.js` | `https://auth.openai.com/oauth/token` | OAuth refresh |
-| `USAGE_URL` | `plugins/codex/plugin.js` | `https://chatgpt.com/backend-api/wham/usage` | Usage |
+| `REFRESH_URL` | `Rust/quotabar-engine/src/providers/codex/auth.rs` | `https://auth.openai.com/oauth/token` | OAuth refresh |
+| `USAGE_URL` | `Rust/quotabar-engine/src/providers/codex/usage.rs` | `https://chatgpt.com/backend-api/wham/usage` | Usage |
 
 ### copilot
 
-| Symbol / role | File | URL | Purpose |
-|---------------|------|-----|---------|
-| `USAGE_URL` | `plugins/copilot/plugin.js` | `https://api.github.com/copilot_internal/user` | GitHub Copilot usage |
-
-### cursor (plugin)
+Shared provider refreshed by `Rust/quotabar-engine/src/providers/copilot/`; the legacy Windows plugin is deleted.
 
 | Symbol / role | File | URL | Purpose |
 |---------------|------|-----|---------|
-| `BASE_URL` | `plugins/cursor/plugin.js` | `https://api2.cursor.sh` | Connect/gRPC-Web style API base |
-| `USAGE_URL` | `plugins/cursor/plugin.js` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` | Current period usage |
-| `PLAN_URL` | `plugins/cursor/plugin.js` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo` | Plan info |
-| `REFRESH_URL` | `plugins/cursor/plugin.js` | `https://api2.cursor.sh/oauth/token` | OAuth refresh |
-| `CREDITS_URL` | `plugins/cursor/plugin.js` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCreditGrantsBalance` | Credits |
-| `USAGE_LIMIT_GRANTS_URL` | `plugins/cursor/plugin.js` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants` | Limits / grants |
-| `REST_USAGE_URL` | `plugins/cursor/plugin.js` | `https://cursor.com/api/usage` | Dashboard-style usage (`?user=` may be appended) |
-| `STRIPE_URL` | `plugins/cursor/plugin.js` | `https://cursor.com/api/auth/stripe` | Billing / Stripe |
-| Request headers | `plugins/cursor/plugin.js` | `https://cursor.com`, `https://cursor.com/dashboard` | `Origin` / `Referer` for some requests |
+| `USAGE_URL` | `Rust/quotabar-engine/src/providers/copilot/usage.rs` | `https://api.github.com/copilot_internal/user` | GitHub Copilot usage |
+
+### cursor (shared engine and retained cursor-nightly plugin)
+
+Shared provider refreshed by `Rust/quotabar-engine/src/providers/cursor/`; the legacy `cursor` Windows plugin is deleted. The retained `cursor-nightly` plugin uses the same endpoints.
+
+| Symbol / role | File | URL | Purpose |
+|---------------|------|-----|---------|
+| `BASE_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://api2.cursor.sh` | Connect/gRPC-Web style API base |
+| `USAGE_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` | Current period usage |
+| `PLAN_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo` | Plan info |
+| `REFRESH_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://api2.cursor.sh/oauth/token` | OAuth refresh |
+| `CREDITS_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCreditGrantsBalance` | Credits |
+| `USAGE_LIMIT_GRANTS_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://api2.cursor.sh/aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants` | Limits / grants |
+| `REST_USAGE_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://cursor.com/api/usage` | Dashboard-style usage (`?user=` may be appended) |
+| `STRIPE_URL` | `Rust/quotabar-engine/src/providers/cursor/` | `https://cursor.com/api/auth/stripe` | Billing / Stripe |
+| Request headers | `Rust/quotabar-engine/src/providers/cursor/` | `https://cursor.com`, `https://cursor.com/dashboard` | `Origin` / `Referer` for some requests |
 
 Quick copy-paste list: `./scripts/print-cursor-endpoints.sh`
 
@@ -103,17 +111,21 @@ Quick copy-paste list: `./scripts/print-cursor-endpoints.sh`
 
 ### opencode-go
 
+Shared provider refreshed by `Rust/quotabar-engine/src/providers/opencode/`; the legacy Windows plugin is deleted.
+
 | Symbol / role | File | URL | Purpose |
 |---------------|------|-----|---------|
-| `USAGE_URL` | `plugins/opencode-go/plugin.js` | `https://opencode.ai/zen/go/v1/usage` | OpenCode Go quota |
+| `USAGE_URL` | `Rust/quotabar-engine/src/providers/opencode/` | `https://opencode.ai/zen/go/v1/usage` | OpenCode Go quota |
 
 ### z.ai
 
+Shared provider refreshed by `Rust/quotabar-engine/src/providers/zai/`; the legacy Windows plugin is deleted.
+
 | Symbol / role | File | URL | Purpose |
 |---------------|------|-----|---------|
-| `BASE_URL` | `plugins/zai/plugin.js` | `https://api.z.ai` | API base |
-| `SUBSCRIPTION_URL` | `plugins/zai/plugin.js` | `https://api.z.ai/api/biz/subscription/list` | Subscription |
-| `QUOTA_URL` | `plugins/zai/plugin.js` | `https://api.z.ai/api/monitor/usage/quota/limit` | Quota |
+| `BASE_URL` | `Rust/quotabar-engine/src/providers/zai/` | `https://api.z.ai` | API base |
+| `SUBSCRIPTION_URL` | `Rust/quotabar-engine/src/providers/zai/` | `https://api.z.ai/api/biz/subscription/list` | Subscription |
+| `QUOTA_URL` | `Rust/quotabar-engine/src/providers/zai/` | `https://api.z.ai/api/monitor/usage/quota/limit` | Quota |
 
 ---
 

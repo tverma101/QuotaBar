@@ -1,0 +1,16 @@
+{
+  "displayName": "Hermes",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "Couldn't read Hermes' state database. Quit Hermes and refresh, or check ~/.hermes permissions.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "hermes",
+  "warning": null
+}

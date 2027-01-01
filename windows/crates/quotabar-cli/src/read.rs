@@ -5,6 +5,7 @@ use quotabar_core::provider_accounts::{self, ProviderAccountContext};
 use quotabar_core::usage_snapshot::{read_cache, CachedPluginSnapshot, PluginSelection};
 use quotabar_core::plugin_engine;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
     let paths = super::resolve_install_paths()?;
@@ -22,6 +23,15 @@ pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
     if plugins.is_empty() {
         super::embedded_plugins::materialize_into_app_data(&paths.app_data)?;
         plugins = plugin_engine::discover_plugin_dirs(&paths.app_data, paths.resource_dir.as_deref());
+    }
+    // Shared-engine providers have no plugin directory on disk, but they are still providers the
+    // CLI must discover, list and refresh.
+    for id in plugin_engine::engine_providers::ids() {
+        if quotabar_core::engine_bridge::serves(id) {
+            plugins
+                .entry(id.to_string())
+                .or_insert_with(|| PathBuf::from("engine-provider").join(id));
+        }
     }
     if plugins.is_empty() {
         anyhow::bail!("No providers found. {}", quotabar_core::paths::plugins_empty_diagnostic(
@@ -56,7 +66,13 @@ pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
         }
         let base_id = selection.base_id(id);
         if !loaded_plugins.contains_key(base_id) {
-            let plugin = plugin_engine::manifest::load_single_plugin(&plugins[base_id]);
+            let plugin: Result<_, String> = if quotabar_core::engine_bridge::serves(base_id) {
+                plugin_engine::engine_providers::get(base_id)
+                    .ok_or_else(|| "engine provider unavailable".to_string())
+            } else {
+                plugin_engine::manifest::load_single_plugin(&plugins[base_id])
+                    .map_err(|error| error.to_string())
+            };
             match plugin {
                 Ok(plugin) if plugin.manifest.id == base_id => {
                     loaded_plugins.insert(base_id, plugin);

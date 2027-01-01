@@ -1,5 +1,9 @@
 # OpenCode Go
 
+On Windows, the `opencode-go` card refreshes through the shared Rust engine's `opencode` provider
+(`Rust/quotabar-engine/src/providers/opencode/`) by default; the legacy plugin and duplicate local
+scanner are deleted. The gateway fold (Claude, Codex, Hermes, Muse) runs in the engine.
+
 > Go plan meters come from OpenCode's official usage API when a local Go API key exists. Without a key, QuotaBar falls back to observed local SQLite spend.
 
 ## Overview
@@ -16,7 +20,7 @@ Set `QUOTABAR_OPENCODE_HISTORY_DIRS` to comma- or newline-separated absolute dat
 
 ## Detection
 
-The plugin enables when either:
+The provider enables when either:
 
 - auth has a non-empty Go key, or
 - local history already contains `opencode-go` assistant messages with numeric `cost`

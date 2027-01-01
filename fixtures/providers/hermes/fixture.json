@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "displayName": "Hermes",
+  "description": "Synthetic Hermes history with calendar totals, an active session, an unpriced model, and OpenCode gateway billing excluded from this card.",
+  "categories": ["happy-path"],
+  "now": 1784115000,
+  "homeEnv": "HERMES_HOME",
+  "inputs": [
+    { "kind": "sqlite-sql", "source": "state.sql", "target": "state.db" }
+  ],
+  "expected": "expected.json",
+  "legacyExpected": "legacy.expected.json",
+  "legacyDifferences": "legacy-diff.json"
+}

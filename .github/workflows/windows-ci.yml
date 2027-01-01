@@ -129,6 +129,9 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Test Shared Provider Fixtures
+        run: cargo test --locked --release -p quotabar-core --test provider_fixtures --test engine_bridge_fixture
+
       - name: Test Native CLI and Provider Runtime
         run: cargo test --locked --release -p quotabar-core -p quotabar-cli
 

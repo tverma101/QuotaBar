@@ -45,7 +45,21 @@ pub struct LoadedPlugin {
     pub icon_file_path: PathBuf,
 }
 
+/// Load plugin directories, then add the engine providers that have no directory on disk.
+/// A plugin directory with the same ID wins so a developer's custom plugin metadata still works.
 pub fn load_plugins_from_dir(plugins_dir: &std::path::Path) -> Vec<LoadedPlugin> {
+    let mut plugins = load_plugin_dirs(plugins_dir);
+    for engine in super::engine_providers::all() {
+        if !plugins.iter().any(|plugin| plugin.manifest.id == engine.manifest.id) {
+            plugins.push(engine);
+        }
+    }
+    plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+    plugins
+}
+
+/// Load only the plugin directories in `plugins_dir`, without adding embedded engine metadata.
+pub fn load_plugin_dirs(plugins_dir: &std::path::Path) -> Vec<LoadedPlugin> {
     let mut plugins = Vec::new();
     let entries = match std::fs::read_dir(plugins_dir) {
         Ok(e) => e,
@@ -103,15 +117,19 @@ pub fn load_single_plugin(
 
     let entry_path = plugin_dir.join(&manifest.entry);
     let canonical_plugin_dir = plugin_dir.canonicalize()?;
-    let canonical_entry_path = entry_path.canonicalize()?;
-    if !canonical_entry_path.starts_with(&canonical_plugin_dir) {
-        return Err("plugin entry must remain within plugin directory".into());
-    }
-    if !canonical_entry_path.is_file() {
-        return Err("plugin entry must be a file".into());
-    }
-
-    let entry_script = std::fs::read_to_string(&canonical_entry_path)?;
+    // A provider the engine refreshes needs no script, only this manifest and its icon.
+    let entry_script = if !entry_path.exists() && crate::engine_bridge::serves(&manifest.id) {
+        String::new()
+    } else {
+        let canonical_entry_path = entry_path.canonicalize()?;
+        if !canonical_entry_path.starts_with(&canonical_plugin_dir) {
+            return Err("plugin entry must remain within plugin directory".into());
+        }
+        if !canonical_entry_path.is_file() {
+            return Err("plugin entry must be a file".into());
+        }
+        std::fs::read_to_string(&canonical_entry_path)?
+    };
 
     let icon_file_path = plugin_dir.join(&manifest.icon).canonicalize()?;
     if !icon_file_path.starts_with(&canonical_plugin_dir) {
@@ -139,7 +157,11 @@ fn icon_data_url_for_file(path: &Path, bytes: &[u8]) -> String {
     format!("data:{mime};base64,{}", STANDARD.encode(bytes))
 }
 
-fn sanitize_plugin_links(plugin_id: &str, links: Vec<PluginLink>) -> Vec<PluginLink> {
+pub(super) fn svg_data_url(bytes: &[u8]) -> String {
+    format!("data:image/svg+xml;base64,{}", STANDARD.encode(bytes))
+}
+
+pub(super) fn sanitize_plugin_links(plugin_id: &str, links: Vec<PluginLink>) -> Vec<PluginLink> {
     links
         .into_iter()
         .filter_map(|link| {
@@ -302,13 +324,12 @@ mod tests {
     #[test]
     fn bundled_cursor_nightly_loads_the_matching_cursor_mark() {
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let stable = load_single_plugin(&plugins.join("cursor")).expect("Cursor plugin");
+        let stable = super::super::engine_providers::get("cursor").expect("engine Cursor metadata");
         let nightly = load_single_plugin(&plugins.join("cursor-nightly")).expect("Cursor Nightly plugin");
         assert_eq!(stable.manifest.id, "cursor");
         assert_eq!(nightly.manifest.id, "cursor-nightly");
         assert!(nightly.icon_data_url.starts_with("data:image/svg+xml;base64,"));
         assert_eq!(nightly.icon_data_url, stable.icon_data_url);
-        assert_eq!(nightly.manifest.brand_color.as_deref(), Some("#E85D3A"));
         assert_ne!(stable.manifest.brand_color, nightly.manifest.brand_color);
     }
 
@@ -338,7 +359,7 @@ mod tests {
     #[test]
     fn public_build_skips_google_only_plugins() {
         let dir = tempfile::tempdir().expect("tempdir");
-        for id in ["antigravity", "antigravity-ide", "gemini-apps", "claude"] {
+        for id in ["antigravity-ide", "gemini-apps"] {
             let plugin_dir = dir.path().join(id);
             std::fs::create_dir_all(&plugin_dir).unwrap();
             std::fs::write(
@@ -352,12 +373,22 @@ mod tests {
             std::fs::write(plugin_dir.join("icon.svg"), "<svg/>").unwrap();
         }
 
-        let ids: Vec<_> = load_plugins_from_dir(dir.path())
+        let ids: Vec<_> = load_plugin_dirs(dir.path())
             .into_iter()
             .map(|p| p.manifest.id)
             .collect();
 
         // Tests compile as a public build, so only plugins with a terms-compliant data source load.
-        assert_eq!(ids, vec!["antigravity", "claude"]);
+        assert!(ids.is_empty(), "unexpected Google-only plugins: {ids:?}");
+
+        // Embedded engine metadata also obeys the same public-build policy.
+        let engine_ids: Vec<_> = load_plugins_from_dir(dir.path())
+            .into_iter()
+            .map(|p| p.manifest.id)
+            .collect();
+        assert!(!engine_ids.contains(&"antigravity-ide".to_string()));
+        assert!(!engine_ids.contains(&"gemini-apps".to_string()));
+        assert!(engine_ids.contains(&"antigravity".to_string()));
+        assert!(engine_ids.contains(&"claude".to_string()));
     }
 }

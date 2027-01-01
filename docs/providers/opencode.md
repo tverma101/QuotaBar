@@ -59,6 +59,11 @@ accounts.
 
 ## Where credentials come from
 
+When an account card has a saved OpenCode Go key, that key replaces the local login for the card.
+An extra OpenCode account uses only its own saved key and does not show this PC's local usage
+history. Clearing the key returns the main card to its local login; an extra card without a key
+shows an error instead of borrowing another account's login or history.
+
 Use OpenCode as usual. QuotaBar reads OpenCode's local data directory
 (`~/.local/share/opencode`, or `$OPENCODE_DATA_DIR` / `$XDG_DATA_HOME` if you've set them): the
 `opencode-go` entry in `auth.json` to detect Go usage, and the local SQLite logs for the numbers. There's no login

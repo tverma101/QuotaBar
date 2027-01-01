@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provider": "codex",
+  "displayName": "Codex",
+  "description": "Empty Codex home produces no usage or credential reads.",
+  "categories": [
+    "empty"
+  ],
+  "now": 1784115000,
+  "homeEnv": "CODEX_HOME",
+  "inputs": [],
+  "expected": "expected.json"
+}

@@ -1,6 +1,6 @@
 //! Grok CLI auth store (`~/.grok/auth.json`) with conflict-safe OAuth rotation.
 
-use crate::host::{auth_tag, diagnostic_gate};
+use crate::host::{auth_tag, diagnostic_gate, SavedCredentialFields};
 use crate::model::ErrorCategory;
 use crate::parse;
 use crate::paths;
@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+/// Grok CLI stores its login under the user's profile on every platform, including Windows
+/// (`%USERPROFILE%\.grok\auth.json`).
+pub fn auth_path_for(home: &std::path::Path) -> PathBuf {
+    home.join(".grok/auth.json")
+}
 
 pub const ID: &str = "grok";
 pub const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
@@ -22,6 +28,8 @@ pub const CREDENTIALS_UNREADABLE_MSG: &str =
     "QuotaBar couldn't read Grok CLI credentials at ~/.grok/auth.json. Check the file permissions, then refresh again.";
 pub const AUTH_CONFLICT_MSG: &str =
     "Grok login changed while the token was refreshing. Refresh again to load the current account.";
+pub const SAVED_CREDENTIAL_MISSING_MSG: &str =
+    "No saved Grok account credential. Add an access token for this account in Settings.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrokAuthEntry {
@@ -56,6 +64,7 @@ pub enum GrokAuthError {
     Expired,
     CredentialsUnreadable,
     AuthConflict,
+    SavedCredentialMissing,
 }
 
 impl GrokAuthError {
@@ -66,16 +75,174 @@ impl GrokAuthError {
             GrokAuthError::Expired => EXPIRED_MSG,
             GrokAuthError::CredentialsUnreadable => CREDENTIALS_UNREADABLE_MSG,
             GrokAuthError::AuthConflict => AUTH_CONFLICT_MSG,
+            GrokAuthError::SavedCredentialMissing => SAVED_CREDENTIAL_MISSING_MSG,
         }
     }
 
     pub fn category(self) -> ErrorCategory {
         match self {
-            GrokAuthError::NotLoggedIn => ErrorCategory::NotLoggedIn,
+            GrokAuthError::NotLoggedIn | GrokAuthError::SavedCredentialMissing => {
+                ErrorCategory::NotLoggedIn
+            }
             GrokAuthError::InvalidAuth => ErrorCategory::AuthInvalid,
             GrokAuthError::Expired | GrokAuthError::AuthConflict => ErrorCategory::AuthExpired,
             GrokAuthError::CredentialsUnreadable => ErrorCategory::CredentialAccess,
         }
+    }
+}
+
+/// Saved account fields from the Windows refresh config. A saved or extra Grok account uses
+/// only its own token and never reads or falls back to the machine's Grok CLI login.
+#[derive(Clone, Debug, Default)]
+pub struct SavedGrokCredential {
+    provider_id: Option<String>,
+    base_provider_id: Option<String>,
+    credential_source: Option<String>,
+    access_token: Option<String>,
+    session_key: Option<String>,
+    effective_access_token: Option<String>,
+    api_key: Option<String>,
+    refresh_token: Option<String>,
+    expires_at: Option<i64>,
+}
+
+impl SavedGrokCredential {
+    pub fn from_ctx(ctx: &crate::context::RefreshContext) -> Self {
+        Self::from_value(ctx.config.as_ref())
+    }
+
+    pub fn from_value(value: Option<&Value>) -> Self {
+        let Some(map) = value.and_then(Value::as_object) else {
+            return Self::default();
+        };
+        let nested = map.get("credential").and_then(Value::as_object);
+        let string = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    nested
+                        .and_then(|credential| credential.get(key))
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let expires_at = map
+            .get("expiresAt")
+            .or_else(|| nested.and_then(|credential| credential.get("expiresAt")))
+            .and_then(Value::as_i64);
+        SavedGrokCredential {
+            provider_id: string("providerID").or_else(|| string("providerId")),
+            base_provider_id: string("baseProviderID").or_else(|| string("baseProviderId")),
+            credential_source: string("credentialSource"),
+            access_token: string("accessToken"),
+            session_key: string("sessionKey"),
+            effective_access_token: string("effectiveAccessToken"),
+            api_key: string("apiKey"),
+            refresh_token: string("refreshToken"),
+            expires_at,
+        }
+    }
+
+    pub fn is_extra(&self) -> bool {
+        matches!(
+            (&self.base_provider_id, &self.provider_id),
+            (Some(base), Some(id)) if !base.is_empty() && !id.is_empty() && base != id
+        )
+    }
+
+    pub fn instance_id(&self) -> Option<&str> {
+        self.provider_id.as_deref()
+    }
+
+    pub fn expected_fields(&self) -> SavedCredentialFields {
+        SavedCredentialFields {
+            access_token: self.access_token.clone(),
+            refresh_token: self.refresh_token.clone(),
+            session_key: self.session_key.clone(),
+            expires_at: self.expires_at,
+        }
+    }
+
+    pub fn updated_fields(
+        &self,
+        access_token: &str,
+        refresh_token: Option<String>,
+        expires_at: Option<i64>,
+    ) -> SavedCredentialFields {
+        let token = Some(access_token.trim().to_string()).filter(|value| !value.is_empty());
+        let (next_access, next_session) = if self.access_token.is_some() {
+            (token, None)
+        } else if self.session_key.is_some() {
+            (None, token)
+        } else {
+            (token, None)
+        };
+        SavedCredentialFields {
+            access_token: next_access,
+            refresh_token,
+            session_key: next_session,
+            expires_at,
+        }
+    }
+
+    fn is_saved(&self) -> bool {
+        self.credential_source.as_deref() == Some("saved")
+    }
+
+    pub fn requires_saved_credential(&self) -> bool {
+        self.is_saved() || self.is_extra()
+    }
+
+    pub fn has_credential(&self) -> bool {
+        self.access_token.is_some()
+            || self.session_key.is_some()
+            || self.refresh_token.is_some()
+            || self.effective_access_token.is_some()
+            || self.api_key.is_some()
+    }
+
+    pub fn auth_state(&self) -> Option<GrokAuthState> {
+        let token = self
+            .access_token
+            .clone()
+            .or_else(|| self.session_key.clone())
+            .or_else(|| self.effective_access_token.clone())
+            .or_else(|| self.api_key.clone())
+            .unwrap_or_default();
+        if token.is_empty() && self.refresh_token.is_none() {
+            return None;
+        }
+        let expires_at = self.expires_at.map(|raw| {
+            let seconds = if raw > 1_000_000_000_000 {
+                raw as f64 / 1_000.0
+            } else {
+                raw as f64
+            };
+            time::format_iso8601(seconds)
+        });
+        let entry = GrokAuthEntry {
+            key: (!token.is_empty()).then(|| token.clone()),
+            refresh_token: self.refresh_token.clone(),
+            refresh: None,
+            id_token: None,
+            expires_at,
+            expires: None,
+            oidc_client_id: None,
+        };
+        let entry_key = format!(
+            "quotabar:saved:{}",
+            self.provider_id.as_deref().unwrap_or(ID)
+        );
+        let mut auth = BTreeMap::new();
+        auth.insert(entry_key.clone(), entry.clone());
+        Some(GrokAuthState {
+            auth,
+            entry_key,
+            entry,
+            token,
+        })
     }
 }
 
@@ -98,7 +265,7 @@ impl GrokAuthStore {
     pub fn auth_path(&self) -> PathBuf {
         self.fixed_path
             .clone()
-            .unwrap_or_else(|| paths::expand_home("~/.grok/auth.json"))
+            .unwrap_or_else(|| auth_path_for(&paths::home()))
     }
 
     pub fn load_auth_candidates(&self) -> Result<Vec<GrokAuthState>, GrokAuthError> {

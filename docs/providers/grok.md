@@ -18,6 +18,8 @@ The weekly shared pool is the limit Grok enforces for unified-billing accounts (
 
 Sign in once with the Grok CLI (`grok login`); QuotaBar reads the same `~/.grok/auth.json`. Access tokens refresh automatically before expiry, and rotated tokens are written back to the file. Keep the file readable and writable so QuotaBar can load your login and save refreshed tokens.
 
+A saved account credential added in Settings on Windows uses its own token and never reads or overwrites the local Grok CLI login. Saved accounts do not include local Grok session history as their own usage.
+
 ## The spend tiles
 
 Today / Yesterday / Last 30 Days are computed **locally** from completed Grok CLI sessions under `~/.grok/sessions/` (or `$GROK_HOME/sessions/`). Subagent usage is counted through its parent session, so parallel tasks do not inflate the totals. QuotaBar uses the cost Grok recorded for each completed turn when available; older turns without a recorded cost are estimated using the shared [model pricing](../pricing.md). Invalid token counts or recorded costs keep the last complete history instead of publishing a partial total. Days follow your Mac's local time zone, and each period shows cost and tokens together (`$4.08 · 1.2M tokens`). These amounts are separate from the credits reported by Grok's billing API, and no session data leaves your Mac. A period with no completed usage reads "No data" rather than `$0.00 · 0 tokens`.

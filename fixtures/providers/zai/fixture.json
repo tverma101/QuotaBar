@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provider": "zai",
+  "displayName": "Z.ai",
+  "description": "Missing Z.ai credentials produce a deterministic error without network access.",
+  "categories": [
+    "empty"
+  ],
+  "now": 1784115000,
+  "homeEnv": "ZAI_FIXTURE_HOME",
+  "inputs": [],
+  "expected": "expected.json"
+}

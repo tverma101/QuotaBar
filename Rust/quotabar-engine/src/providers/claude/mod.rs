@@ -72,6 +72,8 @@ const HISTORY_WARNING: &str = "Claude usage history could not be completely read
 struct LiveCache {
     fingerprint: Option<[u8; 32]>,
     verified_fingerprint: Option<[u8; 32]>,
+    observed_identity_fingerprint: Option<[u8; 32]>,
+    observed_identity: Option<String>,
     last_good: Option<ClaudeMappedUsage>,
     rate_limited_until: Option<f64>,
 }
@@ -186,6 +188,12 @@ impl ClaudeProvider {
     }
 
     fn has_credentials(&self, config: &ClaudeProviderConfig) -> bool {
+        if config.has_saved_credential() {
+            return config.saved_access_token.is_some();
+        }
+        if config.is_isolated_account() {
+            return false;
+        }
         let auth = self.auth_store(config);
         let load = auth.load_credential_set(None, false);
         if load.keychain_read_cancelled {
@@ -252,6 +260,9 @@ impl ClaudeProvider {
         if ctx.is_cancelled() {
             return cancelled_snapshot(info, ctx);
         }
+        if config.is_isolated_account() && !config.has_saved_credential() {
+            return plain_error(info, NOT_LOGGED_IN, ErrorCategory::NotLoggedIn, ctx.now);
+        }
         let load: ClaudeCredentialLoad =
             auth.load_credential_set(Some(ctx), force_desktop_fallback);
         if ctx.is_cancelled() {
@@ -273,6 +284,10 @@ impl ClaudeProvider {
             })
             .cloned()
             .collect();
+        // A saved account with no usable token must fail closed, not borrow a local login.
+        if config.has_saved_credential() && candidates.is_empty() {
+            return plain_error(info, NOT_LOGGED_IN, ErrorCategory::NotLoggedIn, ctx.now);
+        }
 
         if load.keychain_permission_required && candidates.is_empty() {
             return auth_error(info, ClaudeAuthError::CredentialPermissionRequired, ctx.now);
@@ -481,6 +496,8 @@ impl ClaudeProvider {
             }
         }
         if !force_desktop_fallback
+            && !config.has_saved_credential()
+            && !config.is_isolated_account()
             && last_fallback_error.is_some()
             && load.desktop_status == Status::NotChecked
         {
@@ -592,6 +609,8 @@ impl ClaudeProvider {
                 cache.last_good = None;
                 cache.rate_limited_until = None;
                 cache.verified_fingerprint = None;
+                cache.observed_identity_fingerprint = None;
+                cache.observed_identity = None;
             }
             if let Some(until) = cache.rate_limited_until {
                 if ctx.now < until {
@@ -682,11 +701,61 @@ impl ClaudeProvider {
         }
         let mapped = map_usage_response(response.status, &response.body, &state.oauth, ctx.now)
             .map_err(ProbeFailure::Usage)?;
-        let mut caches = self.cache(info);
-        let cache = caches.entry(cache_key).or_default();
-        cache.last_good = Some(mapped.clone());
-        cache.rate_limited_until = None;
+        {
+            let mut caches = self.cache(info);
+            let cache = caches.entry(cache_key.clone()).or_default();
+            cache.last_good = Some(mapped.clone());
+            cache.rate_limited_until = None;
+        }
+        if ctx.identity_probe {
+            self.observe_identity(ctx, info, &client, &oauth_config, &state, &cache_key);
+        }
         Ok(mapped)
+    }
+
+    /// Fetch the profile once per access token and publish its verified history identity.
+    /// Profile failures never hide live usage; they just leave the identity unverified.
+    fn observe_identity(
+        &self,
+        ctx: &RefreshContext,
+        info: &ProviderInfo,
+        client: &ClaudeClient,
+        oauth_config: &auth::ClaudeOAuthConfig,
+        state: &ClaudeCredentialState,
+        cache_key: &str,
+    ) {
+        let fingerprint = credential_fingerprint(&state.oauth);
+        let cached = {
+            let caches = self.cache(info);
+            caches.get(cache_key).filter(|cache| {
+                cache.observed_identity_fingerprint == Some(fingerprint)
+            })
+            .map(|cache| cache.observed_identity.clone())
+        };
+        let identity = match cached {
+            Some(identity) => identity,
+            None => {
+                let observed = match client.fetch_profile(
+                    state.oauth.access_token.as_deref().unwrap_or(""),
+                    oauth_config,
+                    &ctx.cancel,
+                ) {
+                    Ok(response) if response.is_success() => {
+                        ClaudeClient::parse_profile_identity(&response.body)
+                    }
+                    Ok(_) => None,
+                    Err(_) => None,
+                };
+                let mut caches = self.cache(info);
+                let cache = caches.entry(cache_key.to_string()).or_default();
+                cache.observed_identity_fingerprint = Some(fingerprint);
+                cache.observed_identity = observed.clone();
+                observed
+            }
+        };
+        if let Some(identity) = identity {
+            ctx.set_observed_identity_key(identity);
+        }
     }
 
     fn verify_if_needed(
@@ -754,7 +823,7 @@ impl ClaudeProvider {
         if let Some(expires_at) = now_for_expiry(ctx.now, decoded.expires_in) {
             state.oauth.expires_at = Some(expires_at);
         }
-        match auth.save(state, expected) {
+        match auth.save(ctx, state, expected) {
             Ok(true) => {}
             Ok(false) => return Err(ProbeFailure::CredentialsChanged),
             Err(ClaudeAuthError::CredentialsChanged) => {
@@ -807,6 +876,13 @@ impl ClaudeProvider {
     ) -> Option<ProviderUsageHistory> {
         let _ = info;
         if ctx.is_cancelled() {
+            return None;
+        }
+        // An isolated account without its own attribution IDs cannot claim machine-wide logs.
+        if config.is_isolated_account()
+            && config.account_uuid.is_none()
+            && config.organization_uuid.is_none()
+        {
             return None;
         }
         let pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
@@ -1068,5 +1144,157 @@ mod tests {
             refresh_url: String::new(),
             client_id: String::new(),
         };
+    }
+
+    fn usage_response() -> String {
+        json!({
+            "five_hour": {
+                "utilization": 25,
+                "resets_at": "2030-01-01T15:00:00Z"
+            },
+            "seven_day": {
+                "utilization": 40,
+                "resets_at": "2030-01-08T00:00:00Z"
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn saved_access_token_authenticates_without_local_login() {
+        let http = http::mock::MockClient::new(vec![Ok(http::mock::MockClient::json(
+            200,
+            &usage_response(),
+        )
+        .unwrap())]);
+        let provider = ClaudeProvider::new(http.clone());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
+        ctx.config = Some(json!({
+            "providerID": "claude:work",
+            "baseProviderID": "claude",
+            "credentialSource": "saved",
+            "credential": {
+                "accessToken": "saved-access",
+                "refreshToken": "saved-refresh",
+                "expiresAt": 1_900_000_000
+            }
+        }));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None);
+        assert!(!snapshot.lines.is_empty());
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer saved-access")
+        );
+    }
+
+    #[test]
+    fn saved_refresh_token_rotates_without_failing_on_missing_local_store() {
+        let http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(401, "{}").unwrap()),
+            Ok(http::mock::MockClient::json(
+                200,
+                r#"{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}"#,
+            )
+            .unwrap()),
+            Ok(http::mock::MockClient::json(200, &usage_response()).unwrap()),
+        ]);
+        let provider = ClaudeProvider::new(http.clone());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
+        ctx.config = Some(json!({
+            "providerID": "claude:work",
+            "baseProviderID": "claude",
+            "credentialSource": "saved",
+            "credential": {
+                "accessToken": "stale-access",
+                "refreshToken": "saved-refresh",
+                "expiresAt": 1_900_000_000
+            }
+        }));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None, "{:?}", snapshot.lines);
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[1].url,
+            "https://platform.claude.com/v1/oauth/token"
+        );
+        let body = String::from_utf8(requests[1].body.clone().unwrap()).unwrap();
+        assert!(body.contains("saved-refresh"), "{body}");
+        assert_eq!(
+            requests[2]
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer rotated-access")
+        );
+    }
+
+    #[test]
+    fn identity_probe_publishes_the_profile_account_and_organization() {
+        let http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(200, &usage_response()).unwrap()),
+            Ok(http::mock::MockClient::json(
+                200,
+                r#"{"account":{"uuid":"Acct-1"},"organization":{"uuid":"Org-1"}}"#,
+            )
+            .unwrap()),
+        ]);
+        let provider = ClaudeProvider::new(http.clone());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
+        ctx.identity_probe = true;
+        ctx.config = Some(json!({
+            "providerID": "claude:work",
+            "baseProviderID": "claude",
+            "credentialSource": "saved",
+            "credential": {"accessToken": "saved-access", "expiresAt": 1_900_000_000}
+        }));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None, "{:?}", snapshot.lines);
+        assert_eq!(
+            ctx.observed_identity_key().as_deref(),
+            Some("acct-1|org-1")
+        );
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].url.ends_with("/api/oauth/profile"));
+    }
+
+    #[test]
+    fn isolated_account_without_saved_credential_fails_closed() {
+        let http = http::mock::MockClient::new(Vec::new());
+        let provider = ClaudeProvider::new(http.clone());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.config = Some(json!({
+            "providerID": "claude:work",
+            "baseProviderID": "claude",
+            "credentialSource": "local",
+            "allowsUnattributedSessions": false,
+            "allowsUnattributedPiUsage": false
+        }));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+        assert!(http.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cleared_base_credential_uses_local_login_path() {
+        let config = ClaudeProviderConfig::from_value(Some(&json!({
+            "providerID": "claude",
+            "baseProviderID": "claude",
+            "credentialSource": "local"
+        })));
+        assert!(!config.has_saved_credential());
+        assert!(!config.is_isolated_account());
     }
 }

@@ -23,6 +23,7 @@ evidence when it helps review. -->
 
 - [ ] The PR links any required issue and stays within one behavior.
 - [ ] The checks above were actually run; unrun checks say `NOT RUN`.
+- [ ] Provider, pricing, or accounting behavior changes land in the shared Rust engine first (or the PR explains the approved platform exception), with fixtures/goldens updated and shared-provider fixture checks green.
 - [ ] Verification covers the changed behavior and relevant inputs; tests are proportional to the change.
 - [ ] Visual changes include anonymized before/after screenshots attached directly to GitHub.
 - [ ] No unrelated refactor, formatting, dependency change, private session link, credential, or personal path.

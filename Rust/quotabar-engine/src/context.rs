@@ -116,6 +116,8 @@ pub struct RefreshContext {
     pub request_id: Option<u64>,
     /// Optional per-call provider configuration (multi-account paths, preferences, overrides).
     pub config: Option<Value>,
+    /// Ask the provider to verify and report its history account identity after a live probe.
+    pub identity_probe: bool,
     /// Observed account/cache identity produced by the provider during this refresh.
     pub observed_identity_key: Arc<Mutex<Option<String>>>,
 }
@@ -131,6 +133,7 @@ impl RefreshContext {
             paced: false,
             request_id: None,
             config: None,
+            identity_probe: false,
             observed_identity_key: Arc::new(Mutex::new(None)),
         }
     }

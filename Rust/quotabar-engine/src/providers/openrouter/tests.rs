@@ -589,3 +589,97 @@ fn failure_messages_and_categories_match_swift() {
         "OpenRouter API key invalid. Check your key at openrouter.ai/keys."
     );
 }
+
+// ---- Windows saved-account credentials (bridge config) ----
+
+#[test]
+fn saved_account_key_wins_over_local_config_and_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("openrouter.json");
+    std::fs::write(&cfg, r#"{"apiKey":"sk-or-local"}"#).unwrap();
+    let client = Arc::new(MockClient::new(|req| {
+        assert!(req.headers.contains(&(
+            "Authorization".to_string(),
+            "Bearer sk-or-saved".to_string()
+        )));
+        if req.url == CREDITS_URL {
+            json_ok(json!({ "data": { "total_credits": 100, "total_usage": 40 } }))
+        } else {
+            json_ok(json!({ "data": { "is_free_tier": false, "usage_daily": 0.5 } }))
+        }
+    }));
+    let provider = OpenRouterProvider::new(spec_with_paths(vec![cfg]), client);
+    with_env(&[("OPENROUTER_API_KEY", "sk-or-env")], || {
+        let config = json!({
+            "providerID": "openrouter:work",
+            "baseProviderID": "openrouter",
+            "credentialSource": "saved",
+            "apiKey": " sk-or-saved ",
+            "credential": { "accessToken": "sk-or-saved" }
+        });
+        assert!(provider.has_local_credentials_with_config(Some(&config)));
+        let mut ctx = RefreshContext::new(Scope::Full);
+        ctx.config = Some(config);
+        let snap = provider.refresh(&ctx);
+        assert_eq!(snap.error_category, None);
+        assert!(snap.lines.iter().any(|l| l.label() == "Balance"));
+    });
+}
+
+#[test]
+fn extra_account_without_a_saved_key_never_uses_local_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("openrouter.json");
+    std::fs::write(&cfg, r#"{"apiKey":"sk-or-local"}"#).unwrap();
+    let client = Arc::new(MockClient::new(|_| {
+        panic!("must not hit network without a saved key")
+    }));
+    let provider = OpenRouterProvider::new(spec_with_paths(vec![cfg]), client);
+    with_env(&[("OPENROUTER_API_KEY", "sk-or-env")], || {
+        let config = json!({
+            "providerID": "openrouter:work",
+            "baseProviderID": "openrouter",
+            "credentialSource": "local",
+            "cardID": "openrouter:work"
+        });
+        assert!(!provider.has_local_credentials_with_config(Some(&config)));
+        let mut ctx = RefreshContext::new(Scope::Full);
+        ctx.config = Some(config);
+        let snap = provider.refresh(&ctx);
+        assert_eq!(snap.error_category, Some(ErrorCategory::NotLoggedIn));
+        assert!(matches!(
+            snap.lines.first(),
+            Some(MetricLine::Badge { text, .. }) if text == auth::MISSING_ACCOUNT_KEY_ERROR
+        ));
+    });
+}
+
+#[test]
+fn cleared_base_credential_reverts_to_the_local_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("openrouter.json");
+    std::fs::write(&cfg, r#"{"apiKey":"sk-or-local"}"#).unwrap();
+    let client = Arc::new(MockClient::new(|req| {
+        assert!(req.headers.contains(&(
+            "Authorization".to_string(),
+            "Bearer sk-or-local".to_string()
+        )));
+        if req.url == CREDITS_URL {
+            json_ok(json!({ "data": { "total_credits": 100, "total_usage": 40 } }))
+        } else {
+            json_ok(json!({ "data": { "is_free_tier": false, "usage_daily": 0.5 } }))
+        }
+    }));
+    let provider = OpenRouterProvider::new(spec_with_paths(vec![cfg]), client);
+    let config = json!({
+        "providerID": "openrouter",
+        "baseProviderID": "openrouter",
+        "credentialSource": "local"
+    });
+    assert!(provider.has_local_credentials_with_config(Some(&config)));
+    let mut ctx = RefreshContext::new(Scope::Full);
+    ctx.config = Some(config);
+    let snap = provider.refresh(&ctx);
+    assert_eq!(snap.error_category, None);
+    assert!(snap.lines.iter().any(|l| l.label() == "Balance"));
+}

@@ -62,10 +62,10 @@ pub enum ProgressFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarChartPoint {
-    label: String,
-    value: f64,
+    pub label: String,
+    pub value: f64,
     #[serde(rename = "valueLabel")]
-    value_label: Option<String>,
+    pub value_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +287,40 @@ fn run_probe_with_account_timeout(
         .filter(|account| !account.label.trim().is_empty())
         .map(|account| format!("{} ({})", plugin.manifest.name, account.label.trim()))
         .unwrap_or_else(|| plugin.manifest.name.clone());
+    if crate::engine_bridge::serves(&plugin.manifest.id) {
+        let result = crate::engine_bridge::probe(
+            plugin,
+            app_data_dir,
+            app_version,
+            &plugin_id,
+            &display_name,
+            timeout,
+            account.as_ref(),
+            identity_generation,
+        );
+        if let Some(usage) = deferred_usage {
+            for payload in result.payloads {
+                if let Err(error) = usage.borrow_mut().push(payload) {
+                    log::warn!("[plugin:{}] engine usage payload dropped: {}", plugin_id, error);
+                }
+            }
+        } else {
+            for payload in result.payloads {
+                if let Err(error) = crate::usage_daily::ingest_json(app_data_dir, &plugin_id, &payload) {
+                    log::warn!("[plugin:{}] engine usageDaily.ingest failed: {}", plugin_id, error);
+                }
+            }
+        }
+        return result.output;
+    }
+    if plugin.entry_script.trim().is_empty() {
+        return probe_fault_output(
+            plugin,
+            &plugin_id,
+            &display_name,
+            format!("{} isn't available in the shared engine.", plugin.manifest.name),
+        );
+    }
     let runtime_error = || probe_fault_output(plugin, &plugin_id, &display_name, "runtime error".to_string());
     let timeout_message = format!("probe timed out after {}s", timeout.as_secs());
     let deadline_at = Instant::now()
@@ -381,30 +415,6 @@ fn run_probe_with_account_timeout(
                 return error_output(timeout_message.clone());
             }
             return error_output("cursorLogs wrapper patch failed".to_string());
-        }
-        if host_api::patch_claude_logs_wrapper(&ctx).is_err() {
-            if deadline.has_elapsed() {
-                return error_output(timeout_message.clone());
-            }
-            return error_output("claudeLogs wrapper patch failed".to_string());
-        }
-        if host_api::patch_codex_logs_wrapper(&ctx).is_err() {
-            if deadline.has_elapsed() {
-                return error_output(timeout_message.clone());
-            }
-            return error_output("codexLogs wrapper patch failed".to_string());
-        }
-        if host_api::patch_antigravity_logs_wrapper(&ctx).is_err() {
-            if deadline.has_elapsed() {
-                return error_output(timeout_message.clone());
-            }
-            return error_output("antigravityLogs wrapper patch failed".to_string());
-        }
-        if host_api::patch_grok_logs_wrapper(&ctx).is_err() {
-            if deadline.has_elapsed() {
-                return error_output(timeout_message.clone());
-            }
-            return error_output("grokLogs wrapper patch failed".to_string());
         }
         if host_api::patch_cursor_usage_export_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
@@ -549,6 +559,30 @@ pub fn run_guarded_plugin_action(
     account: Option<ProviderAccountContext>,
     can_redeem: impl Fn() -> bool + 'static,
 ) -> Result<String, String> {
+    let plugin_id = account
+        .as_ref()
+        .map(|account| account.instance_id.clone())
+        .unwrap_or_else(|| plugin.manifest.id.clone());
+    let base_plugin_id = account
+        .as_ref()
+        .map(|account| account.base_provider_id.clone())
+        .unwrap_or_else(|| plugin.manifest.id.clone());
+    if crate::engine_bridge::serves(&plugin_id) {
+        return crate::engine_bridge::run_action(
+            plugin,
+            &plugin_id,
+            action,
+            args_json,
+            account.as_ref(),
+            can_redeem,
+        );
+    }
+    if plugin.entry_script.trim().is_empty() {
+        return Err(format!(
+            "{} isn't available in the shared engine.",
+            plugin.manifest.name
+        ));
+    }
     let timeout = Duration::from_secs(PROBE_TIMEOUT_SECS);
     let deadline_at = Instant::now()
         .checked_add(timeout)
@@ -559,14 +593,6 @@ pub fn run_guarded_plugin_action(
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
     let ctx = Context::full(&rt).map_err(|_| "context init failed".to_string())?;
 
-    let plugin_id = account
-        .as_ref()
-        .map(|account| account.instance_id.clone())
-        .unwrap_or_else(|| plugin.manifest.id.clone());
-    let base_plugin_id = account
-        .as_ref()
-        .map(|account| account.base_provider_id.clone())
-        .unwrap_or_else(|| plugin.manifest.id.clone());
     let entry_script = plugin.entry_script.clone();
     let app_data = app_data_dir.clone();
     let action_name = action.to_string();
@@ -1269,6 +1295,7 @@ mod tests {
 
     #[test]
     fn failed_probe_preserves_the_selected_account_identity() {
+        let _plugin_path = crate::engine_bridge::use_plugin_path_for_test();
         let plugin = test_plugin_with_id(
             "cursor",
             "Grok Build",
@@ -1289,6 +1316,7 @@ mod tests {
 
     #[test]
     fn history_identities_are_keyed_by_instance_not_display_label() {
+        let _plugin_path = crate::engine_bridge::use_plugin_path_for_test();
         let dir = temp_app_dir("history-identities");
         for (family, instance, key) in [
             ("claude", "claude:work", "Acct-1|Org-1"),
@@ -1342,115 +1370,6 @@ mod tests {
             codex_home: None,
             store_path: None,
         }
-    }
-
-    #[test]
-    fn opencode_card_reuses_history_between_quickjs_probes_until_a_live_write() {
-        let script = format!(
-            "{}\nconst original = globalThis.__openusage_plugin.probe;\n{}",
-            include_str!("../../../../plugins/opencode-go/plugin.js"),
-            r#"
-            globalThis.__openusage_plugin.probe = function (ctx) {
-                ctx.host.env.get = name => name === "OPENCODE_DATA_DIR" ? ctx.app.appDataDir : null;
-                ctx.host.opencodeGateway = undefined;
-                ctx.host.usageDaily.ingest = () => {};
-                const query = ctx.host.sqlite.query;
-                let reads = 0;
-                ctx.host.sqlite.query = (db, sql) => {
-                    if (sql.includes("FROM message")) reads++;
-                    return query(db, sql);
-                };
-                const result = original(ctx);
-                result.lines.push(ctx.line.text({label: "Message reads", value: String(reads)}));
-                return result;
-            };
-            "#,
-        );
-        let plugin = test_plugin_with_id("opencode-go", "OpenCode Go", &script);
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().to_path_buf();
-        let writer = rusqlite::Connection::open(dir.join("opencode.db")).unwrap();
-        writer.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
-             CREATE TABLE message(id INTEGER PRIMARY KEY, time_created INTEGER, data TEXT);",
-        ).unwrap();
-        let insert = || {
-            writer.execute("INSERT INTO message(time_created, data) VALUES (?1, ?2)",
-                rusqlite::params![chrono::Utc::now().timestamp(),
-                r#"{"role":"assistant","providerID":"opencode-go","tokens":{"total":23}}"#],
-            ).unwrap();
-        };
-        let check = |reads: &str, total: &str| {
-            let result = run_probe(&plugin, &dir, "test");
-            for (label, expected) in [("Message reads", reads), ("Today", total)] {
-                assert!(result.lines.iter().any(|line| {
-                    matches!(line, MetricLine::Text { label: key, value, .. } if key == label && value == expected)
-                }), "Expected {label} = {expected}, got {:?}", result.lines);
-            }
-        };
-        insert();
-        check("1", "23 tokens");
-        check("0", "23 tokens");
-        insert();
-        check("1", "46 tokens");
-        check("0", "46 tokens");
-    }
-
-    #[test]
-    fn groups_local_and_configured_opencode_credentials_within_a_batch() {
-        let script = format!(
-            "{}\nconst probe = globalThis.__openusage_plugin.probe;\n{}",
-            include_str!("../../../../plugins/opencode-go/plugin.js"),
-            r#"
-            globalThis.__openusage_plugin.probe = function (ctx) {
-                ctx.host.env.get = () => null;
-                ctx.host.fs.exists = path => path.endsWith("/auth.json");
-                ctx.host.fs.readText = () => '{"opencode-go":{"key":"same-test-key"}}';
-                ctx.host.opencodeGateway = undefined;
-                return probe(ctx);
-            };
-            "#,
-        );
-        let plugin = test_plugin_with_id("opencode-go", "OpenCode Go", &script);
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().to_path_buf();
-        let batch = Arc::new(host_api::OpenCodeGoProbeBatch::default());
-        let response = |percent| serde_json::json!({
-            "usage": {
-                "rolling": { "percent": percent },
-                "weekly": { "percent": 0 },
-                "monthly": { "percent": 0 }
-            }
-        }).to_string();
-        let first = response(12);
-        let other = response(34);
-        let fresh = response(56);
-        host_api::install_http_mock(vec![(200, &first), (200, &other), (200, &fresh)]);
-        let run = |context, batch| run_probe_in_batch(&plugin, &dir, "0.0.0", context, Some(batch));
-        let local = run(None, Arc::clone(&batch));
-        let alias = run(
-            Some(account("opencode-go:work", "opencode-go", "Work", "same-test-key")),
-            Arc::clone(&batch),
-        );
-        let second_alias = run(
-            Some(account("opencode-go:copy", "opencode-go", "Copy", "same-test-key")),
-            Arc::clone(&batch),
-        );
-        let distinct = run(
-            Some(account("opencode-go:personal", "opencode-go", "Personal", "other-test-key")),
-            batch,
-        );
-        let next = run(None, Arc::new(host_api::OpenCodeGoProbeBatch::default()));
-        let used = |out: PluginOutput| match out.lines.first() {
-            Some(MetricLine::Progress { used, .. }) => *used,
-            other => panic!("expected OpenCode meter, got {other:?}"),
-        };
-        assert_eq!(alias.provider_id, "opencode-go:work");
-        assert_eq!(
-            [used(local), used(alias), used(second_alias), used(distinct), used(next)],
-            [12.0, 12.0, 12.0, 34.0, 56.0]
-        );
-        assert_eq!(host_api::take_http_mock_requests().len(), 3);
     }
 
     #[test]
@@ -1688,6 +1607,7 @@ mod tests {
 
     #[test]
     fn run_probe_routes_account_credentials_to_http_headers() {
+        let _plugin_path = crate::engine_bridge::use_plugin_path_for_test();
         let claude = test_plugin_with_id(
             "claude",
             "Claude",
@@ -1806,9 +1726,7 @@ mod tests {
                         ctx.host.fs.listDir = () => [];
                     }}
                     const emptyDaily = () => ({{ status: \"no_data\", data: {{ daily: [] }} }});
-                    for (const name of [\"claudeLogs\", \"codexLogs\", \"cursorLogs\", \"grokLogs\", \"antigravityLogs\"]) {{
-                        if (ctx.host[name]) ctx.host[name].queryDaily = emptyDaily;
-                    }}
+                    if (ctx.host.cursorLogs) ctx.host.cursorLogs.queryDaily = emptyDaily;
                     if (ctx.host.cursorPaths) ctx.host.cursorPaths.resolveStateDb = () => null;
                     if (ctx.host.cursorUsageExport) {{
                         ctx.host.cursorUsageExport.queryDaily = () => null;
@@ -1829,10 +1747,7 @@ mod tests {
                     }}
                     if (ctx.host.chromiumCookies) ctx.host.chromiumCookies.read = () => [];
                     if (ctx.host.ls) ctx.host.ls.discover = () => null;
-                    if (ctx.host.opencodeGateway) ctx.host.opencodeGateway.scan = () => null;
-                    if (ctx.host.zcode) ctx.host.zcode.scan = () => null;
                     if (ctx.host.muse) ctx.host.muse.history = () => \"[]\";
-                    if (ctx.host.devin) ctx.host.devin.history = () => \"[]\";
                     return probe(ctx);
                 }};
                 return plugin;
@@ -1851,8 +1766,14 @@ mod tests {
         assert!(plugins.len() + skipped >= 30, "expected bundled provider inventory, got {}", plugins.len());
         host_api::install_http_mock(vec![(200, "{}"); 400]);
         let dir = temp_app_dir("bundled-provider-smoke");
+        let engine_ids = crate::plugin_engine::engine_providers::ids();
         let mut failures = Vec::new();
         for plugin in plugins {
+            // Embedded engine providers carry metadata only; the shared provider fixtures cover
+            // their behavior, so this QuickJS smoke test covers the bundled provider scripts.
+            if engine_ids.contains(&plugin.manifest.id.as_str()) {
+                continue;
+            }
             let id = plugin.manifest.id.clone();
             let output = run_probe(&isolated_bundled_plugin(&plugin), &dir, "test");
             if output.provider_id != id {
@@ -1880,29 +1801,6 @@ mod tests {
         let plugin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let dir = temp_app_dir("remote-provider-mocks");
 
-        let openrouter = bundled_plugin(&plugin_dir, "openrouter");
-        host_api::install_http_mock(vec![
-            (200, r#"{"data":{"total_usage":4.5,"total_credits":10}}"#),
-            (200, r#"{"data":{"is_free_tier":false,"usage_daily":1.25,"usage_weekly":3.5,"usage_monthly":8,"limit":20,"limit_remaining":15}}"#),
-        ]);
-        let output = run_probe_with_account(
-            &isolated_bundled_plugin(&openrouter),
-            &dir,
-            "test",
-            Some(account("openrouter:work", "openrouter", "Work", "sk-or-test")),
-        );
-        assert_eq!(output.plan.as_deref(), Some("Pay as you go"));
-        for expected in ["Credits", "Balance", "Today", "Key Limit"] {
-            assert!(output.lines.iter().any(|line| match line {
-                MetricLine::Text { label, .. } | MetricLine::Progress { label, .. } | MetricLine::Badge { label, .. } => label == expected,
-                _ => false,
-            }), "missing OpenRouter line {expected}: {:?}", output.lines);
-        }
-        assert!(!output.lines.iter().any(|line| matches!(line, MetricLine::Badge { label, .. } if label == "Error")));
-        let requests = host_api::take_http_mock_requests();
-        assert_eq!(requests.len(), 2);
-        assert!(requests.iter().all(|request| request.headers.get("Authorization").is_some_and(|value| value == "Bearer sk-or-test")));
-
         let crofai = bundled_plugin(&plugin_dir, "crofai");
         host_api::install_http_mock(vec![(200, r#"{"credits":10,"usable_requests":100,"requests_plan":500}"#)]);
         let output = run_probe_with_account(
@@ -1916,31 +1814,6 @@ mod tests {
         let requests = host_api::take_http_mock_requests();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].headers.get("Authorization").map(String::as_str), Some("Bearer crof-test"));
-    }
-
-    #[test]
-    fn real_cursor_plugin_dev_mock_accounts_probe_successfully_without_network() {
-        let plugin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let plugin = crate::plugin_engine::manifest::load_plugins_from_dir(&plugin_dir)
-            .into_iter()
-            .find(|plugin| plugin.manifest.id == "cursor")
-            .expect("bundled Cursor plugin");
-        let dir = temp_app_dir("cursor-dev-mock-accounts");
-        for (instance, label) in [("cursor:work", "Work"), ("cursor:personal", "Personal")] {
-            let output = run_probe_with_account(
-                &isolated_bundled_plugin(&plugin),
-                &dir,
-                "test",
-                Some(account(instance, "cursor", label, "quotabar-dev-mock-access-token")),
-            );
-            assert_eq!(output.provider_id, instance);
-            assert_eq!(output.plan.as_deref(), Some("Dev mock"));
-            assert!(output.lines.iter().any(|line| matches!(
-                line,
-                MetricLine::Text { label, value, .. } if label == "Data source" && value == "Mock (QuotaBar dev)"
-            )));
-            assert!(!output.lines.iter().any(|line| matches!(line, MetricLine::Badge { label, .. } if label == "Error")));
-        }
     }
 
     #[test]

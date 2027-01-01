@@ -1,0 +1,16 @@
+{
+  "displayName": "GitHub Copilot",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "Sign in to GitHub Copilot in your editor, or run gh auth login, and try again.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "copilot",
+  "warning": null
+}

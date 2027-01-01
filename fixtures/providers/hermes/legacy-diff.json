@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "case": "fixtures/providers/hermes",
+  "semanticEqual": true,
+  "summary": "The engine and the legacy Windows plugin agree on Today, This Week and This Month totals, model token and cost rows, and every non-zero daily token and cost total. The differences below are presentation or metadata changes.",
+  "differences": [
+    {
+      "area": "Model breakdown percentage precision",
+      "engine": "Rounds each percentage to one decimal place (93.9, 6.1).",
+      "legacy": "Keeps full floating point precision (93.939393..., 6.060606...).",
+      "right": "engine",
+      "reason": "The card shows one decimal and stable JSON avoids platform float formatting differences."
+    },
+    {
+      "area": "Period line metadata",
+      "engine": "Adds usage, statusDot, expiryTooltip and costIncomplete fields, and marks each model row whose cost is incomplete.",
+      "legacy": "Omits usage and optional metadata, and has no incomplete-cost flag.",
+      "right": "engine",
+      "reason": "The shared PluginOutput carries exact measurements for Total Spend and states when a cost is incomplete."
+    },
+    {
+      "area": "Usage Trend zero days and labels",
+      "engine": "Includes every day in the 30-day window, including zero days, and labels points as 'Jul 15'.",
+      "legacy": "Omits zero-value days and labels points as '7/15'.",
+      "right": "engine",
+      "reason": "A fixed 30-day axis and unambiguous month labels are the checked golden behavior; the non-zero totals match."
+    },
+    {
+      "area": "Incomplete cost markers",
+      "engine": "Uses ≥ for a lower-bound cost and appends 'days with an active Hermes session are partial until it ends' to the chart note.",
+      "legacy": "Prefixes estimated and lower-bound values with ~ and uses the shorter source note.",
+      "right": "engine",
+      "reason": "The engine names the active-session cause and marks a measured lower bound; token and cost totals match."
+    }
+  ]
+}

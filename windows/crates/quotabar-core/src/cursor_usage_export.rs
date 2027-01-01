@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::log_usage_types::{TokenBreakdown, local_midnight_on};
-use crate::model_pricing::default_pricing;
+use crate::engine_bridge::pricing_snapshot;
 use crate::provider_accounts::{
     self, ProviderAccount, ProviderAccountContext, ProviderCredential,
 };
@@ -1523,7 +1523,7 @@ fn fetch_cursor_usage_rows_via_events(
         }
     }
 
-    let pricing = default_pricing();
+    let pricing = pricing_snapshot();
     let mut rows = Vec::new();
     for date in dates.into_iter().rev() {
         let day_key = date.format("%Y-%m-%d").to_string();
@@ -1546,7 +1546,7 @@ fn fetch_cursor_usage_rows_via_events(
             let cost_usd = pricing
                 .resolve_cursor(model)
                 .map(|r| {
-                    r.cost_dollars(&crate::model_pricing::pricing_tokens(&tb), None, false)
+                    r.cost_dollars(&tb.engine_tokens(), None, false)
                 })
                 .unwrap_or(0.0);
             rows.push(CsvUsageRow {

@@ -30,7 +30,7 @@ use crate::pricing::{self, ModelPricing};
 use crate::{parse, qlog};
 use auth::{
     cache_identity_key, is_token_expired, new_unresolved_identity_key, token_subject,
-    CursorAuthError, CursorAuthSource, CursorAuthState, CursorAuthStore,
+    CursorAuthError, CursorAuthSource, CursorAuthState, CursorAuthStore, SavedCredentialConfig,
 };
 use chrono::{DateTime, Days, Local, TimeDelta, TimeZone};
 use mapper::{
@@ -46,6 +46,8 @@ pub const ID: &str = "cursor";
 const DISPLAY_NAME: &str = "Grok Build";
 const HISTORY_UNAVAILABLE: &str =
     "Grok Build usage history couldn't be refreshed. Saved history is still available.";
+pub const SAVED_CREDENTIAL_MISSING: &str =
+    "No saved Cursor account credential. Add an access token for this account in Settings.";
 
 /// How long a completed spend export may be reused by a later non-manual refresh. Matches the
 /// host's five-minute full/history freshness window: consecutive eligible refreshes inside it
@@ -749,7 +751,9 @@ impl CursorProvider {
                 ctx.now,
             ));
         }
-        let Some(new_access) = body.and_then(|o| parse::trimmed_string(o.get("access_token")))
+        let Some(new_access) = body
+            .as_ref()
+            .and_then(|o| parse::trimmed_string(o.get("access_token")))
         else {
             return Err(ProviderSnapshot::error(
                 &self.info,
@@ -758,6 +762,52 @@ impl CursorProvider {
                 ctx.now,
             ));
         };
+        let new_refresh = body
+            .as_ref()
+            .and_then(|o| parse::trimmed_string(o.get("refresh_token")));
+        if auth_state.source == CursorAuthSource::SavedCredential {
+            // Never overwrite the machine's own Cursor database or Keychain with a saved account's
+            // login. The host writes the rotated token to the saved row with a compare-and-swap.
+            auth_state.access_token = new_access;
+            if let Some(refresh) = new_refresh {
+                auth_state.refresh_token = Some(refresh);
+            }
+            let saved = SavedCredentialConfig::from_ctx(ctx);
+            if let Some(instance_id) = saved.instance_id() {
+                let expires_at = auth::token_expiry(&auth_state.access_token)
+                    .map(|seconds| seconds.round() as i64);
+                let update = crate::host::SavedCredentialUpdate {
+                    instance_id: instance_id.to_string(),
+                    expected: saved.expected_fields(),
+                    update: saved.updated_fields(
+                        &auth_state.access_token,
+                        auth_state.refresh_token.clone(),
+                        expires_at,
+                    ),
+                };
+                match crate::host::save_saved_credential(&update) {
+                    crate::host::SavedCredentialSaveOutcome::Saved => {}
+                    crate::host::SavedCredentialSaveOutcome::Stale => {
+                        qlog!(Warn, plugin_tag(ID), "saved Cursor account changed during token refresh; kept the new token for this refresh only");
+                    }
+                    crate::host::SavedCredentialSaveOutcome::NotSupported
+                    | crate::host::SavedCredentialSaveOutcome::Failed => {
+                        qlog!(
+                            Warn,
+                            plugin_tag(ID),
+                            "rotated saved-account Cursor credential was not persisted by the host"
+                        );
+                    }
+                }
+            }
+            if let Some(id) = cache_identity_key(auth_state) {
+                ctx.set_observed_identity_key(id);
+            }
+            if ctx.is_cancelled() {
+                return Err(cancelled_snapshot(&self.info, ctx));
+            }
+            return Ok(());
+        }
         match self
             .auth
             .save_access_token(&new_access, auth_state, ctx.now)
@@ -792,6 +842,14 @@ impl ProviderRuntime for CursorProvider {
         self.auth.has_local_credentials()
     }
 
+    fn has_local_credentials_with_config(&self, config: Option<&Value>) -> bool {
+        let saved = SavedCredentialConfig::from_value(config);
+        if saved.requires_saved_credential() {
+            return saved.has_credential();
+        }
+        self.auth.has_local_credentials()
+    }
+
     fn unload_caches(&self) {
         // Memory only: the persisted entry (TTL-bounded) is what lets the next short-lived
         // scan worker reuse the export, so memory pressure must not discard it.
@@ -802,8 +860,15 @@ impl ProviderRuntime for CursorProvider {
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+        let saved = SavedCredentialConfig::from_ctx(ctx);
         let snapshot = self.refresh_account(ctx);
-        self.with_local_usage(snapshot, ctx)
+        // Local Cursor history belongs to whoever is signed in on this computer. A saved or
+        // extra account must not receive it as its own fallback history.
+        if saved.requires_saved_credential() {
+            snapshot
+        } else {
+            self.with_local_usage(snapshot, ctx)
+        }
     }
 }
 
@@ -811,6 +876,25 @@ impl CursorProvider {
     fn refresh_account(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         if ctx.is_cancelled() {
             return cancelled_snapshot(&self.info, ctx);
+        }
+        let saved = SavedCredentialConfig::from_ctx(ctx);
+        if saved.requires_saved_credential() {
+            let Some(state) = saved.auth_state() else {
+                ctx.set_observed_identity_key(self.unresolved_identity_key.clone());
+                return ProviderSnapshot::error(
+                    &self.info,
+                    SAVED_CREDENTIAL_MISSING,
+                    ErrorCategory::NotLoggedIn,
+                    ctx.now,
+                );
+            };
+            ctx.set_observed_identity_key(
+                cache_identity_key(&state).unwrap_or_else(|| self.unresolved_identity_key.clone()),
+            );
+            if ctx.is_cancelled() {
+                return cancelled_snapshot(&self.info, ctx);
+            }
+            return self.probe(&state, ctx);
         }
         let state = match self.auth.load_auth_state(Some(ctx), ctx.now, false) {
             Ok(Some(state)) => {
@@ -906,8 +990,10 @@ fn retry_source_id(state: &CursorAuthState) -> String {
     let src = match state.source {
         CursorAuthSource::Sqlite => "sqlite",
         CursorAuthSource::Keychain => "keychain",
+        CursorAuthSource::CliFile => "cli-file",
         CursorAuthSource::GrokBot => "grok-bot",
         CursorAuthSource::EncryptedSqlite => "encrypted-sqlite",
+        CursorAuthSource::SavedCredential => "saved-credential",
     };
     let sub = token_subject(&state.access_token).unwrap_or_default();
     format!("{src}\n{sub}")

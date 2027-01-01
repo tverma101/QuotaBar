@@ -6,7 +6,7 @@ import { makeTrayBarsSvg } from "../src/lib/tray-bars-icon.ts";
 const repoRoot = resolve(import.meta.dir, "..");
 mkdirSync(resolve(repoRoot, "tmp-debug"), { recursive: true });
 const cursorIconSvg = readFileSync(
-  resolve(repoRoot, "plugins/cursor/icon.svg"),
+  resolve(repoRoot, "crates/quotabar-core/resources/engine_providers/cursor/icon.svg"),
   "utf8"
 );
 const dataUrl = `data:image/svg+xml;base64,${Buffer.from(cursorIconSvg).toString("base64")}`;

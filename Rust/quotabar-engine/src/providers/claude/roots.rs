@@ -29,14 +29,92 @@ fn config_dir_parts(raw: &str) -> impl Iterator<Item = &str> {
         .filter(|part| !part.is_empty())
 }
 
-/// The desktop app's data directory (Swift hard-codes the macOS layout; the Windows app keeps the
-/// same tree under `%APPDATA%\Claude`, which a later platform pass can route through here).
-pub(super) fn claude_app_support(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/Claude")
+/// Every directory the Claude Desktop app uses for its data on one platform. Windows keeps the
+/// Roaming and packaged-app trees the native scanner already reads; macOS/Linux keep the existing
+/// Application Support tree.
+pub(super) fn claude_desktop_roots_for(
+    platform: crate::paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&Path>,
+    known_local: Option<&Path>,
+) -> Vec<PathBuf> {
+    if platform == crate::paths::Platform::Windows {
+        let roaming = crate::paths::roaming_app_data_for(platform, home, env, known_roaming);
+        let local = crate::paths::local_app_data_for(platform, home, env, known_local);
+        let mut roots = Vec::new();
+        for path in [
+            local.join("Claude-Data/claude_pzs8sxrjxfjjc"),
+            local.join("Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude"),
+            roaming.join("Claude"),
+        ] {
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+        roots
+    } else {
+        vec![home.join("Library/Application Support/Claude")]
+    }
 }
 
-pub(super) fn cowork_base(home: &Path) -> PathBuf {
-    claude_app_support(home).join("local-agent-mode-sessions")
+/// The desktop app's data directory on this machine. An installed Windows tree wins; otherwise the
+/// default is `%APPDATA%\Claude` on Windows and Application Support on macOS/Linux.
+pub(super) fn claude_app_support_for(
+    platform: crate::paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&Path>,
+    known_local: Option<&Path>,
+) -> PathBuf {
+    let roots = claude_desktop_roots_for(platform, home, env, known_roaming, known_local);
+    if let Some(existing) = roots.iter().find(|root| root.is_dir()) {
+        return existing.clone();
+    }
+    if platform == crate::paths::Platform::Windows {
+        roots
+            .last()
+            .cloned()
+            .unwrap_or_else(|| home.join("AppData/Roaming/Claude"))
+    } else {
+        roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| home.join("Library/Application Support/Claude"))
+    }
+}
+
+pub(super) fn claude_app_support(home: &Path) -> PathBuf {
+    claude_app_support_for(
+        crate::paths::Platform::current(),
+        home,
+        &crate::host::env_var,
+        crate::paths::known_roaming_app_data().as_deref(),
+        crate::paths::known_local_app_data().as_deref(),
+    )
+}
+
+pub(super) fn cowork_bases_for(
+    platform: crate::paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&Path>,
+    known_local: Option<&Path>,
+) -> Vec<PathBuf> {
+    claude_desktop_roots_for(platform, home, env, known_roaming, known_local)
+        .into_iter()
+        .map(|root| root.join("local-agent-mode-sessions"))
+        .collect()
+}
+
+pub(super) fn cowork_bases(home: &Path) -> Vec<PathBuf> {
+    cowork_bases_for(
+        crate::paths::Platform::current(),
+        home,
+        &crate::host::env_var,
+        crate::paths::known_roaming_app_data().as_deref(),
+        crate::paths::known_local_app_data().as_deref(),
+    )
 }
 
 /// Stable identity for the physical Claude parse source. OpenCode's gateway fold uses this same
@@ -148,12 +226,14 @@ impl ClaudeLogScanner {
         for directory in &self.additional_history_directories {
             add_if_valid(&mut roots, directory.clone());
         }
-        for sandbox in cowork_claude_dirs(
-            &self.home,
-            self.organization_id.as_deref(),
-            self.account_id.as_deref(),
-        ) {
-            add_if_valid(&mut roots, sandbox);
+        for base in cowork_bases(&self.home) {
+            for sandbox in cowork_claude_dirs(
+                &base,
+                self.organization_id.as_deref(),
+                self.account_id.as_deref(),
+            ) {
+                add_if_valid(&mut roots, sandbox);
+            }
         }
         roots
     }
@@ -214,13 +294,13 @@ impl ClaudeLogScanner {
 /// so they scan as additional roots. The walk is bounded to those known levels: session dirs contain
 /// full sandbox homes we must not recurse into.
 fn cowork_claude_dirs(
-    home: &Path,
+    base: &Path,
     organization_id: Option<&str>,
     account_id: Option<&str>,
 ) -> Vec<PathBuf> {
     let lowered = |dir: &Path| dir.file_name().map(|n| n.to_string_lossy().to_lowercase());
     let mut dirs = Vec::new();
-    for group in subdirectories(&cowork_base(home)) {
+    for group in subdirectories(base) {
         if organization_id.is_some()
             && account_id.is_some()
             && lowered(&group).as_deref() != account_id
@@ -321,6 +401,73 @@ mod tests {
     };
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn windows_desktop_roots_cover_packaged_and_roaming_app_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Users/dana");
+        let roaming = temp.path().join("Roaming");
+        let local = temp.path().join("Local");
+        let env = |_: &str| None;
+        let roots = claude_desktop_roots_for(
+            crate::paths::Platform::Windows,
+            &home,
+            &env,
+            Some(&roaming),
+            Some(&local),
+        );
+        assert_eq!(
+            roots,
+            vec![
+                local.join("Claude-Data/claude_pzs8sxrjxfjjc"),
+                local.join("Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude"),
+                roaming.join("Claude"),
+            ]
+        );
+        assert_eq!(
+            claude_app_support_for(
+                crate::paths::Platform::Windows,
+                &home,
+                &env,
+                Some(&roaming),
+                Some(&local),
+            ),
+            roaming.join("Claude")
+        );
+        let installed = local.join("Claude-Data/claude_pzs8sxrjxfjjc");
+        std::fs::create_dir_all(&installed).unwrap();
+        assert_eq!(
+            claude_app_support_for(
+                crate::paths::Platform::Windows,
+                &home,
+                &env,
+                Some(&roaming),
+                Some(&local),
+            ),
+            installed
+        );
+        let bases = cowork_bases_for(
+            crate::paths::Platform::Windows,
+            &home,
+            &env,
+            Some(&roaming),
+            Some(&local),
+        );
+        assert!(bases
+            .iter()
+            .all(|base| base.ends_with("local-agent-mode-sessions")));
+        assert!(bases.contains(&roaming.join("Claude/local-agent-mode-sessions")));
+    }
+
+    #[test]
+    fn macos_desktop_root_stays_application_support() {
+        let home = tempfile::tempdir().unwrap();
+        let env = |_: &str| None;
+        assert_eq!(
+            claude_desktop_roots_for(crate::paths::Platform::MacOs, home.path(), &env, None, None),
+            vec![home.path().join("Library/Application Support/Claude")]
+        );
+    }
 
     #[test]
     fn additional_projects_extend_history_without_replacing_default_projects() {

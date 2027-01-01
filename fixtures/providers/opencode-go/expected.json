@@ -1,0 +1,16 @@
+{
+  "displayName": "OpenCode Go",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#A3A3A3",
+      "label": "Status",
+      "subtitle": null,
+      "text": "No usage data",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "opencode-go",
+  "warning": null
+}

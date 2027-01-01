@@ -3,12 +3,14 @@
 ## Executive recommendation
 
 Use a **shared Rust core with two native shells** so both platforms can consume the same provider,
-customization, and accounting logic. The [Rust engine](rust-core.md) already serves macOS through a C ABI.
-Windows uses the shared engine directly for pricing, for OpenCode-billed Hermes sessions and, in its Rust
-backend, for settings validation and customization Tauri commands (`Rust/quotabar-engine/src/customization/`);
-its React frontend consumes the canonical `customization_catalog.json` and runs synchronous TypeScript
-mirrors verified against the cross-platform golden fixtures in `fixtures/customization/cases/`. Its
-QuickJS provider runtime, standalone Hermes provider, and other scanners remain platform-owned.
+customization, pricing, and accounting logic. The [Rust engine](rust-core.md) serves macOS through a C ABI.
+Windows consumes the same engine directly for all 11 shared providers (Antigravity, Claude, Codex,
+Copilot, Cursor, Devin, Grok, Hermes, OpenCode/`opencode-go`, OpenRouter, and Z.ai), for pricing and
+for usage accounting. Engine provider metadata and icons are embedded in `quotabar-core`; the shared
+provider plugin directories are retired. Windows keeps its native Tauri shell, encrypted account store,
+QuickJS runtime for long-tail plugins, and platform-owned SQLite history persistence. Its React frontend
+consumes the canonical `customization_catalog.json` and runs synchronous TypeScript mirrors verified
+against the cross-platform golden fixtures in `fixtures/customization/cases/`.
 
 - **macOS shell:** SwiftUI/AppKit, `NSStatusItem`/custom `NSPanel`, Keychain, Apple notifications, iCloud, Sparkle later.
 - **Windows shell:** Tauri/React/WebView2, Win32 tray/window behavior, Windows credential mechanisms, Tauri updater.
@@ -33,10 +35,10 @@ The macOS and Windows apps are not merely two frontends over the same backend. T
 | UI framework | SwiftUI hosted in AppKit | React inside WebView2 | Do not consolidate UI toolkits. Consolidate semantic view models and fixture expectations instead. |
 | Window/tray model | Custom key-capable `NSPanel`, exact popover measurement, AppKit event/monitors, menu-bar strip | Tauri window/tray commands, Win32 blur/placement logic, modern/classic React layouts | Keep shell implementations separate; define equivalent behavior requirements such as hide/show, focus, keyboard escape, and no hidden recurring work. |
 | UI state | Observable Swift stores and value types | React hooks/stores plus Tauri events | Shared state machines are possible only below rendering; direct state sharing would couple two incompatible reactive systems. |
-| Provider implementation | Swift `ProviderRuntime` adapters call `quotabar-engine` through the C ABI | QuickJS plugins plus native Rust scanners | Validate direct engine consumption in Windows with a local provider first. |
+| Provider implementation | Swift `ProviderRuntime` adapters call `quotabar-engine` through the C ABI | Direct `quotabar-engine` calls through the Rust bridge for 11 shared providers; QuickJS only for long-tail plugins | Single implementation in the engine; embedded metadata replaces shared-provider plugin directories. |
 | Auth/secrets | macOS Keychain, app config files, provider-specific stores | Windows files/credential stores plus QuotaBar account persistence | Create a narrow `SecretStore`/`CredentialLookup` capability; never standardize raw file formats as identity proof. |
 | Networking | Rust provider clients with platform host callbacks | Rust host-mediated plugin HTTP | Align error and cancellation behavior before sharing network probes. |
-| Local scanning | Rust incremental JSONL and SQLite paths, with isolated accounting workers for heavy folds | Separate native Rust scanners | Compare the same local history fixtures before retiring a scanner. |
+| Local scanning | Rust incremental JSONL and SQLite paths, with isolated accounting workers for heavy folds | Same engine scanners through `engine_bridge.rs`; Windows history SQLite adapter stores the results | Shared provider fixtures verify identical canonical facts on both platforms. |
 | Persistence/cache | macOS Application Support snapshot/history/cache stores | Windows app-data stores and SQLite/JSON files | Share schemas and migration logic; do not assume byte-identical storage locations or transactional behavior. |
 | History sync | iCloud container, macOS-only | no equivalent | iCloud cannot become cross-platform sync. Treat cross-OS sync as a separate optional encrypted product feature, not as build compatibility. |
 | CLI | Swift CLI linked to app module | `quotabar-cli.exe` Rust/Tauri sidecar | Move CLI semantics into the core and keep only executable packaging native. |
@@ -460,6 +462,70 @@ A cross-platform change is incomplete until the compatibility matrix and generat
 | Cross-platform data sync | separate optional E2EE project | explicitly in/out of scope |
 | Settings support window | two stable releases after final legacy schema | approve burden |
 | Plugin distribution | bundled first; signed external packs after ABI stabilizes | approve security posture |
+
+## Final consolidation status (2026-12-31)
+
+Completed work (#339–#347, #351):
+
+- **Shared provider routing:** all 11 shared providers refresh through `Rust/quotabar-engine` on Windows
+  by default. `QUOTABAR_ENGINE_PROVIDERS` remains a diagnostic allowlist and kill switch and logs
+  the active selection at startup; unlisted shared providers are unavailable because their legacy
+  plugins are deleted. One probe uses the engine or a plugin, never both.
+- **Embedded provider metadata:** engine manifests and icons live in
+  `windows/crates/quotabar-core/resources/engine_providers/` and
+  `plugin_engine/engine_providers.rs`. Shared provider plugin directories are deleted; a developer
+  plugin directory with the same ID can still override metadata.
+- **Retained plugin directories:** long-tail providers plus `antigravity-cli` (retired compatibility
+  alias filtered by discovery) and `cursor-nightly` (separate Cursor installation; no longer generated
+  by `copy-bundled.cjs`).
+- **Pricing:** single-source in `Rust/quotabar-engine/src/pricing/`. The Windows `pricing_live`,
+  `pricing_fallback`, `pricing_rates`, `model_pricing`, `codex_pricing`, and `pricing_tests` modules are
+  deleted. Tauri startup configures the engine store and legacy cache migration; bundled snapshots
+  remain shared.
+- **Accounting:** pricing and usage-history semantics are engine-owned
+  (`Rust/quotabar-engine/src/accounting/`, including `history.rs`). Windows keeps a thin SQLite
+  persistence adapter at `usage_history.sqlite3` with its existing schema, retention, debounce,
+  ingest, clear, and export commands. `RawUsageDailyRow` decimal strings and backup/restore behavior
+  are preserved.
+- **Retired Windows scanners:** `claude_usage_scanner`, `codex_usage_scanner`,
+  `antigravity_db_usage_scanner`, `antigravity_history_checkpoint`, `antigravity_proto`,
+  `hermes_gateway`, `pi_usage_scanner`, `grok_usage_scanner`, `zcode_usage`, `devin_history`, and
+  `muse_usage` are deleted. Cursor export/logs/paths helpers remain only while `cursor-nightly` and
+  the CLI cursor usage export still use them; removal follows the compatibility window or the
+  `cursor-nightly` decision.
+- **Parity guardrails and fixtures:** `script/check_cross_platform_parity.py` (with `--self-test`)
+  rejects retired modules/plugins, duplicate Windows pricing math, metadata drift, and missing
+  per-provider fixture coverage. `script/check_provider_fixtures.py` and
+  `script/check_provider_fixtures.sh` validate and run shared provider fixtures on macOS, Windows,
+  and Linux CI. New pricing/accounting fixtures live under `fixtures/accounting/` and prove
+  byte-identical canonical history facts across platforms.
+- **Saved credentials:** `Host::save_saved_credential` persists rotated Claude, Codex, Cursor, and
+  Grok tokens atomically into `provider_accounts.json`. Unsupported extra accounts fail closed
+  instead of borrowing machine history or login.
+- **macOS updater (#189):** implemented in `Sources/QuotaBar/Updates/` with release/update scripts;
+  `PUBLIC_KEY` stays empty until the owner creates the key and publishes the first build. No updater
+  release has been produced yet.
+
+Remaining owner decisions (open, not part of this completion):
+
+- **#348:** shared QuickJS plugin-host extraction. Windows keeps its platform-owned host for long-tail
+  plugins; shared providers no longer depend on it.
+- **#349:** Pi/Swift-only retirements. The engine Pi scanner now covers Windows Claude/Codex folds,
+  and legacy Swift oracles stay until the owner decides on removal.
+- **#350:** macOS plugin execution. No shared plugin runtime is enabled on macOS without an explicit
+  owner security/performance decision.
+
+Compatibility and removal schedule:
+
+- Existing Windows `usage_history.sqlite3` schemas, legacy pricing cache migration
+  (`windows-*-v1.json` to shared cache), and backup/restore behavior stay supported for at least two
+  stable releases after the last supported legacy schema. Unknown future schemas are refused rather
+  than discarded.
+- `QUOTABAR_ENGINE_PROVIDERS` remains documented as a diagnostic allowlist and kill switch during
+  the compatibility window; remove it only after the window closes and the owner approves.
+- Retired plugins/scanners/modules stay absent; the parity guardrail prevents reintroduction. Retained
+  `antigravity-cli` and `cursor-nightly` directories are documented exceptions, reviewed with the
+  owner before removal.
 
 ## Research sources
 

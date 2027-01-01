@@ -238,7 +238,9 @@ pub fn query_daily_since(since: &str, days_path: &Path) -> (CursorLogsStatus, Ve
     if transcript_days != saved_days
         && let Err(error) = serde_json::to_vec(&transcript_days)
             .map_err(anyhow::Error::from)
-            .and_then(|bytes| crate::model_pricing::write_atomic(days_path, &bytes))
+            .and_then(|bytes| {
+                quotabar_engine::paths::write_atomic(days_path, &bytes).map_err(anyhow::Error::from)
+            })
     {
         log::warn!("Cursor transcript days could not be saved: {error}");
     }
@@ -322,7 +324,7 @@ fn saved_daily(home: &Path, since: NaiveDate, now: f64) -> Vec<serde_json::Value
         return Vec::new();
     };
 
-    let pricing = crate::model_pricing::default_pricing();
+    let pricing = crate::engine_bridge::pricing_snapshot();
     let first = since.to_string();
     let mut days: BTreeMap<String, (Totals, BTreeMap<String, Totals>)> = BTreeMap::new();
     for row in rows {
@@ -437,7 +439,7 @@ mod tests {
         assert_eq!(days.update("chat", day(4), 90), &BTreeMap::from([(day(1), 90)]));
         let file = tempfile::tempdir().unwrap();
         let path = file.path().join("new/days.json");
-        crate::model_pricing::write_atomic(&path, &serde_json::to_vec(&days).unwrap()).unwrap();
+        quotabar_engine::paths::write_atomic(&path, &serde_json::to_vec(&days).unwrap()).unwrap();
         assert_eq!(TranscriptDays::load(&path), days);
         std::fs::write(&path, "{").unwrap();
         assert_eq!(TranscriptDays::load(&path), TranscriptDays::default());

@@ -20,6 +20,43 @@ Run only the script, workflow, and Python checks with `bash script/test_suites.s
 
 For the Windows app, `bash script/test_windows_suites.sh` runs the type check, the frontend and provider tests, and the Rust core and CLI tests side by side on any computer with the frontend dependencies installed. Rust tests must not read the developer's own history or login shell: give scanners an empty home folder.
 
+## Shared provider fixtures
+
+Shared provider fixtures live in `fixtures/providers/<provider>/`. They pin the engine's `PluginOutput` on
+synthetic inputs with a fixed clock, fixed time zone assumptions, and no credentials or real history. The
+layout and manifest fields are documented in [fixtures/providers/README.md](../../fixtures/providers/README.md).
+
+- Each provider has a base `fixture.json`, input files, and a golden `expected.json`. Extra cases live in
+  `cases/<name>/fixture.json` and cover missing, corrupt, truncated, malformed, boundary, rotation, and empty
+  inputs. Hermes is the pilot and covers every category.
+- `python3 script/check_provider_fixtures.py` validates the fixture tree, paths, categories, goldens, and
+  checks for accidental secrets or personal paths. Add `--self-test` to run the negative fixtures for the
+  checker itself.
+- `bash script/check_provider_fixtures.sh` runs the static checker and the Rust harness: `provider_fixtures`
+  (golden, legacy, negative-diff, and live rotation/truncation tests) and `engine_bridge_fixture`.
+- `legacy.expected.json` is the saved output of the old Windows plugin, captured with
+  `node script/capture_provider_fixture_legacy.mjs fixtures/providers/hermes --plugin <legacy-plugin-dir>` (Node 22+); shared plugins are no longer in `windows/plugins`. CI does not run
+  Node for this; the Rust harness compares the normalized semantics of the engine golden and that saved
+  file. `legacy-diff.json` lists every presentation difference and says which side is right.
+- After an intentional engine change, update goldens with
+  `(cd windows && QUOTABAR_BLESS_PROVIDER_FIXTURES=1 cargo test --locked -p quotabar-core --test provider_fixtures)`,
+  review every changed `expected.json`, and run the two checks above. Never bless a failure that should be
+  fixed, and never add real credentials or personal paths to a fixture.
+- The provider owner owns the fixture inputs and goldens; the shared-core owner reviews new directories,
+  routing, and deletions.
+- `python3 script/check_cross_platform_parity.py` is the #351 guardrail. It fails if a retired Windows
+  duplicate module or provider plugin reappears, if Windows pricing math or rate tables are duplicated,
+  if engine metadata drifts from the shared provider list, or if a shared provider lacks fixture
+  coverage. Run `--self-test` to exercise its synthetic failure cases.
+- `fixtures/accounting/` holds pricing/accounting parity fixtures (day boundaries, time zones,
+  retention, model attribution, estimate provenance, duplicate rows, and export precision). The
+  engine and Windows history adapter tests consume the same golden facts.
+
+CI runs the Rust fixture harness on Windows (native job), Linux (CLI job), and macOS (the
+`Shared provider fixtures` stage of `verify_rust_port.sh`). `fixtures/providers` changes route to the
+Windows and Linux suites, and macOS routing already includes shared fixtures and engine changes. The static
+checker and its self-tests run with `bash script/test_suites.sh --scripts` on Linux for every change.
+
 `verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the shell and Swift build-policy checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 
 ## macOS CI routing

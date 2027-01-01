@@ -10,6 +10,7 @@
 //!   and are attributed to the signed app binary.
 
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,6 +171,54 @@ pub enum SecureDeleteOutcome {
     Failed { message: String },
 }
 
+/// Credential fields of a saved provider-account row (Windows `provider_accounts.json`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCredentialFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+/// A rotate-safe write of refreshed tokens back to a saved account.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCredentialUpdate {
+    pub instance_id: String,
+    pub expected: SavedCredentialFields,
+    pub update: SavedCredentialFields,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedCredentialSaveOutcome {
+    Saved,
+    /// The row disappeared or changed since the refresh started; nothing was written.
+    Stale,
+    /// The host does not keep saved provider-account rows.
+    NotSupported,
+    Failed,
+}
+
+/// The instance ID of a saved/extra account card in an engine config.
+pub fn saved_instance_id(ctx: &crate::context::RefreshContext) -> Option<String> {
+    let config = ctx.config.as_ref()?;
+    ["providerID", "providerId", "cardID", "cardId"]
+        .iter()
+        .find_map(|key| config.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+pub fn save_saved_credential(update: &SavedCredentialUpdate) -> SavedCredentialSaveOutcome {
+    host().save_saved_credential(update)
+}
+
 pub trait Host: Send + Sync {
     fn log(&self, level: LogLevel, tag: &str, message: &str);
     /// The most verbose level the host will keep; lets callers skip building messages.
@@ -198,6 +247,24 @@ pub trait Host: Send + Sync {
     /// it captured at launch; other hosts read the process environment.
     fn env_var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok().filter(|v| !v.is_empty())
+    }
+    /// Write rotated tokens back to a saved provider-account row, only while its credential still
+    /// matches `expected`.
+    fn save_saved_credential(&self, update: &SavedCredentialUpdate) -> SavedCredentialSaveOutcome {
+        let _ = update;
+        SavedCredentialSaveOutcome::NotSupported
+    }
+    /// The redirected Windows Roaming AppData known folder, if the host resolves one.
+    fn known_roaming_app_data(&self) -> Option<PathBuf> {
+        crate::paths::os_known_roaming_app_data()
+    }
+    /// The redirected Windows LocalAppData known folder, if the host resolves one.
+    fn known_local_app_data(&self) -> Option<PathBuf> {
+        crate::paths::os_known_local_app_data()
+    }
+    /// Whether the engine may launch installed CLI tools (for example Antigravity's `agy`).
+    fn allow_external_commands(&self) -> bool {
+        true
     }
 }
 
@@ -271,6 +338,18 @@ pub fn host() -> Arc<dyn Host> {
 
 pub fn env_var(name: &str) -> Option<String> {
     host().env_var(name)
+}
+
+pub fn known_roaming_app_data() -> Option<PathBuf> {
+    host().known_roaming_app_data()
+}
+
+pub fn known_local_app_data() -> Option<PathBuf> {
+    host().known_local_app_data()
+}
+
+pub fn allow_external_commands() -> bool {
+    host().allow_external_commands()
 }
 
 pub fn secure_read(request: &SecureReadRequest) -> SecureReadOutcome {

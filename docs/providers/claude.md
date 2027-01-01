@@ -114,7 +114,11 @@ locations, including the packaged app. A Claude Code home override selects the C
 without disabling Cowork history. Reading these logs does not connect a Desktop login.
 
 On Windows, an additional account uses its own login and does not inherit the default Claude
-account's local spend.
+account's local spend. A saved access and refresh token from **Add Account** overrides the local
+Claude login for that card and refreshes without reading the local credential files. An additional
+account with no saved token shows **Not logged in** instead of borrowing the default login. A saved
+account's rotated token is written back to that saved account only while its stored credentials still
+match the start of the refresh; QuotaBar does not overwrite your local Claude login.
 
 Growing session files keep a small, bounded append cache so the next refresh reads their new bytes.
 Detected replacements, truncations, and rewrites are parsed again. Incomplete final lines are retried

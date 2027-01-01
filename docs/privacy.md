@@ -117,7 +117,8 @@ Besides provider API calls, QuotaBar fetches public [model price lists](pricing.
 On Windows, the app checks for updates at launch and every 15 minutes. It reads `latest.json` from
 `raw.githubusercontent.com` (this repository's `update-feed` branch) and, when a newer version exists,
 downloads the installer from QuotaBar's GitHub repository. These requests carry only the standard client headers,
-never usage or account data. The macOS app does not check for updates.
+never usage or account data. A macOS app installed with the install command makes the same kind of checks,
+reading `macos/latest.json` from that branch. A macOS app built from source does not check for updates.
 
 To avoid re-reading unchanged Claude, Codex, and pi logs after every relaunch, QuotaBar keeps their
 parsed usage events in `~/Library/Application Support/QuotaBar/log-scan-cache/`. These records contain

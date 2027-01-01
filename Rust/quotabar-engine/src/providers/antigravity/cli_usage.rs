@@ -120,22 +120,52 @@ fn cache() -> &'static Mutex<Option<CachedRead>> {
 }
 
 /// The `agy` executable on `PATH` or in a standard install location, if any. Metadata only.
-pub fn locate() -> Option<PathBuf> {
-    let home = host::env_var("HOME").map(PathBuf::from);
-    let mut candidates: Vec<PathBuf> = host::env_var("PATH")
+/// Windows uses `%USERPROFILE%` and `%LOCALAPPDATA%` instead of the Unix `HOME` layout.
+pub fn locate_for(
+    platform: crate::paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_local: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = env("PATH")
         .map(|path| {
             std::env::split_paths(&path)
-                .map(|dir| dir.join("agy"))
+                .flat_map(|dir| {
+                    if platform == crate::paths::Platform::Windows {
+                        vec![dir.join("agy.exe"), dir.join("agy")]
+                    } else {
+                        vec![dir.join("agy")]
+                    }
+                })
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(home) = &home {
+    if platform == crate::paths::Platform::Windows {
+        candidates.push(home.join(".local/bin/agy.exe"));
+        candidates.push(home.join(".antigravity/bin/agy.exe"));
+        let local = crate::paths::local_app_data_for(platform, home, env, known_local);
+        candidates.push(local.join("Programs/Antigravity/agy.exe"));
+        candidates.push(local.join("Programs/antigravity/agy.exe"));
+        candidates.push(local.join("Programs/Antigravity CLI/agy.exe"));
+    } else {
         candidates.push(home.join(".local/bin/agy"));
         candidates.push(home.join(".antigravity/bin/agy"));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
+        candidates.push(PathBuf::from("/usr/local/bin/agy"));
     }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
-    candidates.push(PathBuf::from("/usr/local/bin/agy"));
     candidates.into_iter().find(|path| is_executable(path))
+}
+
+pub fn locate() -> Option<PathBuf> {
+    if !host::allow_external_commands() {
+        return None;
+    }
+    locate_for(
+        crate::paths::Platform::current(),
+        &crate::paths::home(),
+        &host::env_var,
+        crate::paths::known_local_app_data().as_deref(),
+    )
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -385,6 +415,62 @@ fn trim(bytes: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_cli_lookup_uses_path_then_home_and_local_app_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Users/dana");
+        let local = temp.path().join("Local");
+        let env = |name: &str| (name == "PATH").then(|| "/missing".to_string());
+        let home_exe = home.join(".local/bin/agy.exe");
+        make_executable(&home_exe);
+        assert_eq!(
+            locate_for(crate::paths::Platform::Windows, &home, &env, Some(&local)),
+            Some(home_exe)
+        );
+        let local_exe = local.join("Programs/Antigravity/agy.exe");
+        make_executable(&local_exe);
+        let empty_home = temp.path().join("no-home");
+        assert_eq!(
+            locate_for(
+                crate::paths::Platform::Windows,
+                &empty_home,
+                &env,
+                Some(&local)
+            ),
+            Some(local_exe)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_path_lookup_prefers_a_path_entry_before_home_and_local_app_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        let home = temp.path().join("Users/dana");
+        let local = temp.path().join("Local");
+        let path_exe = bin.join("agy.exe");
+        let home_exe = home.join(".local/bin/agy.exe");
+        let local_exe = local.join("Programs/Antigravity/agy.exe");
+        make_executable(&path_exe);
+        make_executable(&home_exe);
+        make_executable(&local_exe);
+        let path_value = bin.to_string_lossy().into_owned();
+        let env = move |name: &str| (name == "PATH").then(|| path_value.clone());
+        assert_eq!(
+            locate_for(crate::paths::Platform::Windows, &home, &env, Some(&local)),
+            Some(path_exe)
+        );
+    }
 
     const SAMPLE: &str = r#"{
       "status": "SUCCESS",

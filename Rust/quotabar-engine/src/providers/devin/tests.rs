@@ -624,3 +624,99 @@ fn explicit_key_never_falls_back_to_machine_credentials() {
     assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
     assert_eq!(http.requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn saved_devin_token_wins_over_local_credentials_and_app_state() {
+    let fixture = Fixture::new();
+    fixture.write_credentials("windsurf_api_key = \"devin-session-token$local-cli\"");
+    fixture.write_app_auth(r#"{"apiKey":"devin-session-token$local-app"}"#);
+    let http = MockClient::new(vec![MockClient::json(200, &body("Max"))]);
+    let provider = fixture.provider(http.clone());
+    let mut context = ctx(NOW);
+    context.config = Some(json!({
+        "providerID": "devin",
+        "baseProviderID": "devin",
+        "cardID": "devin",
+        "credentialSource": "saved",
+        "accessToken": "devin-session-token$saved",
+    }));
+    assert!(provider.has_local_credentials_with_config(context.config.as_ref()));
+    let snapshot = provider.refresh(&context);
+    assert_eq!(snapshot.plan.as_deref(), Some("Max"));
+    let requests = http.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let sent: Value = serde_json::from_slice(requests[0].body.as_ref().unwrap()).unwrap();
+    assert_eq!(sent["metadata"]["apiKey"], "devin-session-token$saved");
+}
+
+#[test]
+fn extra_devin_account_without_a_saved_token_fails_closed() {
+    let fixture = Fixture::new();
+    fixture.write_credentials("windsurf_api_key = \"devin-session-token$local-cli\"");
+    fixture.write_app_auth(r#"{"apiKey":"devin-session-token$local-app"}"#);
+    let http = MockClient::new(vec![]);
+    let provider = fixture.provider(http.clone());
+    let mut context = ctx(NOW);
+    context.config = Some(json!({
+        "providerID": "devin:work",
+        "baseProviderID": "devin",
+        "cardID": "devin:work",
+        "credentialSource": "local",
+        "displayName": "Devin (Work)",
+    }));
+    assert!(!provider.has_local_credentials_with_config(context.config.as_ref()));
+    let snapshot = provider.refresh(&context);
+    assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert_eq!(
+        error_text(&snapshot).as_deref(),
+        Some(SAVED_CREDENTIAL_MISSING)
+    );
+    assert!(http.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn rejected_saved_devin_token_never_falls_back_to_local_credentials() {
+    let fixture = Fixture::new();
+    fixture.write_credentials("windsurf_api_key = \"devin-session-token$local-cli\"");
+    fixture.write_app_auth(r#"{"apiKey":"devin-session-token$local-app"}"#);
+    let http = MockClient::new(vec![MockClient::json(401, "{}")]);
+    let provider = fixture.provider(http.clone());
+    let mut context = ctx(NOW);
+    context.config = Some(json!({
+        "providerID": "devin",
+        "baseProviderID": "devin",
+        "cardID": "devin",
+        "credentialSource": "saved",
+        "accessToken": "devin-session-token$saved",
+    }));
+    let snapshot = provider.refresh(&context);
+    assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert_eq!(
+        error_text(&snapshot).as_deref(),
+        Some(SAVED_CREDENTIAL_MISSING)
+    );
+    let requests = http.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let sent: Value = serde_json::from_slice(requests[0].body.as_ref().unwrap()).unwrap();
+    assert_eq!(sent["metadata"]["apiKey"], "devin-session-token$saved");
+}
+
+#[test]
+fn cleared_base_devin_credential_uses_local_login_again() {
+    let fixture = Fixture::new();
+    fixture.write_credentials("windsurf_api_key = \"devin-session-token$local-cli\"");
+    let http = MockClient::new(vec![MockClient::json(200, &body("Max"))]);
+    let provider = fixture.provider(http.clone());
+    let mut context = ctx(NOW);
+    context.config = Some(json!({
+        "providerID": "devin",
+        "baseProviderID": "devin",
+        "cardID": "devin",
+        "credentialSource": "local",
+    }));
+    let snapshot = provider.refresh(&context);
+    assert_eq!(snapshot.plan.as_deref(), Some("Max"));
+    let sent: Value =
+        serde_json::from_slice(http.requests.lock().unwrap()[0].body.as_ref().unwrap()).unwrap();
+    assert_eq!(sent["metadata"]["apiKey"], "devin-session-token$local-cli");
+}

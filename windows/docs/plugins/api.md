@@ -2,6 +2,11 @@
 
 This document describes the host APIs available to plugins via the `ctx` object passed to `probe(ctx)`.
 
+The 11 shared providers now refresh in the shared Rust engine, not as QuickJS plugins; their plugin
+directories are deleted. This reference covers the bundled long-tail plugins and the retained
+`cursor-nightly`/`antigravity-cli` compatibility paths. Provider-specific host helpers exist only
+where a remaining plugin still uses them.
+
 ## Context Object
 
 ```typescript
@@ -579,10 +584,10 @@ ctx.line.progress({
 
 ## Slow Local Scans
 
-`claudeLogs`, `codexLogs`, `grokLogs` and `antigravityLogs` return `status: "scanning"` when a long first scan
-would use up the refresh. The scan carries on in the background, the card shows its limits with a short
-notice, and QuotaBar refreshes again soon to pick up the tokens. If a plugin throws because live limits
-failed, it should first return any local tokens with the reason in `warning`.
+Long local histories are scanned by the shared Rust engine for shared providers, which emits
+deferred `usage_history` payloads and bounded scan deadlines. Long-tail plugins can use
+`usageDaily.ingest` for measured rows; if a plugin throws because a live limit failed, it should first
+return any local tokens with the reason in `warning`.
 
 ## probeState (Keep text between refreshes)
 
@@ -605,9 +610,11 @@ host.usageDaily.ingest({
 ```
 
 When **Save History** is enabled, QuotaBar saves daily totals for the current provider instance
-in the local `usage_daily` table. Claude, Codex, Freebuff, and Grok pass their measured rows
-to this call. Other supported CLI sources have a native post-probe scan. Disabling history
-prevents writes. The retention period and Clear History apply to both totals and model details.
+in the local `usage_daily` table. Shared engine providers emit their measured rows as deferred
+`usage_history` payloads; long-tail plugins such as Freebuff pass measured rows to this call.
+Disabling history prevents writes. The retention period and Clear History apply to both totals and
+model details. Accounting/merge semantics come from the shared engine; this SQLite table is the
+thin Windows persistence adapter.
 
 Daily dates must be valid calendar dates. Canonical YYYY-MM-DD, compact YYYYMMDD, slash-separated YYYY/MM/DD, and RFC3339 or local date-times with seconds retain their written calendar day. Invalid dates are skipped without dropping valid rows from the same scan.
 
@@ -624,8 +631,6 @@ the model counts exceed the day, preserving the daily total. Only identifiers, c
 and price coverage are retained for models. The desktop History view reads these details.
 The local HTTP daily summary omits them.
 
-QuotaBar downloads ccusage on demand via `bunx` / `pnpm dlx` / `npm exec` / `npx` — users do **not** need a separate global `ccusage` install, but they do need one of those runners (Node/npm ecosystem) on the PATH.
-
 ## cursorLogs (Cursor agent transcripts)
 
 ```typescript
@@ -640,76 +645,6 @@ host.cursorLogs.queryDaily(opts?: {
 Reads `~/.cursor/projects/*/agent-transcripts/**/*.jsonl` (override with `CURSOR_AGENT_HOME`). Token counts are **estimated** from message text length (chars ÷ 4), counted on the day the transcript last changed. When a chat is resumed, only the text added since the last scan counts on the new day. Not billing usage.
 
 With `saved: true`, it instead returns measured daily usage from T3 Code's saved Grok Build usage and the Cursor SDK stores, with `inputTokens`, `outputTokens`, an estimated `costUsd`, and a `models` breakdown.
-
-## ccusage (Token Usage)
-
-```typescript
-host.ccusage.query(opts: {
-  provider?: "claude" | "codex" | "amp" | "kimi" | "copilot" | "opencode", // Optional; defaults to plugin id
-  since?: string,                // Start date (YYYYMMDD or YYYY-MM-DD)
-  until?: string,                // End date (YYYYMMDD or YYYY-MM-DD)
-  homePath?: string,             // Provider home override (CLAUDE_CONFIG_DIR or CODEX_HOME)
-  claudePath?: string,           // Legacy Claude-only override (deprecated; use homePath)
-}):
-  | { status: "ok", data: { daily: DailyUsage[] } }
-  | { status: "no_runner" }
-  | { status: "runner_failed" }
-```
-
-Queries local token usage via provider-focused ccusage commands:
-
-- Claude: [`ccusage claude daily`](https://github.com/ryoppippi/ccusage)
-- Codex: [`ccusage codex daily`](https://github.com/ryoppippi/ccusage)
-
-Returns a status envelope:
-
-- `ok`: query succeeded, usage data is in `data.daily`
-- `no_runner`: no package runner (`bunx/pnpm/yarn/npm/npx`) was found
-- `runner_failed`: at least one runner was available but all attempts failed
-
-### Behavior
-
-- **Runtime runners**: Executes pinned `ccusage@20.0.2` via fallback chain `bunx -> pnpm dlx -> yarn dlx -> npm exec -> npx`
-- **Provider-aware**: Resolves provider from `opts.provider` or plugin id (`claude`/`codex`)
-- **Focused commands**: Uses `ccusage claude daily` or `ccusage codex daily`; it intentionally does not use `ccusage daily` because that aggregates all detected agents
-- **Legacy fallback**: If `ccusage@20.0.2` cannot run through the package manager release-age policy, retries with release-age-safe `ccusage@18.0.11` for Claude or `@ccusage/codex@18.0.11` for Codex
-- **No provider API calls**: Usage is computed from local JSONL session files; the host does not call Claude/Codex (or other provider) APIs, but package runners may contact a package registry to download the `ccusage` CLI if it is not already available locally
-- **Graceful degradation**: returns `no_runner` when no runner exists, `runner_failed` when execution fails
-- **Pricing**: Uses ccusage's built-in LiteLLM pricing data
-
-### DailyUsage
-
-The host normalizes only the top-level shape to `{ daily: [...] }`. Inner day fields come from the selected CLI and may differ by provider/version.
-
-Commonly observed fields include:
-
-| Property             | Type            | Notes |
-| -------------------- | --------------- | ----- |
-| `date`               | `string`        | Date label from CLI output (provider/locale-dependent) |
-| `inputTokens`        | `number`        | Present in Claude and Codex |
-| `outputTokens`       | `number`        | Present in Claude and Codex |
-| `cacheCreationTokens`| `number`        | Claude field |
-| `cacheReadTokens`    | `number`        | Claude field |
-| `cachedInputTokens`  | `number`        | Codex field |
-| `totalTokens`        | `number`        | Present in current Claude/Codex outputs |
-| `totalCost`          | `number \| null`| Claude cost field |
-| `costUSD`            | `number`        | Codex cost field |
-| `models`             | `Record<string, {totalTokens: number, costUsd?: number \| null, costIncomplete?: boolean}>` | Optional daily model counts and costs |
-
-### Example
-
-```javascript
-var result = ctx.host.ccusage.query({ provider: "codex", since: "20260101" })
-if (result.status === "ok") {
-  for (var i = 0; i < result.data.daily.length; i++) {
-    var day = result.data.daily[i]
-    var cost = day.totalCost != null ? day.totalCost : day.costUSD
-    ctx.host.log.info(day.date + ": " + (day.totalTokens || 0) + " tokens, $" + (cost != null ? cost : "n/a"))
-  }
-} else if (result.status === "no_runner") {
-  ctx.host.log.warn("ccusage unavailable: no package runner found")
-}
-```
 
 ## See Also
 

@@ -148,7 +148,10 @@ jobs:
       - name: Cache macOS Rust Dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: Rust -> quotabar-core/target
+          # The shared provider fixture stage also builds the Windows core workspace.
+          workspaces: |
+            Rust -> quotabar-core/target
+            windows -> target
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 

@@ -413,3 +413,90 @@ fn overage_row_omitted_when_count_missing() {
         mapped.lines
     );
 }
+
+// ---- Windows saved-account credentials (bridge config) ----
+
+#[test]
+fn saved_copilot_token_wins_over_editor_and_extra_accounts_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(
+        &apps,
+        r#"{ "github.com": { "oauth_token": "gho_editor" } }"#,
+    )
+    .unwrap();
+    let store = CopilotAuthStore {
+        editor_apps_path: apps,
+        editor_hosts_path: dir.path().join("hosts.json"),
+        gh_hosts_path: dir.path().join("gh.yml"),
+    };
+    let host = Arc::new(TestKeychainHost::new(|_| SecureReadOutcome::NotFound));
+    let client = Arc::new(MockClient::new(|req: &Request| {
+        assert_eq!(
+            req.headers
+                .iter()
+                .find(|(k, _)| k == "Authorization")
+                .map(|(_, v)| v.as_str()),
+            Some("token gho_saved")
+        );
+        ok_resp(paid_body())
+    }));
+    let provider = CopilotProvider::new(store.clone(), client, Arc::new(MemoryOrgStore::default()));
+    host::with_test_host(host.clone(), || {
+        let saved = json!({
+            "providerID": "copilot:work",
+            "baseProviderID": "copilot",
+            "credentialSource": "saved",
+            "accessToken": " gho_saved "
+        });
+        assert!(provider.has_local_credentials_with_config(Some(&saved)));
+        let mut ctx = RefreshContext::new(Scope::Full);
+        ctx.config = Some(saved);
+        let snap = provider.refresh(&ctx);
+        assert_eq!(snap.error_category, None);
+        assert_eq!(snap.plan.as_deref(), Some("Pro"));
+        assert_eq!(host.read_count(), 0);
+
+        let missing_extra = json!({
+            "providerID": "copilot:work",
+            "baseProviderID": "copilot",
+            "credentialSource": "local",
+            "cardID": "copilot:work"
+        });
+        let no_http = Arc::new(MockClient::new(|_| panic!("must not hit network")));
+        let p = CopilotProvider::new(store.clone(), no_http, Arc::new(MemoryOrgStore::default()));
+        assert!(!p.has_local_credentials_with_config(Some(&missing_extra)));
+        let mut ctx = RefreshContext::new(Scope::Full);
+        ctx.config = Some(missing_extra);
+        let snap = p.refresh(&ctx);
+        assert_eq!(snap.error_category, Some(ErrorCategory::NotLoggedIn));
+        assert!(matches!(
+            snap.lines.first(),
+            Some(MetricLine::Badge { text, .. }) if text == auth::MISSING_ACCOUNT_TOKEN_MSG
+        ));
+        assert_eq!(host.read_count(), 0);
+
+        let local_base = json!({
+            "providerID": "copilot",
+            "baseProviderID": "copilot",
+            "credentialSource": "local"
+        });
+        let local_client = Arc::new(MockClient::new(|req: &Request| {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some("token gho_editor")
+            );
+            ok_resp(paid_body())
+        }));
+        let p = CopilotProvider::new(store, local_client, Arc::new(MemoryOrgStore::default()));
+        assert!(p.has_local_credentials_with_config(Some(&local_base)));
+        let mut ctx = RefreshContext::new(Scope::Full);
+        ctx.config = Some(local_base);
+        let snap = p.refresh(&ctx);
+        assert_eq!(snap.error_category, None);
+        assert_eq!(host.read_count(), 0);
+    });
+}

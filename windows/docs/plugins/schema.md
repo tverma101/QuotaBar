@@ -2,6 +2,12 @@
 
 Plugin structure, manifest format, output schema, and lifecycle.
 
+> **Shared providers use the Rust engine.** Antigravity, Claude, Codex, Copilot, Cursor (stable),
+> Devin, Grok, Hermes, OpenCode/`opencode-go`, OpenRouter, and Z.ai refresh in
+> `Rust/quotabar-engine` through `engine_bridge.rs`; their plugin directories are deleted and their
+> manifests/icons are embedded in `quotabar-core`. This document applies to bundled long-tail plugins
+> (plus the retained `antigravity-cli` alias and `cursor-nightly` plugin).
+
 ## Architecture Overview
 
 ```
@@ -36,7 +42,9 @@ plugins/<id>/
   icon.svg       <- plugin icon (required)
 ```
 
-Bundled plugins live under `src-tauri/resources/bundled_plugins/<id>/`.
+Bundled plugins live under `src-tauri/resources/bundled_plugins/<id>/`. Shared provider metadata is
+embedded from `crates/quotabar-core/resources/engine_providers/<id>/` instead. A plugin directory with
+the same ID as an engine provider still overrides its metadata for local development.
 
 ## Manifest Schema (`plugin.json`)
 

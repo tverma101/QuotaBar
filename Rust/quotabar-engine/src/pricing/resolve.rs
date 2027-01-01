@@ -151,6 +151,12 @@ impl ModelPricing {
         }
     }
 
+    /// Stable fingerprint of the current catalogue snapshot, used in scan-cache keys.
+    pub fn revision(&self) -> u64 {
+        let token = self.aggregate_cache_token();
+        u64::from_str_radix(token.get(..16).unwrap_or(token), 16).unwrap_or(0)
+    }
+
     /// `resolve` without the discovery report (identity probes walk several spellings of one slug).
     pub fn is_priced(&self, model: &str) -> bool {
         matches!(self.memoized_entry(model), MemoEntry::Rates { .. })

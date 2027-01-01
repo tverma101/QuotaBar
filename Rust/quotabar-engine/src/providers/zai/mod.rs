@@ -8,7 +8,7 @@ pub mod zcode_leveldb;
 #[cfg(test)]
 mod tests;
 
-use super::api_key::{ApiKeySpec, ApiKeyStatus};
+use super::api_key::{self, ApiKeySpec, ApiKeyStatus};
 use super::error_text;
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::accounting::{append_token_usage, TokenUsageOptions};
@@ -90,7 +90,7 @@ impl ZAIProvider {
 
     fn refresh_quota(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         let spec = self.effective_spec();
-        let api_key = match auth::load_for_refresh(&spec) {
+        let api_key = match auth::load_for_refresh_with_config(&spec, ctx.config.as_ref()) {
             Ok(Some(key)) => key,
             Ok(None) => {
                 return ProviderSnapshot::error(
@@ -227,6 +227,16 @@ impl ProviderRuntime for ZAIProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
+        self.has_local_credentials_with_config(None)
+    }
+
+    fn has_local_credentials_with_config(&self, config: Option<&serde_json::Value>) -> bool {
+        if api_key::configured_key(config).is_some() {
+            return true;
+        }
+        if api_key::is_extra_account(config) {
+            return false;
+        }
         self.effective_spec().has_key_or_unreadable_config() || self.scanner.has_history()
     }
 
@@ -245,7 +255,9 @@ impl ProviderRuntime for ZAIProvider {
         if quota.error_category == Some(ErrorCategory::Cancelled) || ctx.is_cancelled() {
             return quota;
         }
-        if ctx.scope.skips_local_accounting() {
+        // ZCode history belongs to this computer's local login. Extra accounts use only their
+        // saved key and must not duplicate or re-attribute that shared history.
+        if ctx.scope.skips_local_accounting() || api_key::is_extra_account(ctx.config.as_ref()) {
             return quota;
         }
 
@@ -282,7 +294,10 @@ impl ProviderRuntime for ZAIProvider {
             let _ = label;
             quota_failed = true;
             let key_status = self.effective_spec().key_status();
-            let is_pure_local = key_status == ApiKeyStatus::NotSet && quota.error_category == Some(ErrorCategory::NotLoggedIn);
+            let has_saved_key = api_key::configured_key(ctx.config.as_ref()).is_some();
+            let is_pure_local = !has_saved_key
+                && key_status == ApiKeyStatus::NotSet
+                && quota.error_category == Some(ErrorCategory::NotLoggedIn);
             let warning = (!is_pure_local).then(|| text.clone());
             if let Some(ref msg) = warning {
                 diagnostic_gate::log_once(ZCODE_FAILURE_GATE_KEY, || {

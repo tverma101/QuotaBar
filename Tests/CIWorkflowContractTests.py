@@ -1,5 +1,7 @@
 """Regression tests for CI workflow, routing, and public-history guards (Python stdlib only)."""
 
+import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +13,7 @@ SCRIPT = ROOT / "script" / "test_ci_workflow.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WINDOWS_WORKFLOW = ROOT / ".github" / "workflows" / "windows-ci.yml"
 LINUX_DESKTOP_WORKFLOW = ROOT / ".github" / "workflows" / "linux-desktop-ci.yml"
+MACOS_UPDATE_WORKFLOW = ROOT / ".github" / "workflows" / "macos-update.yml"
 CLASSIFIER = ROOT / "script" / "ci_needs_macos.sh"
 WINDOWS_CLASSIFIER = ROOT / "script" / "ci_needs_windows.sh"
 LINUX_CLASSIFIER = ROOT / "script" / "ci_needs_linux.sh"
@@ -235,6 +238,23 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must run beside the installer build", result.stderr)
 
+    def test_macos_update_workflow_pins_actions_and_disables_credential_persistence(self):
+        text = MACOS_UPDATE_WORKFLOW.read_text(encoding="utf-8")
+        uses = re.findall(r"uses:\s*([^\s#]+)", text)
+        self.assertTrue(uses, "macOS update workflow must use its actions")
+        for reference in uses:
+            self.assertRegex(
+                reference,
+                r"^[^@]+@[0-9a-f]{40}$",
+                f"macOS update workflow action must be pinned to a commit SHA: {reference}",
+            )
+        checkouts = [reference for reference in uses if reference.startswith("actions/checkout@")]
+        self.assertEqual(len(checkouts), 3)
+        self.assertEqual(text.count("persist-credentials: false"), len(checkouts))
+        publish = text.split("  publish:\n", 1)[1]
+        self.assertIn("GH_TOKEN: ${{ github.token }}", publish)
+        self.assertIn("git -C update-feed remote set-url origin", publish)
+
     def test_rejects_installer_uploading_qa_artifact_directly(self):
         windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
         needle = "          name: quotabar-windows-x64-staging\n"
@@ -270,24 +290,41 @@ class TemporaryGitRepoMixin:
     ):
         for path in paths:
             self.run_git(repo, "add", "--", str(path))
-        command = [
-            "git",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            f"user.name={author_name}",
-            "-c",
-            f"user.email={author_email}",
-            "commit",
-            "-q",
-            "-m",
-            subject,
-        ]
-        if body is not None:
-            command.extend(["-m", body])
-        subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))
+        }
+        env.update(
+            {
+                "GIT_AUTHOR_NAME": author_name,
+                "GIT_AUTHOR_EMAIL": author_email,
+                "GIT_COMMITTER_NAME": author_name,
+                "GIT_COMMITTER_EMAIL": author_email,
+            }
+        )
+        message = subject + (f"\n\n{body}" if body is not None else "") + "\n"
+        tree = self.run_git(repo, "write-tree").stdout.strip()
+        command = ["git", "commit-tree", tree]
+        parent = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if parent.returncode == 0:
+            command.extend(["-p", parent.stdout.strip()])
+        commit = subprocess.run(
+            command,
+            cwd=repo,
+            input=message,
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+        ).stdout.strip()
+        self.run_git(repo, "update-ref", "HEAD", commit)
 
     def initialize_repo(self, repo):
         self.run_git(repo, "init", "-q", "--template=")

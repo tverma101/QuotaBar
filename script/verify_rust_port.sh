@@ -193,6 +193,9 @@ if [[ "$parallel_verify" == 1 ]]; then
 fi
 
 stage "Rust rejects private access" reject_private_rust_feature
+# The shared provider fixture harness needs the Windows bridge, so it runs after the public
+# engine checks finish instead of competing with them for the hosted Mac's CPU.
+stage "Shared provider fixtures" bash script/check_provider_fixtures.sh
 if [[ "$mode" == all ]]; then
     stage "Public archive, C ABI, Swift products and test suites" bash script/test_suites.sh --build
 fi

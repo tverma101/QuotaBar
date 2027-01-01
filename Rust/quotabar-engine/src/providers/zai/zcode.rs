@@ -77,11 +77,50 @@ pub struct ZCodeUsageScanner {
     cache: Arc<Mutex<ScannerCache>>,
 }
 
+const LEVELDB_SUBPATH: &str = "ZCode/session/Local Storage/leveldb";
+
+/// ZCode's LevelDB directory on one platform. Windows follows the plugin host's
+/// `firstExistingAppSupport` order (redirected Roaming AppData first, then the historical profile
+/// folders); macOS/Linux keep the existing application-support path.
+pub fn leveldb_dir_for(
+    platform: paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&Path>,
+) -> PathBuf {
+    if platform == paths::Platform::Windows {
+        paths::first_existing_app_support_for(LEVELDB_SUBPATH, platform, home, env, known_roaming)
+            .or_else(|| {
+                paths::app_support_write_path_for(
+                    LEVELDB_SUBPATH,
+                    platform,
+                    home,
+                    env,
+                    known_roaming,
+                )
+            })
+            .unwrap_or_else(|| home.join("AppData/Roaming").join(LEVELDB_SUBPATH))
+    } else {
+        paths::platform_app_support_for(platform, home, env, known_roaming).join(LEVELDB_SUBPATH)
+    }
+}
+
+/// ZCode's local SQLite directory (`~/.zcode/cli/db/db.sqlite`) on every platform.
+pub fn sqlite_path_for(home: &Path) -> PathBuf {
+    home.join(DEFAULT_SQLITE_PATH.trim_start_matches("~/"))
+}
+
 impl ZCodeUsageScanner {
     pub fn live() -> Self {
+        let home = paths::home();
         ZCodeUsageScanner {
-            sqlite_path: paths::expand_home(DEFAULT_SQLITE_PATH),
-            leveldb_dir: paths::platform_app_support().join("ZCode/session/Local Storage/leveldb"),
+            sqlite_path: sqlite_path_for(&home),
+            leveldb_dir: leveldb_dir_for(
+                paths::Platform::current(),
+                &home,
+                &crate::host::env_var,
+                paths::known_roaming_app_data().as_deref(),
+            ),
             cache_dir_override: None,
             cache: Arc::new(Mutex::new(ScannerCache::default())),
         }
@@ -542,4 +581,48 @@ fn current_unix_secs() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn windows_leveldb_prefers_redirected_roaming_then_profile_fallbacks() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Users/dana");
+        let roaming = temp.path().join("Roaming");
+        let env = |_: &str| None;
+        let expected = roaming.join("ZCode/session/Local Storage/leveldb");
+        assert_eq!(
+            leveldb_dir_for(paths::Platform::Windows, &home, &env, Some(&roaming)),
+            expected
+        );
+        let fallback = home.join("AppData/Roaming/ZCode/session/Local Storage/leveldb");
+        assert_eq!(
+            leveldb_dir_for(paths::Platform::Windows, &home, &env, None),
+            fallback
+        );
+        let existing = home.join(".config/ZCode/session/Local Storage/leveldb");
+        std::fs::create_dir_all(&existing).unwrap();
+        assert_eq!(
+            leveldb_dir_for(paths::Platform::Windows, &home, &env, Some(&roaming)),
+            existing
+        );
+        assert_eq!(
+            sqlite_path_for(Path::new("/Users/dana")),
+            PathBuf::from("/Users/dana/.zcode/cli/db/db.sqlite")
+        );
+    }
+
+    #[test]
+    fn macos_leveldb_keeps_application_support() {
+        let home = tempfile::tempdir().unwrap();
+        let env = |_: &str| None;
+        assert_eq!(
+            leveldb_dir_for(paths::Platform::MacOs, home.path(), &env, None),
+            home.path()
+                .join("Library/Application Support/ZCode/session/Local Storage/leveldb")
+        );
+    }
 }

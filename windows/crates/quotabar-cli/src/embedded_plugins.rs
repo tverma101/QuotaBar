@@ -69,7 +69,7 @@ mod tests {
                 .as_nanos()
         ));
         materialize_into_app_data(&dir).expect("materialize embedded plugins");
-        let manifest = dir.join("plugins/claude/plugin.json");
+        let manifest = dir.join("plugins/crofai/plugin.json");
         let original = fs::read(&manifest).expect("staged claude manifest");
         fs::write(&manifest, b"stale").expect("overwrite manifest");
         materialize_into_app_data(&dir).expect("refresh embedded plugins");

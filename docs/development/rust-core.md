@@ -15,13 +15,12 @@ Keychain/environment host shim, and telemetry); they are listed below.
   through `quotabar-core`. It contains provider runtimes, the in-process SQLite reader, the
   incremental JSONL scanner, pricing, the accounting fold, and the shared `customization` core
   (canonical catalog, non-destructive layout/order reconciliation, identity migration, checksummed
-  backup envelopes, and portable layout profiles). Windows uses the engine directly for OpenCode-billed
-  Hermes history, for the shared pricing store, resolver, feed merge, and caches and, in its Rust
-  backend, for settings schema validation (`settings_persistence.rs`)
-  plus thin Tauri commands (`windows/src-tauri/src/customization.rs`); its React frontend reads the
-  same canonical `customization_catalog.json` / `portable_layout.json` files and runs synchronous
-  TypeScript mirrors pinned against the shared golden fixtures (`fixtures/customization/cases/`). Its
-  QuickJS provider runtime, standalone Hermes provider, and account storage stay
+  backup envelopes, and portable layout profiles). Windows uses the engine directly for all 11 shared
+  providers, pricing, usage accounting, and settings validation (`settings_persistence.rs`) plus thin
+  Tauri commands (`windows/src-tauri/src/customization.rs`). Its React frontend reads the same
+  canonical `customization_catalog.json` / `portable_layout.json` files and runs synchronous TypeScript
+  mirrors pinned against the shared golden fixtures (`fixtures/customization/cases/`). The encrypted
+  account store, SQLite history persistence, and QuickJS runtime for long-tail plugins stay
   platform-owned. See [the consolidation proposal](cross-platform-consolidation.md).
 
 `Sources/CQuotabarCore/` is a clang target whose header declares the ABI; the `.c` shim is a link
@@ -48,6 +47,27 @@ The host callbacks let the engine read Keychain items through the app's signed i
 "Always Allow" grants and the manual-refresh interaction budget intact) and ask for environment
 values captured from the login shell. The host sends its home and app-data directories before
 the built-in providers are created, so their scanners use the configured locations. A provider never shells out to `security`, `sqlite3`, or `zstd`.
+
+### Refreshing a Windows provider in the engine
+
+`windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values,
+encrypted saved credentials, and atomic saved-credential rotation (`Host::save_saved_credential`).
+`engine_bridge.rs` runs a refresh and converts the snapshot to plugin output, so the app, CLI and
+local API read it in the same shape. One refresh uses the engine or a plugin, never both.
+
+All shared providers (`antigravity`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `grok`, `hermes`,
+`opencode-go` mapped to the engine's `opencode`, `openrouter`, and `zai`) use the engine by default on
+Windows. The old provider plugin directories are deleted; manifests and icons are embedded in
+`quotabar-core` under `resources/engine_providers/` (`plugin_engine/engine_providers.rs`). A plugin
+directory with the same ID still overrides metadata for local development.
+
+`QUOTABAR_ENGINE_PROVIDERS` is a diagnostic allowlist and kill switch: when set, only the listed
+provider IDs use the engine, and the selection is logged at startup. Unlisted shared providers are
+unavailable because their legacy plugins are deleted. `HERMES_HOME` and the other documented
+provider root overrides still apply. Engine probe results emit `usage_history` as deferred
+`usage_daily` payloads, and the Tauri post-probe scanner skips engine-served providers so history rows
+are not duplicated. The checked input and output for every shared provider is in
+`fixtures/providers/<id>/`.
 
 ## What runs in Rust
 
@@ -105,8 +125,11 @@ Shared engine infrastructure:
 - In-process SQLite with bounded queries and a read-only path for closed WAL databases that
   leaves the source directory untouched.
 - In-process zstd decoding for compressed Codex archives.
-- Model pricing catalogs, resolution, and spend imputation.
-- Accounting folds, spend tiles, day buckets, and presentation rows.
+- Model pricing catalogs, resolution, and spend imputation (`pricing/`); Windows uses this single
+  source for bundled snapshots, live refresh, legacy cache migration, and Codex rates/multipliers.
+- Accounting folds, spend tiles, day buckets, presentation rows, and canonical usage-history facts
+  (`accounting/`, including `history.rs`); Windows keeps a thin SQLite persistence adapter for
+  `usage_history.sqlite3` and its existing commands/export formats.
 - Shared customization core (`customization/`): canonical provider/metric defaults and retired-metric
   catalog (`customization_catalog.json`), non-destructive order/subset merging, family-to-account
   identity migration, checksummed backup envelopes (`quotabar.customization.envelope`), and portable
@@ -197,7 +220,14 @@ SystemConfiguration, CoreFoundation, and iconv, as declared in `Package.swift`.
 bash script/build_rust_core.sh --test
 cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib
 swift test --filter RustEngineBridgeTests
+bash script/check_provider_fixtures.sh
+python3 script/check_cross_platform_parity.py --self-test
 ```
+
+On Windows, run `cargo test --locked -p quotabar-core -p quotabar-cli` from `windows/`. Shared provider
+fixtures run on macOS, Windows, and Linux CI; `check_cross_platform_parity.py` fails if a retired
+Windows scanner/plugin/pricing module returns, if Windows pricing math is duplicated, or if a shared
+provider loses fixture coverage.
 
 The Rust suites cover provider behavior and the engine's parsers/scanners. The Swift bridge suite
 pins the JSON contract and the C ABI round trip. Where a Swift reference implementation is kept as

@@ -21,7 +21,7 @@ use crate::pricing;
 use crate::providers::claude::util::stable_fingerprint;
 use crate::qlog;
 use crate::time;
-use auth::{GrokAuthError, GrokAuthState, GrokAuthStore, ID};
+use auth::{GrokAuthError, GrokAuthState, GrokAuthStore, SavedGrokCredential, ID};
 use logs::GrokLogUsageScanner;
 use mapper::GrokUsageError;
 use std::sync::{Arc, Mutex};
@@ -174,22 +174,68 @@ impl GrokProvider {
             .unwrap_or(ctx.now + 3600.0);
         state.entry.expires_at = Some(time::format_iso8601(expires_at));
 
-        match store.save_replacing(state, &original) {
-            Ok(()) => diagnostic_gate::clear_prefix(&refresh_diag_prefix(&original.entry_key)),
-            Err(
-                err @ (GrokAuthError::AuthConflict
-                | GrokAuthError::CredentialsUnreadable
-                | GrokAuthError::InvalidAuth),
-            ) => {
-                return Err(GrokProviderError::Auth(err));
+        // Never overwrite the machine's own Grok CLI auth file with a saved account's login.
+        // Saved account rows are updated by the host under a rotate-safe compare-and-swap.
+        let saved = SavedGrokCredential::from_ctx(ctx);
+        if saved.requires_saved_credential() {
+            let expires_at = auth::token_expires_at(&access_token)
+                .or_else(|| {
+                    state
+                        .entry
+                        .expires_at
+                        .as_deref()
+                        .and_then(time::parse_iso8601)
+                })
+                .map(|seconds| seconds.round() as i64);
+            match saved.instance_id() {
+                Some(instance_id) => {
+                    let update = crate::host::SavedCredentialUpdate {
+                        instance_id: instance_id.to_string(),
+                        expected: saved.expected_fields(),
+                        update: saved.updated_fields(
+                            &access_token,
+                            state.entry.refresh_token.clone(),
+                            expires_at,
+                        ),
+                    };
+                    match crate::host::save_saved_credential(&update) {
+                        crate::host::SavedCredentialSaveOutcome::Saved => {}
+                        crate::host::SavedCredentialSaveOutcome::Stale => {
+                            qlog!(Warn, auth_tag(ID), "saved Grok account changed during token refresh; kept the new token for this refresh only");
+                        }
+                        crate::host::SavedCredentialSaveOutcome::NotSupported
+                        | crate::host::SavedCredentialSaveOutcome::Failed => {
+                            qlog!(Warn, auth_tag(ID), "rotated saved-account Grok credential was not persisted by the host");
+                        }
+                    }
+                }
+                None => {
+                    qlog!(
+                        Warn,
+                        auth_tag(ID),
+                        "rotated saved-account Grok credential has no account ID to persist"
+                    );
+                }
             }
-            Err(_) => {
-                diagnostic_gate::log_once(
-                    &refresh_failure_key(store, &original, "persist"),
-                    || {
-                        qlog!(Error, auth_tag(ID), "failed to persist rotated credentials; using the refreshed token for this session only");
-                    },
-                );
+            diagnostic_gate::clear_prefix(&refresh_diag_prefix(&original.entry_key));
+        } else {
+            match store.save_replacing(state, &original) {
+                Ok(()) => diagnostic_gate::clear_prefix(&refresh_diag_prefix(&original.entry_key)),
+                Err(
+                    err @ (GrokAuthError::AuthConflict
+                    | GrokAuthError::CredentialsUnreadable
+                    | GrokAuthError::InvalidAuth),
+                ) => {
+                    return Err(GrokProviderError::Auth(err));
+                }
+                Err(_) => {
+                    diagnostic_gate::log_once(
+                        &refresh_failure_key(store, &original, "persist"),
+                        || {
+                            qlog!(Error, auth_tag(ID), "failed to persist rotated credentials; using the refreshed token for this session only");
+                        },
+                    );
+                }
             }
         }
         if ctx.is_cancelled() {
@@ -329,6 +375,10 @@ impl GrokProvider {
         lines: &mut Vec<MetricLine>,
         ctx: &RefreshContext,
     ) -> Option<ProviderUsageHistory> {
+        // Local Grok session logs belong to the machine's CLI login, not a saved account.
+        if SavedGrokCredential::from_ctx(ctx).requires_saved_credential() {
+            return None;
+        }
         let days_back = UsageHistoryWindow::lifetime_days(ctx.now, DayZone::Local);
         let skip = ctx.skip_model_catalog_refresh;
         let pricing_fn = || pricing::shared().current(skip);
@@ -404,6 +454,14 @@ impl ProviderRuntime for GrokProvider {
         }
     }
 
+    fn has_local_credentials_with_config(&self, config: Option<&serde_json::Value>) -> bool {
+        let saved = SavedGrokCredential::from_value(config);
+        if saved.requires_saved_credential() {
+            return saved.has_credential();
+        }
+        self.has_local_credentials()
+    }
+
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         if ctx.scope.suppresses_live_quota() {
             let mut lines = Vec::new();
@@ -414,6 +472,35 @@ impl ProviderRuntime for GrokProvider {
         }
 
         let store = self.effective_auth();
+        let saved = SavedGrokCredential::from_ctx(ctx);
+        if saved.requires_saved_credential() {
+            let Some(mut state) = saved.auth_state() else {
+                return GrokProviderError::Auth(GrokAuthError::SavedCredentialMissing)
+                    .into_snapshot(&self.info, ctx);
+            };
+            if store.needs_refresh(&state.entry, &state.token, ctx.now) {
+                match self.refresh_access_token(&store, &mut state, ctx) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {}
+                    Err(err @ (GrokProviderError::Cancelled | GrokProviderError::Auth(_))) => {
+                        return err.into_snapshot(&self.info, ctx);
+                    }
+                    Err(err @ GrokProviderError::Usage(_)) => {
+                        if store.is_expired(&state.entry, &state.token, ctx.now) {
+                            return err.into_snapshot(&self.info, ctx);
+                        }
+                    }
+                }
+                if store.is_expired(&state.entry, &state.token, ctx.now) {
+                    return GrokProviderError::Auth(GrokAuthError::Expired)
+                        .into_snapshot(&self.info, ctx);
+                }
+            }
+            return match self.probe(&store, &mut state, ctx) {
+                Ok(snap) => snap,
+                Err(err) => err.into_snapshot(&self.info, ctx),
+            };
+        }
         let candidates = match store.load_auth_candidates() {
             Ok(c) => c,
             Err(e) => return GrokProviderError::Auth(e).into_snapshot(&self.info, ctx),

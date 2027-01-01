@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+pub fn parse_iso_timestamp(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
 /// SIMD-accelerated byte substring search used to cheaply reject irrelevant log lines.
 pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(haystack, needle)
@@ -769,6 +775,18 @@ impl TokenBreakdown {
             .into_iter()
             .map(i64::from)
             .sum()
+    }
+
+    /// Convert Windows log token counts to the shared engine pricing shape.
+    pub fn engine_tokens(&self) -> quotabar_engine::pricing::TokenBreakdown {
+        quotabar_engine::pricing::TokenBreakdown {
+            input: i64::from(self.input),
+            cache_write_5m: i64::from(self.cache_write5m),
+            cache_write_1h: i64::from(self.cache_write1h),
+            cache_read: i64::from(self.cache_read),
+            output: i64::from(self.output),
+            is_fast: self.is_fast,
+        }
     }
 }
 

@@ -234,6 +234,13 @@ impl PricingStore {
         pricing
     }
 
+    /// Load the bundled and cached catalogues without starting a refresh or discovery round.
+    pub fn cached(self: &Arc<Self>) -> Arc<ModelPricing> {
+        let mut state = self.lock();
+        self.load_if_needed(&mut state);
+        state.pricing.clone()
+    }
+
     /// Run any due fetches to completion on the calling thread (tests, deterministic refresh points).
     pub fn refresh_now(self: &Arc<Self>) {
         self.refresh_now_deadline(None);

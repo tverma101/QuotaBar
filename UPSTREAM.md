@@ -39,10 +39,10 @@ git --no-pager diff --stat 3866cd1 -- /tmp/openusage-upstream   # compare trees
 Local changes that matter when syncing shared code:
 
 1. **Sparkle auto-updates removed** (`5818ab1`). Sparkle fetches its appcast and DMGs anonymously,
-   through an upstream-owned, signed update feed. The macOS app has no QuotaBar-owned feed or signed
-   DMG yet, so its updater, Settings section, dashboard banner, release workflow and GitHub Pages
-   workflows remain removed, and macOS releases are manual. The Windows app has its own signed Tauri
-   updater fed from this repository's `update-feed` branch (see `docs/development/releasing.md`).
+   through an upstream-owned, signed update feed. QuotaBar replaces it with a small updater of its own
+   (`Sources/QuotaBar/Updates/`) that only public builds enable. The Windows app has its own signed
+   Tauri updater. Both read this repository's `update-feed` branch (see
+   `docs/development/releasing.md`). Upstream's release and GitHub Pages workflows remain removed.
 2. **Rebrand to QuotaBar** (`17776c5`). Required by `TRADEMARK.md`. Build identity, user-facing
    strings, on-disk paths and the bundle id all changed. Internal symbols (`OpenUsageISO8601`,
    `Bundle.openUsageResources`) were left alone deliberately, to keep the upstream diff small.
@@ -75,14 +75,17 @@ Local changes that matter when syncing shared code:
    source-signature techniques are adapted from rsusage (MIT, © 2026 Coobyk,
    https://github.com/coobyk/rsusage); keep that attribution in `Rust/quotabar-engine/src/sqlite.rs`.
 
-6. **Google-terms build gate for Antigravity and Gemini.** Upstream still reads Antigravity's Google
+6. **Windows shared-engine consolidation.** All 11 shared providers (Antigravity, Claude, Codex, Copilot, Cursor, Devin, Grok, Hermes, OpenCode/`opencode-go`, OpenRouter, and Z.ai) route through `Rust/quotabar-engine` on Windows by default through `windows/crates/quotabar-core/src/engine_bridge.rs`, with engine metadata/icons embedded in `quotabar-core` and the shared provider plugin directories deleted. Legacy Windows duplicate scanners and pricing modules are removed; pricing is single-source in `Rust/quotabar-engine/src/pricing/`, and usage-history semantics live in `Rust/quotabar-engine/src/accounting/` behind the thin Windows SQLite adapter. `QUOTABAR_ENGINE_PROVIDERS` remains a diagnostic allowlist and emergency kill switch during the compatibility window. Preserve this bridge, embedded metadata, fixture guards, and compatibility migrations when syncing upstream provider changes; upstream plugin edits for these providers must be ported to the engine.
+
+7. **Google-terms build gate for Antigravity and Gemini.** Upstream still reads Antigravity's Google
    login and calls Cloud Code. Google's Antigravity terms (section 6) and FAQ forbid third-party apps
    from doing that, so public QuotaBar builds read local conversation history without using those
    credentials or endpoints. On macOS, the public engine may run the user's installed official
    `agy usage --json`, which owns its own sign-in and network access. The public presentation policy
    currently hides quota meters; Windows public builds likewise omit live limit meters. Direct private quota access is unavailable in this repository. On Windows the plugin host also
    blocks Google OAuth, Cloud Code and gemini.google.com requests, Antigravity Keychain and language
-   server access, and Google cookies, and skips the `antigravity-ide` and `gemini-apps` plugins. When
+   server access, and Google cookies, and skips the `antigravity-ide` and `gemini-apps` plugins. The
+   engine's Antigravity provider keeps the same fail-closed policy. When
    syncing upstream Antigravity or Gemini changes, preserve the fail-closed gate
    (`GoogleTermsPolicy`, `google_terms.rs`).
 

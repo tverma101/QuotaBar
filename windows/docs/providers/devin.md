@@ -1,5 +1,8 @@
 # Devin
 
+On Windows, Devin refreshes through the shared Rust engine (`Rust/quotabar-engine/src/providers/devin/`)
+by default; the legacy plugin and duplicate local history scanner are deleted.
+
 > Reverse-engineered from Devin CLI credentials and Devin app state. May change without notice.
 
 ## Overview
@@ -56,7 +59,7 @@ api_server_url = "https://server.codeium.com"
 devin_api_url = "https://api.devin.ai"
 ```
 
-Only `windsurf_api_key` and `api_server_url` are used. If `api_server_url` is missing or invalid, the plugin uses `https://server.codeium.com`.
+Only `windsurf_api_key` and `api_server_url` are used. If `api_server_url` is missing or invalid, QuotaBar uses `https://server.codeium.com`.
 
 App SQLite (macOS example):
 
@@ -154,7 +157,7 @@ A present-but-unparsable weekly percentage is quota-unavailable (schema drift), 
 
 Expired or implausible reset timestamps are not shown. A positive weekly reset still identifies an exhausted window when the weekly percentage is omitted, even if that reset time is not shown.
 
-## Plugin Strategy
+## Refresh strategy
 
 1. Read CLI credentials.
 2. Read Devin app SQLite auth if CLI credentials are missing or different.

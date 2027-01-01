@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provider": "antigravity",
+  "displayName": "Antigravity",
+  "description": "Empty local Antigravity history produces no usage and never touches Google logins.",
+  "categories": [
+    "empty"
+  ],
+  "now": 1784115000,
+  "homeEnv": "ANTIGRAVITY_FIXTURE_HOME",
+  "inputs": [],
+  "expected": "expected.json"
+}

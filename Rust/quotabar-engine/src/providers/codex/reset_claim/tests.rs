@@ -443,6 +443,59 @@ fn automatic_retry_rechecks_expiry_before_trying_another_credential() {
 }
 
 #[test]
+fn saved_credential_from_config_authenticates_reset_claim() {
+    let config_value = serde_json::json!({
+        "providerID": "codex:work",
+        "baseProviderID": "codex",
+        "credentialSource": "saved",
+        "accessToken": "saved-access",
+        "refreshToken": "saved-refresh",
+        "credential": {"accessToken": "saved-access", "refreshToken": "saved-refresh"}
+    });
+    let config = ClaimConfig::from_value("codex:work", Some(&config_value));
+    let mut ctx = context(1_799_999_900.0);
+    ctx.config = Some(config_value);
+    let http = MockClient::new(vec![
+        MockClient::json(200, &list_body("saved-target", 1_800_000_000.0)),
+        MockClient::json(200, r#"{"code":"reset"}"#),
+    ]);
+    let result = claim_with_http(
+        &config,
+        &request(1_800_000_000.0, "claim-saved-credential"),
+        &ctx,
+        http.clone(),
+    );
+    assert_eq!(result.outcome, ResetClaimOutcome::Success);
+    let requests = http.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0]
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Authorization")
+            .unwrap()
+            .1,
+        "Bearer saved-access"
+    );
+}
+
+#[test]
+fn manual_claim_for_an_expired_credit_makes_no_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), None);
+    let http = MockClient::new(Vec::new());
+    let result = claim_with_http(
+        &config,
+        &request(1_800_000_000.0, "claim-expired-manual"),
+        &context(1_800_000_000.0),
+        http.clone(),
+    );
+    assert_eq!(result.outcome, ResetClaimOutcome::NoCredit);
+    assert_eq!(result.credit_id, None);
+    assert!(http.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn available_credits_filters_unavailable_and_unsupported_rows() {
     let dir = tempfile::tempdir().unwrap();
     let config = config(dir.path(), None);

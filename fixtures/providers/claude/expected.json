@@ -1,0 +1,16 @@
+{
+  "displayName": "Claude",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "Not logged in. Run `claude` to authenticate.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "claude",
+  "warning": null
+}

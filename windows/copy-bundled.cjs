@@ -19,46 +19,6 @@ function writeIfChanged(filePath, next) {
   return true
 }
 
-function assertDirectory(path) {
-  if (!lstatSync(path).isDirectory()) {
-    throw new Error("Cursor Nightly generation requires ordinary plugin directories")
-  }
-}
-
-function ordinaryFile(path, allowMissing = false) {
-  let stat
-  try {
-    stat = lstatSync(path)
-  } catch (error) {
-    if (allowMissing && error.code === "ENOENT") return false
-    throw error
-  }
-  if (!stat.isFile() || stat.nlink > 1) {
-    throw new Error("Cursor Nightly generation requires ordinary, unlinked plugin files")
-  }
-  return true
-}
-
-function buildCursorNightlyPlugin() {
-  const cursorDir = join(srcDir, "cursor")
-  const nightlyDir = join(srcDir, "cursor-nightly")
-  // Do not follow links when regenerating a tracked build input.
-  for (const directory of [srcDir, cursorDir, nightlyDir]) assertDirectory(directory)
-  const cursorPath = join(cursorDir, "plugin.js")
-  const nightlyPath = join(nightlyDir, "plugin.js")
-  ordinaryFile(cursorPath)
-  const exists = ordinaryFile(nightlyPath, true)
-  const cursorJs = readFileSync(cursorPath, "utf8")
-  const next = Buffer.from(
-    `globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";\n${cursorJs}`,
-    "utf8",
-  )
-  // Cargo watches the entire plugins directory. An identical rewrite would
-  // needlessly invalidate the CLI build script and its cached artifacts.
-  if (exists && readFileSync(nightlyPath).equals(next)) return
-  writeFileSync(nightlyPath, next, { flag: exists ? "w" : "wx" })
-}
-
 function shouldInclude(name) {
   return !name.endsWith(".test.js") && name !== "test-helpers.js" && !name.endsWith(".md")
 }
@@ -93,7 +53,6 @@ function bundlePlugins() {
     .filter((d) => d.isDirectory() && !exclude.has(d.name))
     .map((d) => d.name)
 
-  buildCursorNightlyPlugin()
 
   mkdirSync(dstDir, { recursive: true })
   const keepPlugins = new Set(plugins)

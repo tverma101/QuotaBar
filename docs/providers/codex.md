@@ -138,7 +138,12 @@ The "Rate Limit Resets" row shows the on-demand reset-credit count, e.g. `2 avai
 You can also spend a reset credit right from that popover — the same claim the Codex CLI's "Usage limit resets" picker performs. Hover a credit in the timeline and a **Use** button appears; clicking it expands that credit into an inline confirmation ("Immediately reset your usage limits. This can't be undone.") with **Reset** / **Cancel**. Confirming claims that exact credit and immediately resets your 5-hour and weekly windows; the app then refreshes Codex so the meters and the remaining count reflect it before the success line ("Reset claimed. Enjoy!") appears.
 
 On Windows, an additional account's reset claim only uses that card's credentials. QuotaBar does
-not retry a rejected claim under another login or submit a claim for an expired credit.
+not retry a rejected claim under another login or submit a claim for an expired credit. A saved
+access and refresh token from **Add Account** authenticates and refreshes that card without using
+the local Codex login. An additional account with no saved token or registered Codex home shows
+**Not logged in** and does not read shared `~/.codex` history. Saved-account rotation is written back only
+to that saved account, and only while its stored credentials still match the start of the refresh,
+so the local Codex login is never overwritten.
 
 To add another Codex account on Windows, open **Codex Accounts** in General Settings and choose
 **Sign In to Codex** or **Use Existing Codex Home**. Browser sign-in needs the official Codex

@@ -1,7 +1,5 @@
 use crate::codex_accounts::CodexHome;
-use crate::provider_accounts_crypto::{
-    self, EncryptedProviderAccountsFile, STORE_FORMAT_V1,
-};
+use crate::provider_accounts_crypto::{self, EncryptedProviderAccountsFile, STORE_FORMAT_V1};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -15,7 +13,6 @@ pub use crate::provider_accounts_crypto::set_test_master_key;
 
 const STORE_FILE: &str = "provider_accounts.json";
 static STORE_MUTATION: Mutex<()> = Mutex::new(());
-
 
 #[derive(Default)]
 struct HistoryIdentity {
@@ -39,7 +36,10 @@ pub fn verified_history_identities(app_data_dir: &Path) -> io::Result<BTreeMap<S
         .into_iter()
         .flatten()
         .filter_map(|(instance, identity)| {
-            identity.key.as_ref().map(|key| (instance.clone(), key.clone()))
+            identity
+                .key
+                .as_ref()
+                .map(|key| (instance.clone(), key.clone()))
         })
         .collect())
 }
@@ -47,10 +47,16 @@ pub fn verified_history_identities(app_data_dir: &Path) -> io::Result<BTreeMap<S
 pub(crate) fn begin_history_identity_probe(app_data_dir: &Path, instance_id: &str) -> Option<u64> {
     let mut identities = HISTORY_IDENTITIES.lock().ok()?;
     let generation = HISTORY_IDENTITY_GENERATION.fetch_add(1, Ordering::Relaxed);
-    identities.entry(app_data_dir.to_path_buf()).or_default().insert(
-        instance_id.to_string(),
-        HistoryIdentity { generation, key: None },
-    );
+    identities
+        .entry(app_data_dir.to_path_buf())
+        .or_default()
+        .insert(
+            instance_id.to_string(),
+            HistoryIdentity {
+                generation,
+                key: None,
+            },
+        );
     Some(generation)
 }
 
@@ -61,29 +67,16 @@ pub(crate) fn finish_history_identity_probe(
     family: &str,
     key: &str,
 ) {
-    let key = key.trim();
-    let valid_part = |part: &str| {
-        !part.is_empty()
-            && part.len() <= 128
-            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    };
-    let valid = match family {
-        "claude" => match key.split_once('|') {
-            Some((account, org)) => valid_part(account) && valid_part(org),
-            None => valid_part(key),
-        },
-        "codex" => valid_part(key),
-        _ => false,
-    };
-    if !valid {
+    let Some(key) = quotabar_engine::accounting::normalize_history_identity(family, key) else {
         return;
-    }
+    };
     if let Ok(mut identities) = HISTORY_IDENTITIES.lock()
-        && let Some(identity) = identities.get_mut(app_data_dir)
+        && let Some(identity) = identities
+            .get_mut(app_data_dir)
             .and_then(|entries| entries.get_mut(instance_id))
         && identity.generation == generation
     {
-        identity.key = Some(key.to_ascii_lowercase());
+        identity.key = Some(key);
     }
 }
 
@@ -111,7 +104,12 @@ pub struct ProviderCredential {
 impl ProviderCredential {
     pub fn is_empty(&self) -> bool {
         self.access_token.as_deref().unwrap_or("").trim().is_empty()
-            && self.refresh_token.as_deref().unwrap_or("").trim().is_empty()
+            && self
+                .refresh_token
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
             && self.session_key.as_deref().unwrap_or("").trim().is_empty()
             && self.expires_at.is_none()
     }
@@ -175,9 +173,12 @@ pub fn load_store_path(path: &Path) -> io::Result<ProviderAccountsStore> {
 }
 
 fn lock_store(path: &Path) -> io::Result<File> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid provider accounts path"))?;
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid provider accounts path",
+        )
+    })?;
     fs::create_dir_all(parent)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -190,20 +191,23 @@ fn lock_store(path: &Path) -> io::Result<File> {
 }
 
 fn load_store_locked(path: &Path) -> io::Result<ProviderAccountsStore> {
-
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(ProviderAccountsStore::default()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(ProviderAccountsStore::default());
+        }
         Err(err) => return Err(err),
     };
 
-    let app_data_dir = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid provider accounts path"))?;
+    let app_data_dir = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid provider accounts path",
+        )
+    })?;
     let (store, migrated_from_legacy) = decode_store_text(&text, app_data_dir)?;
     if migrated_from_legacy {
         save_store_locked(path, &store)?;
-
     }
     Ok(store)
 }
@@ -216,7 +220,8 @@ fn decode_store_text(text: &str, app_data_dir: &Path) -> io::Result<(ProviderAcc
 
     if let Ok(wrapper) = serde_json::from_str::<EncryptedProviderAccountsFile>(trimmed) {
         if wrapper.format == STORE_FORMAT_V1 {
-            let plaintext = provider_accounts_crypto::decrypt_store_envelope(&wrapper.envelope, app_data_dir)?;
+            let plaintext =
+                provider_accounts_crypto::decrypt_store_envelope(&wrapper.envelope, app_data_dir)?;
             let store = serde_json::from_str(&plaintext).map_err(|err| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -253,10 +258,12 @@ pub fn save_store_path(path: &Path, store: &ProviderAccountsStore) -> io::Result
 }
 
 fn save_store_locked(path: &Path, store: &ProviderAccountsStore) -> io::Result<()> {
-
-    let app_data_dir = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid provider accounts path"))?;
+    let app_data_dir = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid provider accounts path",
+        )
+    })?;
     let plaintext = serde_json::to_string(store).map_err(io::Error::other)?;
     let encrypted = provider_accounts_crypto::encrypt_store_plaintext(&plaintext, app_data_dir)?;
     let text = serde_json::to_string_pretty(&encrypted).map_err(io::Error::other)?;
@@ -301,9 +308,21 @@ fn normalize_account(account: &mut ProviderAccount) {
     account.instance_id = account.instance_id.trim().to_string();
     account.base_provider_id = account.base_provider_id.trim().to_string();
     account.label = account.label.trim().to_string();
-    account.credential.access_token = account.credential.access_token.take().and_then(normalize_secret);
-    account.credential.refresh_token = account.credential.refresh_token.take().and_then(normalize_secret);
-    account.credential.session_key = account.credential.session_key.take().and_then(normalize_secret);
+    account.credential.access_token = account
+        .credential
+        .access_token
+        .take()
+        .and_then(normalize_secret);
+    account.credential.refresh_token = account
+        .credential
+        .refresh_token
+        .take()
+        .and_then(normalize_secret);
+    account.credential.session_key = account
+        .credential
+        .session_key
+        .take()
+        .and_then(normalize_secret);
 }
 
 pub fn upsert_account(app_data_dir: &Path, mut account: ProviderAccount) -> io::Result<()> {
@@ -343,14 +362,20 @@ pub fn save_account(
     mode: AccountSaveMode,
 ) -> io::Result<ProviderAccount> {
     normalize_account(&mut account);
-    if account.instance_id.is_empty() || account.base_provider_id.is_empty() || account.label.is_empty() {
+    if account.instance_id.is_empty()
+        || account.base_provider_id.is_empty()
+        || account.label.is_empty()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "provider account requires instanceId, baseProviderId, and label",
         ));
     }
     if matches!(mode, AccountSaveMode::Base) != (account.instance_id == account.base_provider_id) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid account save mode"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid account save mode",
+        ));
     }
 
     let _mutation = STORE_MUTATION
@@ -363,10 +388,16 @@ pub fn save_account(
     let existing = store.accounts.get(&account.instance_id);
     match (mode, existing) {
         (AccountSaveMode::Create, Some(_)) => {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "provider account already exists"));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "provider account already exists",
+            ));
         }
         (AccountSaveMode::Update, None) => {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "provider account no longer exists"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "provider account no longer exists",
+            ));
         }
         _ => {}
     }
@@ -376,18 +407,26 @@ pub fn save_account(
     account.codex_home = None;
     if let Some(existing) = existing {
         if existing.base_provider_id != account.base_provider_id {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "provider account belongs to another provider"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "provider account belongs to another provider",
+            ));
         }
         account.codex_home = existing.codex_home.clone();
         if !account.credential.is_empty() && account.codex_home.is_some() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Manage this account's login in its Codex home."));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Manage this account's login in its Codex home.",
+            ));
         }
         if account.credential.is_empty() {
             account.credential = existing.credential.clone();
         }
     }
 
-    store.accounts.insert(account.instance_id.clone(), account.clone());
+    store
+        .accounts
+        .insert(account.instance_id.clone(), account.clone());
     save_store_locked(&path, &store)?;
     forget_history_identity(app_data_dir, &account.instance_id);
     Ok(account)
@@ -505,7 +544,6 @@ mod tests {
         }
         provider_accounts_crypto::set_test_master_key(None);
         fs::remove_dir_all(dir).unwrap();
-
     }
 
     #[test]
@@ -534,7 +572,10 @@ mod tests {
         let updated = update_credential_at_path(
             &path,
             "claude:work",
-            &ProviderCredential { access_token: Some("old".into()), ..Default::default() },
+            &ProviderCredential {
+                access_token: Some("old".into()),
+                ..Default::default()
+            },
             ProviderCredential {
                 access_token: Some("new".into()),
                 refresh_token: Some("refresh".into()),
@@ -551,9 +592,16 @@ mod tests {
         let stale = update_credential_at_path(
             &path,
             "claude:work",
-            &ProviderCredential { access_token: Some("old".into()), ..Default::default() },
-            ProviderCredential { access_token: Some("stale".into()), ..Default::default() },
-        ).unwrap();
+            &ProviderCredential {
+                access_token: Some("old".into()),
+                ..Default::default()
+            },
+            ProviderCredential {
+                access_token: Some("stale".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(stale.is_none());
         assert_eq!(
             get_account(&dir, "claude:work")

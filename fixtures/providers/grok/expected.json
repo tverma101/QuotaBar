@@ -1,0 +1,16 @@
+{
+  "displayName": "Grok",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "Grok not logged in. Run `grok login`.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "grok",
+  "warning": null
+}

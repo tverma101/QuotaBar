@@ -1,8 +1,10 @@
 //! Z.ai API-key resolution via the shared `api_key` store (`Providers/ZAI/ZAIAuthStore.swift`).
 
-use super::super::api_key::{ApiKeySpec, ReadKeyError};
+use super::super::api_key::{self, ApiKeySpec, ReadKeyError};
+use crate::host;
 use crate::model::ErrorCategory;
-use crate::paths;
+use crate::paths::{self, Platform};
+use serde_json::Value;
 use std::path::PathBuf;
 
 pub const CONFIG_PATHS: [&str; 3] = [
@@ -14,6 +16,7 @@ pub const ENV_NAMES: [&str; 2] = ["ZAI_API_KEY", "GLM_API_KEY"];
 
 pub const MISSING_KEY_ERROR: &str =
     "No Z.ai API key. Set ZAI_API_KEY or add it to ~/.config/quotabar/zai.json.";
+pub const MISSING_ACCOUNT_KEY_ERROR: &str = "No saved Z.ai API key for this account.";
 pub const CREDENTIALS_UNREADABLE_ERROR: &str =
     "Couldn't read the saved Z.ai API key. Check the config file permissions, then refresh again.";
 pub const INVALID_KEY_ERROR: &str =
@@ -21,10 +24,30 @@ pub const INVALID_KEY_ERROR: &str =
 pub const SAVE_FAILED_ERROR: &str = "Couldn't save the Z.ai API key.";
 pub const DELETE_FAILED_ERROR: &str = "Couldn't remove the saved Z.ai API key.";
 
+const CONFIG_RELATIVES: [&str; 3] = ["quotabar/zai.json", "openusage/zai.json", "zai/key.json"];
+
+/// Windows checks the redirected Roaming AppData config first, then the historical locations.
+/// Other platforms keep the existing `~/.config` paths.
+pub fn config_paths_for(
+    platform: Platform,
+    home: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    paths::config_paths_for(&CONFIG_RELATIVES, platform, home, env, known_roaming)
+}
+
 pub fn live_spec() -> ApiKeySpec {
+    let home = paths::home();
+    let config_paths = config_paths_for(
+        Platform::current(),
+        &home,
+        &host::env_var,
+        paths::known_roaming_app_data().as_deref(),
+    );
     ApiKeySpec {
         provider_id: "zai",
-        config_paths: CONFIG_PATHS.iter().map(|p| paths::expand_home(p)).collect(),
+        config_paths,
         env_names: &ENV_NAMES,
         missing_key_error: MISSING_KEY_ERROR,
         save_failed_error: SAVE_FAILED_ERROR,
@@ -46,12 +69,54 @@ pub fn spec_with_paths(config_paths: Vec<PathBuf>) -> ApiKeySpec {
 pub fn load_for_refresh(
     spec: &ApiKeySpec,
 ) -> Result<Option<String>, (&'static str, ErrorCategory)> {
-    match spec.load_key_for_refresh() {
-        Ok(Some(key)) => Ok(Some(key)),
-        Ok(None) => Ok(None),
+    load_for_refresh_with_config(spec, None)
+}
+
+pub fn load_for_refresh_with_config(
+    spec: &ApiKeySpec,
+    config: Option<&Value>,
+) -> Result<Option<String>, (&'static str, ErrorCategory)> {
+    match spec.load_key_for_refresh_with_config(config) {
+        Ok(None) if api_key::is_scoped_account(config) => {
+            let extra = api_key::is_extra_account(config);
+            Err((
+                if extra {
+                    MISSING_ACCOUNT_KEY_ERROR
+                } else {
+                    MISSING_KEY_ERROR
+                },
+                ErrorCategory::NotLoggedIn,
+            ))
+        }
+        Ok(key) => Ok(key),
         Err(ReadKeyError::ConfigUnreadable) => Err((
             CREDENTIALS_UNREADABLE_ERROR,
             ErrorCategory::CredentialAccess,
         )),
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn windows_paths_prefer_roaming_app_data_and_keep_config_priority() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let roaming = temp.path().join("roaming");
+        let env = |_: &str| None;
+        let paths = config_paths_for(Platform::Windows, &home, &env, Some(&roaming));
+        assert_eq!(paths[0], roaming.join("quotabar/zai.json"));
+        assert!(paths.contains(&home.join("AppData/Roaming/zai/key.json")));
+        assert!(paths.contains(&home.join(".config/zai/key.json")));
+        let mac = config_paths_for(Platform::MacOs, &home, &env, Some(&roaming));
+        assert_eq!(
+            mac,
+            CONFIG_PATHS
+                .iter()
+                .map(|path| home.join(path.strip_prefix("~/").unwrap()))
+                .collect::<Vec<_>>()
+        );
     }
 }

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provider": "devin",
+  "displayName": "Devin",
+  "description": "Empty Devin data home produces no usage or credential reads.",
+  "categories": [
+    "empty"
+  ],
+  "now": 1784115000,
+  "homeEnv": "XDG_DATA_HOME",
+  "inputs": [],
+  "expected": "expected.json"
+}

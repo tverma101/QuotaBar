@@ -67,6 +67,16 @@ impl ProviderRuntime for CopilotProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
+        self.has_local_credentials_with_config(None)
+    }
+
+    fn has_local_credentials_with_config(&self, config: Option<&serde_json::Value>) -> bool {
+        if crate::providers::api_key::configured_key(config).is_some() {
+            return true;
+        }
+        if crate::providers::api_key::is_scoped_account(config) {
+            return false;
+        }
         match self.effective_auth().load_token(None) {
             Ok(Some(_)) => true,
             Ok(None) | Err(CopilotAuthError::Cancelled) => false,
@@ -80,7 +90,20 @@ impl ProviderRuntime for CopilotProvider {
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
-        let token = match self.effective_auth().load_token(Some(ctx)) {
+        if crate::providers::api_key::configured_key(ctx.config.as_ref()).is_none()
+            && crate::providers::api_key::is_extra_account(ctx.config.as_ref())
+        {
+            return ProviderSnapshot::error(
+                &self.info,
+                auth::MISSING_ACCOUNT_TOKEN_MSG,
+                ErrorCategory::NotLoggedIn,
+                ctx.now,
+            );
+        }
+        let token = match self
+            .effective_auth()
+            .load_token_with_config(Some(ctx), ctx.config.as_ref())
+        {
             Ok(Some(token)) => token,
             Ok(None) => {
                 return ProviderSnapshot::error(

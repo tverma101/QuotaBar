@@ -29,6 +29,10 @@ checks whether a conversation database or an `agy` executable exists; it never l
 Private Google access is unavailable in this repository. To sign in again, use Antigravity or its official CLI
 directly; do not supply OAuth tokens to QuotaBar.
 
+Extra Antigravity accounts are not supported. Local conversation history belongs to this PC, and
+public builds have no Google login for a second card. An extra account shows an error and does not
+repeat the main card's history.
+
 ## Spend and usage history
 
 Note the daily numbers can be nonzero on days you never opened Antigravity: the fold counts every

@@ -192,13 +192,16 @@ describe("shared customization fixtures & catalog parity", () => {
     ])
   })
 
-  it("matches every real Windows plugin.json manifest label for shared catalog providers", () => {
+  it("matches every real Windows plugin or engine provider manifest label for shared catalog providers", () => {
     const pluginsRoot = path.resolve(process.cwd(), "plugins")
+    const engineRoot = path.resolve(process.cwd(), "crates/quotabar-core/resources/engine_providers")
     for (const provider of SHARED_CUSTOMIZATION_CATALOG.providers) {
       if (!provider.platforms.includes("windows")) continue
       const winId = windowsProviderId(provider.id)
-      const manifestPath = path.join(pluginsRoot, winId, "plugin.json")
-      expect(fs.existsSync(manifestPath), `missing Windows manifest for ${provider.id} (${winId})`).toBe(true)
+      const pluginManifest = path.join(pluginsRoot, winId, "plugin.json")
+      const engineManifest = path.join(engineRoot, winId, "plugin.json")
+      const manifestPath = fs.existsSync(pluginManifest) ? pluginManifest : engineManifest
+      expect(fs.existsSync(manifestPath), `missing Windows plugin or engine manifest for ${provider.id} (${winId})`).toBe(true)
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
         id: string
         lines?: Array<{ label: string }>

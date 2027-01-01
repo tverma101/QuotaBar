@@ -39,6 +39,8 @@ You can also provide the key directly (checked in this order, first match wins):
    When a key is found here, the API Keys card shows it as read-only ("From environment") with a
    checkbox to override it with a saved key.
 
+On Windows, a key pasted into a saved account (**Add account**) takes precedence over local config files and environment variables. Extra OpenRouter accounts use only their own saved key and never borrow the base account's key or `OPENROUTER_API_KEY`; clearing a base account's saved key returns it to the local login above.
+
 A key saved through the app overrides an environment key (the config file is checked first); removing
 the saved key falls back to the environment key, or to none.
 

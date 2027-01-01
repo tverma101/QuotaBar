@@ -1,8 +1,11 @@
 # Antigravity
 
 QuotaBar on Windows and Linux reads local Antigravity conversation history to show Today, Yesterday,
-Last 30 Days, and Usage Trend. Public builds do not read Google sign-in credentials, probe the local
-language server, or make direct Google quota requests.
+Last 30 Days, and Usage Trend. On Windows, this provider refreshes through the shared Rust engine
+(`Rust/quotabar-engine/src/providers/antigravity/`); the legacy plugin and duplicate scanner are
+deleted. Public builds do not read Google sign-in credentials, probe the local language server, or
+make direct Google quota requests. Windows hides Antigravity quota meters and refreshes only local
+conversation history; it does not run `agy usage`.
 
 Antigravity and the former Antigravity CLI card now use a single combined history provider.
 Both previously read the same app, IDE, CLI, XDG and T3 conversation stores. The old base

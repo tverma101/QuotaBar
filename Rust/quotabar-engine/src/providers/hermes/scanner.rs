@@ -173,7 +173,12 @@ impl HermesUsageScanner {
     }
 }
 
-pub fn state_db_path_for(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+pub fn state_db_path_for_platform(
+    platform: paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_local_app_data: Option<&Path>,
+) -> PathBuf {
     if let Some(override_dir) = env("HERMES_HOME") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
@@ -181,7 +186,23 @@ pub fn state_db_path_for(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> P
             return expanded.join("state.db");
         }
     }
+    if platform == paths::Platform::Windows {
+        let local = paths::local_app_data_for(platform, home, env, known_local_app_data);
+        let native = local.join("hermes/state.db");
+        if native.exists() {
+            return native;
+        }
+    }
     home.join(".hermes/state.db")
+}
+
+pub fn state_db_path_for(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    state_db_path_for_platform(
+        paths::Platform::current(),
+        home,
+        env,
+        paths::known_local_app_data().as_deref(),
+    )
 }
 
 pub fn default_state_db_path() -> PathBuf {

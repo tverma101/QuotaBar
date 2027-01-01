@@ -9,6 +9,41 @@ struct FakeHttp {
     body: &'static str,
 }
 
+struct RecordingHttp {
+    authorizations: Mutex<Vec<String>>,
+    body: &'static str,
+}
+
+impl RecordingHttp {
+    fn new(body: &'static str) -> Self {
+        RecordingHttp {
+            authorizations: Mutex::new(Vec::new()),
+            body,
+        }
+    }
+
+    fn authorizations(&self) -> Vec<String> {
+        self.authorizations.lock().unwrap().clone()
+    }
+}
+
+impl HttpClient for RecordingHttp {
+    fn send(&self, request: &Request, _: &CancelToken) -> Result<Response, HttpError> {
+        let authorization = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        self.authorizations.lock().unwrap().push(authorization);
+        Ok(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: self.body.as_bytes().to_vec(),
+        })
+    }
+}
+
 impl HttpClient for FakeHttp {
     fn send(&self, _: &Request, _: &CancelToken) -> Result<Response, HttpError> {
         Ok(Response {
@@ -527,4 +562,219 @@ fn panicking_go_account_reports_failure_without_losing_other_keys() {
         Some(ClientError::Unavailable(String::new()).message())
     );
     assert_eq!(selected.clears_prior_menu_bar_quota_state, Some(true));
+}
+
+const GO_OK: &str = r#"{"usage":{"rolling":{"status":"ok","percent":20},"weekly":{"status":"ok","percent":30},"monthly":{"status":"ok","percent":40}}}"#;
+
+fn saved_account_config(
+    base: &str,
+    instance: &str,
+    display_name: &str,
+    key: Option<&str>,
+) -> serde_json::Value {
+    let mut config = serde_json::json!({
+        "providerID": instance,
+        "baseProviderID": base,
+        "cardID": instance,
+        "displayName": display_name,
+        "accountLabel": if instance == base { "" } else { "Work" },
+        "credentialSource": if key.is_some() { "saved" } else { "local" },
+        "activeKeyID": if instance == base { base } else { instance },
+        "gatewayClaude": false,
+        "gatewayCodex": false,
+        "gatewayHermes": false,
+        "gatewayMuse": false
+    });
+    if let Some(key) = key {
+        config["apiKey"] = serde_json::json!(key);
+    }
+    config
+}
+
+#[test]
+fn saved_account_key_overrides_local_login_and_selects_only_that_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join(auth::AUTH_FILE),
+        r#"{"opencode-go":{"type":"api","key":"sk-local"}}"#,
+    )
+    .unwrap();
+    let http = Arc::new(RecordingHttp::new(GO_OK));
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    ctx.scope = Scope::PanelMeters;
+    let mut config = saved_account_config("opencode", "opencode", "OpenCode", Some("sk-account"));
+    config["dataDirectory"] = serde_json::json!(data);
+    ctx.config = Some(config);
+    let saved = provider.refresh(&ctx);
+    assert_eq!(saved.error_category, None);
+    assert_eq!(saved.plan.as_deref(), Some("Go"));
+    assert_eq!(saved.provider_id, "opencode");
+    assert_eq!(saved.display_name, "OpenCode");
+    assert_eq!(http.authorizations(), vec!["Bearer sk-account"]);
+
+    // Clearing the saved key returns the base card to its normal local login.
+    let mut local_config = saved_account_config("opencode", "opencode", "OpenCode", None);
+    local_config["dataDirectory"] = serde_json::json!(data);
+    ctx.config = Some(local_config);
+    let local = provider.refresh(&ctx);
+    assert_eq!(local.error_category, None);
+    assert_eq!(local.plan.as_deref(), Some("Go"));
+    assert_eq!(
+        http.authorizations(),
+        vec!["Bearer sk-account", "Bearer sk-local"]
+    );
+}
+
+#[test]
+fn extra_account_uses_only_its_saved_key_and_never_machine_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join(auth::AUTH_FILE),
+        r#"{"opencode-go":{"type":"api","key":"sk-local"}}"#,
+    )
+    .unwrap();
+    create_v2_database(&data.join("opencode.db"));
+    let http = Arc::new(RecordingHttp::new(GO_OK));
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    // A saved key may arrive only inside the credential object.
+    ctx.config = Some(serde_json::json!({
+        "providerID": "opencode:work",
+        "baseProviderID": "opencode",
+        "cardID": "opencode:work",
+        "displayName": "OpenCode (Work)",
+        "accountLabel": "Work",
+        "credentialSource": "saved",
+        "activeKeyID": "opencode:work",
+        "credential": { "accessToken": "sk-work" },
+        "gatewayClaude": false,
+        "gatewayCodex": false,
+        "gatewayHermes": false,
+        "gatewayMuse": false
+    }));
+    let snapshot = provider.refresh(&ctx);
+    assert_eq!(snapshot.error_category, None);
+    assert_eq!(snapshot.provider_id, "opencode:work");
+    assert_eq!(snapshot.display_name, "OpenCode (Work)");
+    assert_eq!(snapshot.plan.as_deref(), Some("Go"));
+    assert_eq!(http.authorizations(), vec!["Bearer sk-work"]);
+    assert!(
+        snapshot.lines.iter().any(|line| line.label() == "Session"),
+        "the saved key's Go meters are shown"
+    );
+    assert!(
+        !snapshot.lines.iter().any(|line| line.label() == "Today"),
+        "extra accounts must not inherit the base card's local history"
+    );
+    assert!(snapshot.usage_history.is_none());
+
+    assert!(provider.has_local_credentials_with_config(ctx.config.as_ref()));
+}
+
+#[test]
+fn extra_account_without_saved_key_fails_closed_and_ignores_local_login_and_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join(auth::AUTH_FILE),
+        r#"{"opencode-go":{"type":"api","key":"sk-local"}}"#,
+    )
+    .unwrap();
+    create_v2_database(&data.join("opencode.db"));
+    let http = Arc::new(RecordingHttp::new(GO_OK));
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    let config = saved_account_config("opencode", "opencode:work", "OpenCode (Work)", None);
+    assert!(
+        !provider.has_local_credentials_with_config(Some(&config)),
+        "an extra row without its saved key is not a local-login footprint"
+    );
+    ctx.config = Some(config);
+    let snapshot = provider.refresh(&ctx);
+    assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert_eq!(snapshot.provider_id, "opencode:work");
+    assert_eq!(snapshot.display_name, "OpenCode (Work)");
+    assert!(http.authorizations().is_empty());
+    assert!(snapshot.usage_history.is_none());
+    assert!(snapshot
+        .lines
+        .iter()
+        .all(|line| !matches!(line, MetricLine::Progress { .. })));
+    assert!(snapshot.lines.iter().all(|line| line.label() != "Today"));
+}
+
+#[test]
+fn opencode_go_base_id_is_accepted_and_reports_its_plugin_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let http = Arc::new(RecordingHttp::new(GO_OK));
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    ctx.scope = Scope::PanelMeters;
+    let mut config = saved_account_config(
+        "opencode-go",
+        "opencode-go",
+        "OpenCode Go",
+        Some("sk-go-base"),
+    );
+    config.as_object_mut().unwrap().remove("displayName");
+    ctx.config = Some(config);
+    let snapshot = provider.refresh(&ctx);
+    assert_eq!(snapshot.error_category, None);
+    assert_eq!(snapshot.provider_id, "opencode-go");
+    assert_eq!(snapshot.display_name, "OpenCode Go");
+    assert_eq!(snapshot.plan.as_deref(), Some("Go"));
+    assert_eq!(http.authorizations(), vec!["Bearer sk-go-base"]);
+}
+
+#[test]
+fn an_extra_opencode_go_row_without_a_saved_key_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join(auth::AUTH_FILE),
+        r#"{"opencode-go":{"type":"api","key":"sk-local"}}"#,
+    )
+    .unwrap();
+    let http = Arc::new(RecordingHttp::new(GO_OK));
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    ctx.config = Some(saved_account_config(
+        "opencode-go",
+        "opencode-go:work",
+        "OpenCode Go (Work)",
+        None,
+    ));
+    let snapshot = provider.refresh(&ctx);
+    assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert_eq!(snapshot.provider_id, "opencode-go:work");
+    assert!(http.authorizations().is_empty());
 }

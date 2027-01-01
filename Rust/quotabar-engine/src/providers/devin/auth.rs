@@ -30,6 +30,80 @@ impl DevinAuth {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CredentialsUnreadable;
 
+/// Saved account fields from the Windows refresh config. A saved or extra Devin account uses
+/// only its own token and never reads or falls back to the machine's Devin login.
+#[derive(Clone, Debug, Default)]
+pub struct SavedDevinCredential {
+    provider_id: Option<String>,
+    base_provider_id: Option<String>,
+    credential_source: Option<String>,
+    access_token: Option<String>,
+    session_key: Option<String>,
+    effective_access_token: Option<String>,
+    api_key: Option<String>,
+}
+
+impl SavedDevinCredential {
+    pub fn from_ctx(ctx: &crate::context::RefreshContext) -> Self {
+        Self::from_value(ctx.config.as_ref())
+    }
+
+    pub fn from_value(value: Option<&Value>) -> Self {
+        let Some(map) = value.and_then(Value::as_object) else {
+            return Self::default();
+        };
+        let nested = map.get("credential").and_then(Value::as_object);
+        let string = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    nested
+                        .and_then(|credential| credential.get(key))
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        SavedDevinCredential {
+            provider_id: string("providerID").or_else(|| string("providerId")),
+            base_provider_id: string("baseProviderID").or_else(|| string("baseProviderId")),
+            credential_source: string("credentialSource"),
+            access_token: string("accessToken"),
+            session_key: string("sessionKey"),
+            effective_access_token: string("effectiveAccessToken"),
+            api_key: string("apiKey"),
+        }
+    }
+
+    pub fn is_extra(&self) -> bool {
+        matches!(
+            (&self.base_provider_id, &self.provider_id),
+            (Some(base), Some(id)) if !base.is_empty() && !id.is_empty() && base != id
+        )
+    }
+
+    fn is_saved(&self) -> bool {
+        self.credential_source.as_deref() == Some("saved")
+    }
+
+    pub fn requires_saved_credential(&self) -> bool {
+        self.is_saved() || self.is_extra()
+    }
+
+    pub fn api_key(&self) -> Option<String> {
+        self.access_token
+            .clone()
+            .or_else(|| self.session_key.clone())
+            .or_else(|| self.effective_access_token.clone())
+            .or_else(|| self.api_key.clone())
+    }
+
+    pub fn has_credential(&self) -> bool {
+        self.api_key().is_some()
+    }
+}
+
 pub struct DevinAuthStore {
     fixed: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(super) app_auth_cache: Mutex<HashMap<PathBuf, (SourceSignature, Option<DevinAuth>)>>,
@@ -119,23 +193,150 @@ impl DevinAuthStore {
     }
 }
 
-fn live_locations() -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let xdg = paths::xdg_data_home();
-    let mut credentials = vec![xdg.join("devin/credentials.toml")];
-    #[cfg(windows)]
-    {
-        let local = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| paths::home().join("AppData/Local"));
-        credentials.push(local.join("devin/credentials.toml"));
+fn expand_for(home: &Path, raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if raw == "~" {
+        return home.to_path_buf();
     }
-    credentials.push(xdg.join("cognition/credentials.toml"));
-    let support = paths::platform_app_support();
-    let state = ["Devin", "Devin - Next", "Windsurf"]
-        .iter()
-        .map(|app| support.join(app).join("User/globalStorage/state.vscdb"))
-        .collect();
+    match raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(raw),
+    }
+}
+
+fn xdg_data_home_for(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    env("XDG_DATA_HOME")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| expand_for(home, &value))
+        .unwrap_or_else(|| home.join(".local/share"))
+}
+
+/// Devin credential and IDE state locations on one platform. Windows follows the plugin order:
+/// Roaming AppData (redirected known folder included), then `%LOCALAPPDATA%`, then the historical
+/// Unix paths. macOS/Linux keep the existing `$XDG_DATA_HOME` locations.
+pub fn live_locations_for(
+    platform: paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_roaming: Option<&Path>,
+    known_local: Option<&Path>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let xdg = xdg_data_home_for(home, env);
+    let mut credentials = Vec::new();
+    let state;
+    if platform == paths::Platform::Windows {
+        // firstExistingAppSupport("devin/credentials.toml")
+        credentials.extend(paths::app_support_candidates_for(
+            "devin/credentials.toml",
+            platform,
+            home,
+            env,
+            known_roaming,
+        ));
+        let local = paths::local_app_data_for(platform, home, env, known_local);
+        credentials.extend([
+            local.join("devin/credentials.toml"),
+            local.join("cognition/credentials.toml"),
+            home.join(".local/share/devin/credentials.toml"),
+            home.join("AppData/Local/devin/credentials.toml"),
+            home.join(".local/share/cognition/credentials.toml"),
+            home.join("AppData/Local/cognition/credentials.toml"),
+        ]);
+        credentials.dedup();
+        let mut state_paths = Vec::new();
+        for app in ["Devin", "Devin - Next", "Windsurf"] {
+            let relative = format!("{app}/User/globalStorage/state.vscdb");
+            state_paths.extend(paths::app_support_candidates_for(
+                &relative,
+                platform,
+                home,
+                env,
+                known_roaming,
+            ));
+        }
+        state_paths.dedup();
+        state = state_paths;
+    } else {
+        credentials.extend([
+            xdg.join("devin/credentials.toml"),
+            xdg.join("cognition/credentials.toml"),
+        ]);
+        let support = paths::platform_app_support_for(platform, home, env, known_roaming);
+        state = ["Devin", "Devin - Next", "Windsurf"]
+            .iter()
+            .map(|app| support.join(app).join("User/globalStorage/state.vscdb"))
+            .collect();
+    }
     (credentials, state)
+}
+
+fn live_locations() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    live_locations_for(
+        paths::Platform::current(),
+        &paths::home(),
+        &crate::host::env_var,
+        paths::known_roaming_app_data().as_deref(),
+        paths::known_local_app_data().as_deref(),
+    )
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn windows_locations_try_roaming_then_local_then_unix() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let roaming = temp.path().join("roaming");
+        let local = temp.path().join("local");
+        let env = |_: &str| None;
+        let (credentials, state) = live_locations_for(
+            paths::Platform::Windows,
+            &home,
+            &env,
+            Some(&roaming),
+            Some(&local),
+        );
+        assert_eq!(credentials[0], roaming.join("devin/credentials.toml"));
+        let local_at = credentials
+            .iter()
+            .position(|path| *path == local.join("devin/credentials.toml"))
+            .unwrap();
+        let unix_at = credentials
+            .iter()
+            .position(|path| *path == home.join(".local/share/devin/credentials.toml"))
+            .unwrap();
+        assert!(local_at < unix_at);
+        assert_eq!(
+            state[0],
+            roaming.join("Devin/User/globalStorage/state.vscdb")
+        );
+        assert!(
+            state.contains(&home.join("AppData/Roaming/Windsurf/User/globalStorage/state.vscdb"))
+        );
+        assert!(state.contains(&home.join(".config/Devin/User/globalStorage/state.vscdb")));
+    }
+
+    #[test]
+    fn non_windows_locations_keep_xdg_paths() {
+        let home = Path::new("/Users/dana");
+        let env = |name: &str| (name == "XDG_DATA_HOME").then(|| "/xdg/data".to_string());
+        let (credentials, state) =
+            live_locations_for(paths::Platform::MacOs, home, &env, None, None);
+        assert_eq!(
+            credentials,
+            vec![
+                PathBuf::from("/xdg/data/devin/credentials.toml"),
+                PathBuf::from("/xdg/data/cognition/credentials.toml"),
+            ]
+        );
+        assert_eq!(
+            state[0],
+            home.join("Library/Application Support/Devin/User/globalStorage/state.vscdb")
+        );
+    }
 }
 
 fn read_app_auth(path: &Path) -> Result<Option<DevinAuth>, CredentialsUnreadable> {

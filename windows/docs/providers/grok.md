@@ -2,6 +2,11 @@
 
 Tracks Grok Build credit usage from the local Grok CLI login.
 
+On Windows, Grok refreshes through the shared Rust engine (`Rust/quotabar-engine/src/providers/grok/`)
+by default; the legacy plugin and duplicate history scanner are deleted. Rotated tokens for a saved
+QuotaBar account are written atomically back to that account row; the machine CLI login is not
+modified.
+
 > Reverse-engineered, undocumented API. May change without notice.
 
 ## Overview
@@ -22,7 +27,7 @@ Tracks Grok Build credit usage from the local Grok CLI login.
 grok login
 ```
 
-2. Enable the Grok plugin in OpenUsage settings.
+2. Enable Grok in QuotaBar settings.
 
 QuotaBar normally uses the local Grok CLI auth file for the base card. An explicitly saved account uses its own access or refresh token, and token rotation updates that account only; it does not modify the CLI login. Additional configured accounts without a usable saved credential report an error, never borrow the machine's CLI sign-in, and display their remote quota only. The base card owns machine-local history, which is not associated with a particular saved remote account. If CLI refresh fails, run `grok login` again; if saved-account auth fails, update that account's credentials in QuotaBar.
 

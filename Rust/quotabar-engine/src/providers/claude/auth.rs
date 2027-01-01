@@ -9,8 +9,8 @@ use super::desktop::{
     ClaudeDesktopCredentialResult, ClaudeDesktopCredentialStatus, ClaudeDesktopStore,
 };
 use crate::host::{
-    self, auth_tag, SecureAccount, SecureReadOutcome, SecureReadRequest, SecureWriteOutcome,
-    SecureWriteRequest,
+    self, auth_tag, SavedCredentialFields, SavedCredentialSaveOutcome, SavedCredentialUpdate,
+    SecureAccount, SecureReadOutcome, SecureReadRequest, SecureWriteOutcome, SecureWriteRequest,
 };
 use crate::paths;
 use crate::providers::private_file;
@@ -63,6 +63,8 @@ pub enum ClaudeSource {
     KeychainLegacy(String),
     Desktop,
     Environment,
+    /// A saved account credential supplied by the host configuration (Windows provider accounts).
+    ProviderAccount,
 }
 
 impl ClaudeSource {
@@ -73,6 +75,7 @@ impl ClaudeSource {
             ClaudeSource::KeychainLegacy(_) => "keychainLegacy",
             ClaudeSource::Desktop => "desktop",
             ClaudeSource::Environment => "environment",
+            ClaudeSource::ProviderAccount => "providerAccount",
         }
     }
 }
@@ -184,25 +187,59 @@ pub struct ClaudeProviderConfig {
     pub allows_unattributed_pi_usage: bool,
     pub additional_history_directories: Vec<PathBuf>,
     pub history_only: bool,
+    pub base_provider_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub saved_access_token: Option<String>,
+    pub saved_refresh_token: Option<String>,
+    pub saved_expires_at: Option<f64>,
+    pub saved_session_key: bool,
 }
 
 impl ClaudeProviderConfig {
     pub fn from_value(value: Option<&Value>) -> Self {
         let map = value.and_then(Value::as_object);
-        let string = |key: &str| {
-            map.and_then(|m| m.get(key))
+        let nested = map
+            .and_then(|m| m.get("credential"))
+            .and_then(Value::as_object);
+        let string_in = |object: Option<&Map<String, Value>>, key: &str| {
+            object
+                .and_then(|m| m.get(key))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
+        let string = |key: &str| string_in(map, key);
+        let credential_string = |key: &str| string_in(map, key).or_else(|| string_in(nested, key));
         let flag = |key: &str, default: bool| {
             map.and_then(|m| m.get(key))
                 .and_then(Value::as_bool)
                 .unwrap_or(default)
         };
+        let base_provider_id = string("baseProviderID");
+        let provider_id = string("providerID");
+        let saved_access_field = credential_string("accessToken");
+        let saved_session_field = credential_string("sessionKey");
+        let saved_session_key = saved_access_field.is_none() && saved_session_field.is_some();
+        let saved_access_token = saved_access_field.or(saved_session_field);
+        let saved_refresh_token = credential_string("refreshToken");
+        let saved_expires_at = map
+            .and_then(|m| m.get("expiresAt"))
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                nested
+                    .and_then(|m| m.get("expiresAt"))
+                    .and_then(Value::as_f64)
+            })
+            .map(|value| {
+                if value > 0.0 && value < 1_000_000_000_000.0 {
+                    value * 1000.0
+                } else {
+                    value
+                }
+            });
         ClaudeProviderConfig {
-            card_id: string("cardID").or_else(|| string("providerID")),
+            card_id: string("cardID").or_else(|| provider_id.clone()),
             display_name: string("displayName"),
             account_uuid: string("accountUUID").or_else(|| string("accountUuid")),
             organization_uuid: string("organizationUUID").or_else(|| string("organizationUuid")),
@@ -222,11 +259,30 @@ impl ClaudeProviderConfig {
                 .filter(|path| path.is_absolute())
                 .collect(),
             history_only: flag("historyOnly", false),
+            base_provider_id,
+            provider_id,
+            saved_access_token,
+            saved_refresh_token,
+            saved_expires_at,
+            saved_session_key,
         }
     }
 
     pub fn expected_user(&self) -> Option<&str> {
         self.expected_identity_key.as_deref()?.split('|').next()
+    }
+
+    /// A saved credential supplied by the host overrides every machine-local login.
+    pub fn has_saved_credential(&self) -> bool {
+        self.saved_access_token.is_some() || self.saved_refresh_token.is_some()
+    }
+
+    /// An extra account with its own instance ID must never use the machine's default login.
+    pub fn is_isolated_account(&self) -> bool {
+        matches!(
+            (&self.base_provider_id, &self.provider_id),
+            (Some(base), Some(provider)) if base != provider
+        )
     }
 }
 
@@ -237,13 +293,22 @@ pub struct ClaudeAuthStore {
     pub desktop_organization: Option<String>,
     pub desktop_only: bool,
     pub prefer_organization_scoped_desktop: bool,
+    pub saved_access_token: Option<String>,
+    pub saved_refresh_token: Option<String>,
+    pub saved_expires_at: Option<f64>,
+    pub saved_session_key: bool,
+    pub isolated_account: bool,
 }
 
 impl ClaudeAuthStore {
     pub fn live(config: &ClaudeProviderConfig) -> Self {
+        Self::from_config(paths::home(), Arc::new(host::env_var), config)
+    }
+
+    pub fn from_config(home: PathBuf, env: EnvLookup, config: &ClaudeProviderConfig) -> Self {
         ClaudeAuthStore {
-            home: paths::home(),
-            env: Arc::new(host::env_var),
+            home,
+            env,
             expected_identity_key: config
                 .expected_identity_key
                 .as_ref()
@@ -254,6 +319,11 @@ impl ClaudeAuthStore {
                 .map(|v| v.to_lowercase()),
             desktop_only: config.desktop_only,
             prefer_organization_scoped_desktop: config.prefer_organization_scoped_desktop,
+            saved_access_token: config.saved_access_token.clone(),
+            saved_refresh_token: config.saved_refresh_token.clone(),
+            saved_expires_at: config.saved_expires_at,
+            saved_session_key: config.saved_session_key,
+            isolated_account: config.is_isolated_account(),
         }
     }
 
@@ -265,7 +335,35 @@ impl ClaudeAuthStore {
             desktop_organization: None,
             desktop_only: false,
             prefer_organization_scoped_desktop: false,
+            saved_access_token: None,
+            saved_refresh_token: None,
+            saved_expires_at: None,
+            saved_session_key: false,
+            isolated_account: false,
         }
+    }
+
+    fn has_saved_credential(&self) -> bool {
+        self.saved_access_token.is_some() || self.saved_refresh_token.is_some()
+    }
+
+    fn saved_state(&self) -> Option<ClaudeCredentialState> {
+        if !self.has_saved_credential() {
+            return None;
+        }
+        Some(ClaudeCredentialState {
+            oauth: ClaudeOAuth {
+                access_token: self.saved_access_token.clone(),
+                refresh_token: self.saved_refresh_token.clone(),
+                expires_at: self.saved_expires_at,
+                // Saved provider-account tokens are issued for live usage, like the Windows plugin.
+                scopes: Some(vec!["user:profile".into()]),
+                ..Default::default()
+            },
+            source: ClaudeSource::ProviderAccount,
+            raw_text: None,
+            inference_only: false,
+        })
     }
 
     fn env_text(&self, name: &str) -> Option<String> {
@@ -373,6 +471,30 @@ impl ClaudeAuthStore {
         ctx: Option<&crate::context::RefreshContext>,
         force_desktop_fallback: bool,
     ) -> ClaudeCredentialLoad {
+        // Saved account credentials and isolated extra accounts never touch machine-local
+        // Keychain, config files, or Claude Desktop.
+        if let Some(state) = self.saved_state() {
+            return ClaudeCredentialLoad {
+                candidates: vec![state],
+                desktop_status: ClaudeDesktopCredentialStatus::NotChecked,
+                keychain_permission_required: false,
+                keychain_read_failed: false,
+                keychain_read_cancelled: false,
+                credentials_file_unreadable: false,
+                credentials_file_invalid: false,
+            };
+        }
+        if self.isolated_account {
+            return ClaudeCredentialLoad {
+                candidates: Vec::new(),
+                desktop_status: ClaudeDesktopCredentialStatus::NotChecked,
+                keychain_permission_required: false,
+                keychain_read_failed: false,
+                keychain_read_cancelled: false,
+                credentials_file_unreadable: false,
+                credentials_file_invalid: false,
+            };
+        }
         let mut desktop_status = ClaudeDesktopCredentialStatus::NotChecked;
         let desktop = ClaudeDesktopStore::new(self.home.clone());
         let mut stored = Vec::new();
@@ -437,7 +559,7 @@ impl ClaudeAuthStore {
     }
 
     pub fn has_keychain_credential_material(&self) -> Option<bool> {
-        if self.desktop_only {
+        if self.desktop_only || self.isolated_account || self.has_saved_credential() {
             return Some(false);
         }
         let mut probe_failed = false;
@@ -576,6 +698,7 @@ impl ClaudeAuthStore {
     /// still current. Token material is never written into logs.
     pub fn save(
         &self,
+        ctx: &crate::context::RefreshContext,
         state: &ClaudeCredentialState,
         expected: &[ClaudeCredentialState],
     ) -> Result<bool, ClaudeAuthError> {
@@ -597,6 +720,71 @@ impl ClaudeAuthStore {
             }
             ClaudeSource::KeychainLegacy(service) => {
                 write_keychain(service, &SecureAccount::Any, &text)?
+            }
+            ClaudeSource::ProviderAccount => {
+                // Never overwrite a local login. The Windows host writes the saved row with a
+                // compare-and-swap so a concurrent account edit is not clobbered.
+                let route = |token: Option<String>| {
+                    if self.saved_session_key {
+                        (None, token)
+                    } else {
+                        (token, None)
+                    }
+                };
+                let previous = expected
+                    .iter()
+                    .find(|candidate| candidate.source == ClaudeSource::ProviderAccount)
+                    .map(|candidate| {
+                        let (access_token, session_key) =
+                            route(candidate.oauth.access_token.clone());
+                        SavedCredentialFields {
+                            access_token,
+                            refresh_token: candidate.oauth.refresh_token.clone(),
+                            session_key,
+                            expires_at: candidate
+                                .oauth
+                                .expires_at
+                                .map(|millis| (millis / 1000.0).round() as i64),
+                        }
+                    })
+                    .unwrap_or_default();
+                let (access_token, session_key) = route(state.oauth.access_token.clone());
+                let update = SavedCredentialFields {
+                    access_token,
+                    refresh_token: state.oauth.refresh_token.clone(),
+                    session_key,
+                    expires_at: state
+                        .oauth
+                        .expires_at
+                        .map(|millis| (millis / 1000.0).round() as i64),
+                };
+                let outcome = match host::saved_instance_id(ctx) {
+                    Some(instance_id) => host::save_saved_credential(&SavedCredentialUpdate {
+                        instance_id,
+                        expected: previous,
+                        update,
+                    }),
+                    None => SavedCredentialSaveOutcome::NotSupported,
+                };
+                match outcome {
+                    SavedCredentialSaveOutcome::Saved => {}
+                    SavedCredentialSaveOutcome::Stale => {
+                        qlog!(
+                            Warn,
+                            auth_tag("claude"),
+                            "saved Claude account changed during token refresh; kept the new token for this refresh only"
+                        );
+                    }
+                    SavedCredentialSaveOutcome::NotSupported
+                    | SavedCredentialSaveOutcome::Failed => {
+                        qlog!(
+                            Warn,
+                            auth_tag("claude"),
+                            "rotated saved-account Claude credential was not persisted by the host"
+                        );
+                    }
+                }
+                return Ok(true);
             }
             ClaudeSource::Desktop | ClaudeSource::Environment => return Ok(false),
         }
@@ -801,5 +989,73 @@ mod tests {
         assert_eq!(config.card_id.as_deref(), Some("claude-work"));
         assert_eq!(config.expected_user(), Some("User"));
         assert!(config.desktop_only);
+    }
+
+    #[test]
+    fn saved_account_credential_overrides_local_sources() {
+        let home = tempfile::tempdir().unwrap();
+        let local_dir = home.path().join(".claude");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::write(
+            local_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"local-token","refreshToken":"local-refresh"}}"#,
+        )
+        .unwrap();
+        let config = ClaudeProviderConfig::from_value(Some(&json!({
+            "providerID": "claude:work",
+            "baseProviderID": "claude",
+            "credentialSource": "saved",
+            "credential": {
+                "accessToken": "saved-access",
+                "refreshToken": "saved-refresh",
+                "expiresAt": 1_800_000_000
+            }
+        })));
+        assert!(config.has_saved_credential());
+        assert!(config.is_isolated_account());
+        let store =
+            ClaudeAuthStore::from_config(home.path().to_path_buf(), Arc::new(|_| None), &config);
+        let load = store.load_credential_set(None, false);
+        assert_eq!(load.candidates.len(), 1);
+        let state = &load.candidates[0];
+        assert_eq!(state.source, ClaudeSource::ProviderAccount);
+        assert_eq!(state.oauth.access_token.as_deref(), Some("saved-access"));
+        assert_eq!(state.oauth.refresh_token.as_deref(), Some("saved-refresh"));
+        // Seconds in a Windows account row are normalized to Claude's millisecond expiry.
+        assert_eq!(state.oauth.expires_at, Some(1_800_000_000_000.0));
+        assert_eq!(
+            state.oauth.scopes.as_deref(),
+            Some(&["user:profile".to_string()][..])
+        );
+        assert_eq!(store.has_keychain_credential_material(), Some(false));
+    }
+
+    #[test]
+    fn isolated_account_without_saved_credential_never_reads_local_login() {
+        let home = tempfile::tempdir().unwrap();
+        let local_dir = home.path().join(".claude");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::write(
+            local_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"local-token","refreshToken":"local-refresh"}}"#,
+        )
+        .unwrap();
+        let config = ClaudeProviderConfig::from_value(Some(&json!({
+            "providerID": "claude:work",
+            "baseProviderID": "claude",
+            "credentialSource": "local"
+        })));
+        assert!(!config.has_saved_credential());
+        assert!(config.is_isolated_account());
+        let store =
+            ClaudeAuthStore::from_config(home.path().to_path_buf(), Arc::new(|_| None), &config);
+        let load = store.load_credential_set(None, false);
+        assert!(load.candidates.is_empty());
+        assert!(!load.keychain_permission_required);
+        assert!(!load.keychain_read_failed);
+        assert_eq!(
+            load.desktop_status,
+            ClaudeDesktopCredentialStatus::NotChecked
+        );
     }
 }

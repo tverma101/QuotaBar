@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "displayName": "Hermes",
+  "description": "The Hermes schema exists with no sessions, so the card must show No Data rather than an error.",
+  "categories": ["empty"],
+  "now": 1784115000,
+  "homeEnv": "HERMES_HOME",
+  "inputs": [
+    {
+      "kind": "sqlite-sql",
+      "target": "state.db",
+      "sql": "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL NOT NULL, ended_at REAL, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0, api_call_count INTEGER DEFAULT 0, estimated_cost_usd REAL DEFAULT 0, billing_provider TEXT, billing_base_url TEXT);"
+    }
+  ],
+  "expected": "expected.json"
+}

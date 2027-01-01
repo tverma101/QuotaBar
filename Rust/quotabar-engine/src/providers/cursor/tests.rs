@@ -1308,3 +1308,233 @@ fn empty_usage_csv_response_is_withheld_and_not_cached() {
         "empty response must not be reused from cache; the retry must re-download"
     );
 }
+
+#[test]
+fn saved_cursor_credential_wins_and_skips_local_history() {
+    let saved_jwt = make_jwt(Some("google-oauth2|saved-user"), Some(1_900_000_000));
+    let local_jwt = make_jwt(Some("google-oauth2|local-user"), Some(1_900_000_000));
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([
+        (ACCESS_TOKEN_KEY.into(), local_jwt.clone()),
+        (MEMBERSHIP_TYPE_KEY.into(), "pro".into()),
+    ])));
+    let saved_c = saved_jwt.clone();
+    let http = Arc::new(FnClient::new(move |req| {
+        if req.url == USAGE_URL {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some(format!("Bearer {saved_c}").as_str())
+            );
+            return json_ok(json!({
+                "enabled": true,
+                "planUsage": { "limit": 2000, "remaining": 1600, "totalPercentUsed": 20 }
+            }));
+        }
+        if req.url == PLAN_URL {
+            return json_ok(json!({ "planInfo": { "planName": "Pro" } }));
+        }
+        if req.url == GROK_BOT_USAGE_URL {
+            return json_ok(json!({ "usagePercent": 30.0, "hasNonZeroIncludedLimit": true }));
+        }
+        Ok(Response {
+            status: 404,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }));
+    let local_home = tempfile::tempdir().unwrap();
+    let old = ((NOW - 80.0 * 86_400.0) * 1000.0) as i64;
+    super::local::tests::write_cache(
+        local_home.path(),
+        (NOW * 1000.0) as i64,
+        json!([[old, 0, 1, 10, 20, 0, 5, null, "old"]]),
+    );
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default())),
+        http,
+    )
+    .with_local_home(local_home.path().to_owned());
+    let mut c = ctx(NOW);
+    c.config = Some(json!({
+        "providerID": "cursor",
+        "baseProviderID": "cursor",
+        "cardID": "cursor",
+        "credentialSource": "saved",
+        "accessToken": saved_jwt,
+    }));
+    assert!(provider.has_local_credentials_with_config(c.config.as_ref()));
+    let snap = provider.refresh(&c);
+    assert_eq!(snap.error_category, None, "{:?}", snap.lines);
+    assert!(
+        snap.local_fallback_history.is_none(),
+        "a saved account must not receive the machine login's local history"
+    );
+    assert_eq!(
+        sqlite.query_item(ACCESS_TOKEN_KEY).unwrap().as_deref(),
+        Some(local_jwt.as_str()),
+        "a saved refresh must not overwrite the local Cursor login"
+    );
+    assert!(c
+        .observed_identity_key()
+        .as_deref()
+        .is_some_and(|key| key.starts_with("cursor-")));
+}
+
+#[test]
+fn extra_cursor_account_without_a_saved_credential_fails_closed() {
+    let local_jwt = make_jwt(Some("google-oauth2|local-user"), Some(1_900_000_000));
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        local_jwt,
+    )])));
+    let http = Arc::new(FnClient::new(|_| {
+        panic!("extra account must not use the local login")
+    }));
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite, Arc::new(FakeKeychain::default())),
+        http,
+    );
+    let mut c = ctx(NOW);
+    c.config = Some(json!({
+        "providerID": "cursor:work",
+        "baseProviderID": "cursor",
+        "cardID": "cursor:work",
+        "credentialSource": "local",
+        "displayName": "Grok Build (Work)",
+    }));
+    assert!(!provider.has_local_credentials_with_config(c.config.as_ref()));
+    let snap = provider.refresh(&c);
+    assert_eq!(snap.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert!(
+        matches!(snap.lines.first(), Some(MetricLine::Badge { label, text, .. })
+            if label == "Error" && text == super::SAVED_CREDENTIAL_MISSING),
+        "{:?}",
+        snap.lines
+    );
+    assert_eq!(
+        c.observed_identity_key().as_deref(),
+        Some(provider.unresolved_identity_key.as_str())
+    );
+}
+
+#[test]
+fn saved_cursor_refresh_rotates_in_memory_without_touching_local_login() {
+    let expired = make_jwt(Some("google-oauth2|saved-user"), Some(0));
+    let renewed = make_jwt(Some("google-oauth2|saved-user"), Some(1_900_000_000));
+    let local_jwt = make_jwt(Some("google-oauth2|local-user"), Some(1_900_000_000));
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        local_jwt.clone(),
+    )])));
+    let renewed_c = renewed.clone();
+    let http = Arc::new(FnClient::new(move |req| {
+        if req.url == REFRESH_URL {
+            let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+            assert_eq!(body["refresh_token"], "saved-refresh");
+            return json_ok(json!({
+                "access_token": renewed_c,
+                "refresh_token": "saved-refresh-2",
+            }));
+        }
+        if req.url == USAGE_URL {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some(format!("Bearer {renewed_c}").as_str())
+            );
+            return json_ok(json!({
+                "enabled": true,
+                "planUsage": { "limit": 40000, "remaining": 32000, "totalPercentUsed": 20 }
+            }));
+        }
+        if req.url == PLAN_URL {
+            return json_ok(json!({ "planInfo": { "planName": "Pro" } }));
+        }
+        Ok(Response {
+            status: 404,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }));
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default())),
+        http.clone(),
+    );
+    let mut c = RefreshContext::new(Scope::MenuBar);
+    c.now = NOW;
+    c.config = Some(json!({
+        "providerID": "cursor",
+        "baseProviderID": "cursor",
+        "cardID": "cursor",
+        "credentialSource": "saved",
+        "accessToken": expired,
+        "refreshToken": "saved-refresh",
+    }));
+    let snap = provider.refresh(&c);
+    assert_eq!(snap.error_category, None, "{:?}", snap.lines);
+    let urls: Vec<String> = http
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.url.clone())
+        .collect();
+    assert_eq!(urls.first().map(String::as_str), Some(REFRESH_URL));
+    assert!(urls.iter().any(|url| url == USAGE_URL));
+    assert_eq!(
+        sqlite.query_item(ACCESS_TOKEN_KEY).unwrap().as_deref(),
+        Some(local_jwt.as_str())
+    );
+    assert!(sqlite.written_values.lock().unwrap().is_empty());
+}
+
+#[test]
+fn cleared_base_cursor_credential_uses_local_login_again() {
+    let local_jwt = make_jwt(Some("google-oauth2|local-user"), Some(1_900_000_000));
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        local_jwt.clone(),
+    )])));
+    let local_c = local_jwt.clone();
+    let http = Arc::new(FnClient::new(move |req| {
+        if req.url == USAGE_URL {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some(format!("Bearer {local_c}").as_str())
+            );
+            return json_ok(json!({
+                "enabled": true,
+                "planUsage": { "limit": 40000, "remaining": 32000, "totalPercentUsed": 20 }
+            }));
+        }
+        if req.url == PLAN_URL {
+            return json_ok(json!({ "planInfo": { "planName": "Pro" } }));
+        }
+        Ok(Response {
+            status: 404,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }));
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite, Arc::new(FakeKeychain::default())),
+        http,
+    );
+    let mut c = RefreshContext::new(Scope::MenuBar);
+    c.now = NOW;
+    c.config = Some(json!({
+        "providerID": "cursor",
+        "baseProviderID": "cursor",
+        "cardID": "cursor",
+        "credentialSource": "local",
+    }));
+    let snap = provider.refresh(&c);
+    assert_eq!(snap.error_category, None, "{:?}", snap.lines);
+}

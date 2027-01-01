@@ -2,7 +2,7 @@
 
 use super::super::codecs;
 use super::super::migration::migrate_legacy_windows_caches;
-use super::super::{ModelRates, PricingCatalog, PricingStore, SourceId, StoreConfig};
+use super::super::{ModelPricing, ModelRates, PricingCatalog, PricingStore, SourceId, StoreConfig};
 use crate::context::CancelToken;
 use crate::http::{HttpClient, HttpError, Request, Response};
 use std::collections::HashMap;
@@ -164,4 +164,37 @@ fn migration_preserves_existing_shared_caches_and_ignores_corrupt_legacy_files()
     assert!(!cache.join("supplement.json").exists());
     assert!(!cache.join("models_dev.json").exists());
     assert!(!cache.join("state.json").exists());
+}
+
+#[test]
+fn cached_snapshot_reads_migrated_legacy_cache_without_network() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path();
+    write_legacy_feed(
+        cache,
+        "litellm",
+        1_893_456_000_000,
+        serde_json::json!({
+            "fixture/legacy-litellm": {
+                "input_cost_per_token": 0.000002,
+                "output_cost_per_token": 0.000004
+            }
+        }),
+    );
+    migrate_legacy_windows_caches(cache);
+    let store = PricingStore::new(StoreConfig {
+        cache_dir: Some(cache.to_path_buf()),
+        source_urls: HashMap::new(),
+        bundled: Arc::new(|_| None),
+        ..StoreConfig::default()
+    });
+    let snapshot = store.cached();
+    assert_eq!(
+        snapshot
+            .resolve("fixture/legacy-litellm")
+            .unwrap()
+            .input_per_million,
+        2.0
+    );
+    assert_ne!(snapshot.revision(), ModelPricing::from_bundled().revision());
 }

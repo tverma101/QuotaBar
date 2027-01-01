@@ -116,12 +116,58 @@ impl ClaimConfig {
         }
     }
 
-    fn auth_store(&self) -> CodexAuthStore {
-        CodexAuthStore::live(
+    fn auth_store(&self, ctx: &RefreshContext) -> CodexAuthStore {
+        let mut store = CodexAuthStore::live(
             self.expected_identity_key.clone(),
             self.candidate_auth_homes.clone(),
             self.additional_auth_homes.clone(),
-        )
+        );
+        if let Some(map) = ctx.config.as_ref().and_then(Value::as_object) {
+            let nested = map.get("credential").and_then(Value::as_object);
+            let string = |key: &str| {
+                map.get(key)
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        nested
+                            .and_then(|credential| credential.get(key))
+                            .and_then(Value::as_str)
+                    })
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            let access_field = string("accessToken");
+            let session_field = string("sessionKey");
+            let saved_session_key = access_field.is_none() && session_field.is_some();
+            let saved_access_token = access_field.or(session_field);
+            let saved_refresh_token = string("refreshToken");
+            let provider_id = string("providerID").or_else(|| string("providerId"));
+            let base_provider_id =
+                string("baseProviderID").or_else(|| string("baseProviderId"));
+            let isolated = matches!(
+                (&base_provider_id, &provider_id),
+                (Some(base), Some(provider)) if base != provider
+            ) || string("credentialSource").as_deref() == Some("saved");
+            if saved_access_token.is_some() || saved_refresh_token.is_some() {
+                store = store.with_saved_credential(saved_access_token, saved_refresh_token);
+            }
+            store = store
+                .with_saved_session_key(saved_session_key)
+                .with_isolated_account(isolated);
+            if let Some(homes) = map.get("keychainAuthHomes").and_then(Value::as_array) {
+                let homes: Vec<String> = homes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !homes.is_empty() {
+                    store = store.with_keychain_auth_homes(&homes);
+                }
+            }
+        }
+        store
     }
 
     fn owner_identity(&self) -> Option<String> {
@@ -361,7 +407,7 @@ pub fn available_credits_with_http(
     ctx: &RefreshContext,
     http: Arc<dyn HttpClient>,
 ) -> Option<ResetCreditsReply> {
-    let file = load_file_credentials(&config.auth_store(), ctx);
+    let file = load_file_credentials(&config.auth_store(ctx), ctx);
     if file.cancelled || ctx.is_cancelled() {
         return None;
     }
@@ -370,7 +416,7 @@ pub fn available_credits_with_http(
     let mut keychain_attempted = false;
     if candidates.is_empty() && config.allows_keychain_fallback {
         keychain_attempted = true;
-        let keychain = load_keychain_credentials(&config.auth_store(), ctx);
+        let keychain = load_keychain_credentials(&config.auth_store(ctx), ctx);
         if keychain.cancelled || ctx.is_cancelled() {
             return None;
         }
@@ -388,7 +434,7 @@ pub fn available_credits_with_http(
     if keychain_attempted || !config.allows_keychain_fallback {
         return Some(first);
     }
-    let keychain = load_keychain_credentials(&config.auth_store(), ctx);
+    let keychain = load_keychain_credentials(&config.auth_store(ctx), ctx);
     if keychain.cancelled || ctx.is_cancelled() {
         return None;
     }
@@ -542,9 +588,11 @@ fn claim_with_clock(
         if now < request.expiry - AUTOMATIC_LEAD_SECONDS {
             return reply(ResetClaimOutcome::Cancelled, None, None);
         }
+    } else if now() >= request.expiry {
+        return reply(ResetClaimOutcome::NoCredit, None, None);
     }
 
-    let mut store = config.auth_store();
+    let mut store = config.auth_store(ctx);
     let mut automatic_owner = None;
     if request.automatic {
         let requested = request

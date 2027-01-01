@@ -1,3 +1,4 @@
+pub mod engine_providers;
 pub(crate) mod history_memo;
 pub mod host_api;
 mod local_scan;
@@ -13,13 +14,6 @@ pub fn initialize_plugins(
     app_data_dir: &Path,
     resource_dir: Option<&Path>,
 ) -> (PathBuf, Vec<LoadedPlugin>) {
-    if let Some(dev_dir) = find_dev_plugins_dir() {
-        if !is_dir_empty(&dev_dir) {
-            let plugins = load_active_plugins_from_dir(&dev_dir);
-            return (dev_dir, plugins);
-        }
-    }
-
     let install_dir = app_data_dir.join("plugins");
     if let Err(err) = std::fs::create_dir_all(&install_dir) {
         log::warn!(
@@ -27,6 +21,16 @@ pub fn initialize_plugins(
             install_dir.display(),
             err
         );
+    }
+
+    if let Some(dev_dir) = find_dev_plugins_dir() {
+        if !is_dir_empty(&dev_dir) {
+            let plugins = materialize_engine_icons(
+                &install_dir,
+                load_active_plugins_from_dir(&dev_dir),
+            );
+            return (dev_dir, plugins);
+        }
     }
 
     if let Some(res) = resource_dir {
@@ -51,8 +55,78 @@ pub fn initialize_plugins(
         }
     }
 
-    let plugins = load_active_plugins_from_dir(&install_dir);
+    remove_stale_engine_provider_plugins(&install_dir);
+    let plugins = materialize_engine_icons(
+        &install_dir,
+        load_active_plugins_from_dir(&install_dir),
+    );
     (install_dir, plugins)
+}
+
+fn remove_stale_engine_provider_plugins(install_dir: &Path) {
+    let ids = engine_providers::ids();
+    let Ok(entries) = std::fs::read_dir(install_dir) else {
+        return;
+    };
+    let stale: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter(|path| {
+            std::fs::read_to_string(path.join("plugin.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|value| {
+                    value
+                        .get("id")
+                        .and_then(|id| id.as_str())
+                        .map(str::to_string)
+                })
+                .is_some_and(|id| ids.contains(&id.as_str()))
+        })
+        .collect();
+    for path in stale {
+        if let Err(err) = std::fs::remove_dir_all(&path) {
+            log::warn!(
+                "failed to remove legacy shared provider plugin {}: {}",
+                path.display(),
+                err
+            );
+        }
+    }
+}
+
+fn materialize_engine_icons(install_dir: &Path, plugins: Vec<LoadedPlugin>) -> Vec<LoadedPlugin> {
+    plugins
+        .into_iter()
+        .map(|mut plugin| {
+            let id = plugin.manifest.id.clone();
+            let embedded_dir = PathBuf::from("engine-provider").join(&id);
+            if plugin.plugin_dir != embedded_dir {
+                return plugin;
+            }
+            let icon_path = install_dir
+                .join("engine-provider")
+                .join(&id)
+                .join("icon.svg");
+            let written = engine_providers::icon_bytes(&id).and_then(|bytes| {
+                icon_path
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("icon path has no parent"))
+                    .and_then(std::fs::create_dir_all)
+                    .and_then(|_| std::fs::write(&icon_path, bytes))
+                    .map_err(|err| err.to_string())
+                    .ok()
+            });
+            if written.is_some() {
+                plugin.icon_file_path = icon_path;
+            } else {
+                log::warn!("failed to write shared engine provider icon for {id}");
+                plugin.icon_file_path = PathBuf::new();
+            }
+            plugin
+        })
+        .collect()
 }
 
 pub fn discover_plugin_dirs(
@@ -380,7 +454,9 @@ mod tests {
         fs::create_dir_all(&history_dir).unwrap();
         fs::write(history_dir.join("fixture"), "retained").unwrap();
         let (_, plugins) = initialize_plugins(&app_data_dir, Some(&resource_dir));
-        assert_eq!(plugins.iter().map(|plugin| plugin.manifest.id.as_str()).collect::<Vec<_>>(), ["antigravity"]);
+        let ids: Vec<_> = plugins.iter().map(|plugin| plugin.manifest.id.as_str()).collect();
+        assert!(ids.contains(&"antigravity"));
+        assert!(!ids.contains(&"antigravity-cli"));
         assert!(install_dir.join("antigravity-cli/plugin.js").exists());
         assert_eq!(fs::read_to_string(history_dir.join("fixture")).unwrap(), "retained");
         let discovered = discover_plugin_dirs(&app_data_dir, Some(&resource_dir));
@@ -399,7 +475,7 @@ mod tests {
 
         write_plugin(&install_dir, "windsurf", "Windsurf");
         write_plugin(&install_dir, "custom", "Custom");
-        write_plugin(&bundled_dir, "devin", "Devin");
+        write_plugin(&bundled_dir, "bundled-fixture", "Bundled Fixture");
 
         let (loaded_dir, plugins) = initialize_plugins(&app_data_dir, Some(&resource_dir));
         let ids: Vec<_> = plugins
@@ -410,8 +486,35 @@ mod tests {
         assert_eq!(loaded_dir, install_dir);
         assert!(!loaded_dir.join("windsurf").exists());
         assert!(loaded_dir.join("custom").exists());
-        assert!(loaded_dir.join("devin").exists());
-        assert_eq!(ids, vec!["custom", "devin"]);
+        assert!(loaded_dir.join("bundled-fixture").exists());
+        assert!(ids.contains(&"custom"));
+        assert!(ids.contains(&"bundled-fixture"));
+        assert!(!ids.contains(&"windsurf"));
+    }
+
+    #[test]
+    #[serial]
+    fn initialize_plugins_replaces_legacy_engine_provider_dir_with_embedded_metadata() {
+        let root = TempDir::new("legacy-engine-provider");
+        let _cwd = CurrentDirGuard::enter(root.path());
+        let app_data_dir = root.path().join("app-data");
+        let install_dir = app_data_dir.join("plugins");
+        let resource_dir = root.path().join("resources");
+        write_plugin(&install_dir, "claude", "Claude Legacy");
+
+        let (_, plugins) = initialize_plugins(&app_data_dir, Some(&resource_dir));
+        assert!(!install_dir.join("claude").exists());
+        let claude = plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == "claude")
+            .expect("embedded Claude provider");
+        assert!(claude.entry_script.is_empty());
+        let expected_icon = install_dir
+            .join("engine-provider")
+            .join("claude")
+            .join("icon.svg");
+        assert_eq!(claude.icon_file_path, expected_icon);
+        assert!(expected_icon.is_file());
     }
 
     #[test]
@@ -430,7 +533,7 @@ mod tests {
         let (_loaded_dir, plugins) = initialize_plugins(&app_data_dir, Some(&resource_dir));
 
         assert!(mismatched_dir.exists());
-        assert!(plugins.is_empty());
+        assert!(!plugins.iter().any(|plugin| plugin.manifest.id == "windsurf"));
     }
 
     #[test]

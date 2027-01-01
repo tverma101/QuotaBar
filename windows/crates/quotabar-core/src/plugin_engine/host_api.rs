@@ -241,11 +241,6 @@ fn read_command_stdout(program: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn read_env_value_via_command(program: &str, args: &[&str]) -> Option<String> {
-    let stdout = read_command_stdout(program, args)?;
-    sanitize_env_value(&stdout)
-}
-
 #[cfg(not(target_os = "windows"))]
 fn terminal_env_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
@@ -351,33 +346,17 @@ pub(crate) fn resolve_env_value(name: &str) -> Option<String> {
     }
 }
 
-fn current_macos_keychain_account_from_user_env(user_env: Option<String>) -> String {
-    user_env
-        .and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        })
-        .or_else(|| read_env_value_via_command("id", &["-un"]))
-        .unwrap_or_else(|| "quotabar-user".to_string())
-}
-
-fn current_macos_keychain_account() -> String {
-    current_macos_keychain_account_from_user_env(read_env_from_process("USER"))
-}
-
-fn current_platform_keychain_account() -> String {
-    if cfg!(target_os = "macos") {
-        current_macos_keychain_account()
-    } else {
-        current_macos_keychain_account_from_user_env(
-            read_env_from_process("USER").or_else(|| read_env_from_process("USERNAME")),
-        )
-    }
-}
+pub(crate) use crate::platform_credentials::{
+    current_platform_keychain_account, delete_platform_keyring_password,
+    read_platform_keyring_password, write_platform_keyring_password,
+};
+#[cfg(any(target_os = "windows", test))]
+pub(crate) use crate::platform_credentials::{
+    decode_windows_credential_blob, decode_windows_go_keyring_secret,
+    decode_windows_keyring_utf16le_secret, windows_foreign_keyring_targets,
+};
+#[cfg(target_os = "windows")]
+pub(crate) use crate::platform_credentials::read_platform_keyring_password as read_windows_keyring_password;
 
 fn keychain_find_generic_password_args(service: &str) -> Vec<OsString> {
     vec![
@@ -837,80 +816,6 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_ls(ctx, &host, base_plugin_id)?;
     inject_usage_daily(ctx, &host, instance_id, app_data_dir, deferred_usage)?;
     inject_cursor_logs(ctx, &host, base_plugin_id, deadline, cursor_transcript_logs_allowed(base_plugin_id, instance_id), app_data_dir.join("cursor-transcript-days.json"))?;
-    inject_claude_logs(ctx, &host, deadline)?;
-    inject_codex_logs(ctx, &host, deadline)?;
-    inject_antigravity_logs(ctx, &host, deadline, plugin_data_dir.join("antigravity-history-v1.db"))?;
-    inject_grok_logs(ctx, &host, deadline, grok_logs_allowed(base_plugin_id, instance_id))?;
-    if base_plugin_id == "opencode-go" && instance_id == base_plugin_id {
-        let gateway = Object::new(ctx.clone())?;
-        #[cfg(windows)]
-        gateway.set("historyRoots", Function::new(ctx.clone(), move |explicit: String, xdg: String| {
-            if deadline.has_elapsed() {
-                return "null".to_string();
-            }
-            // The plugin's generic env helper can find shell-only values that the native
-            // history scanner cannot. Refuse a different primary profile instead of mixing data.
-            let process_explicit = resolve_env_value("OPENCODE_DATA_DIR");
-            let process_xdg = resolve_env_value("XDG_DATA_HOME");
-            if !crate::cli_usage_scanners::windows_opencode_history_inputs_match(
-                &explicit, &xdg, process_explicit.as_deref(), process_xdg.as_deref(),
-            ) {
-                log::warn!("[opencode] primary history profile differs from the plugin environment");
-                return "null".to_string();
-            }
-            match crate::cli_usage_scanners::windows_opencode_history_dirs_from_inputs(
-                process_explicit.as_deref(), process_xdg.as_deref(),
-            ) {
-                Ok(roots) => serde_json::to_string(&roots).unwrap_or_else(|_| "null".to_string()),
-                Err(error) => {
-                    log::warn!("[opencode] {error}");
-                    "null".to_string()
-                }
-            }
-        })?)?;
-        #[cfg(windows)]
-        gateway.set("historyListDir", Function::new(ctx.clone(), move |ctx_inner: Ctx<'_>, path: String| -> rquickjs::Result<Vec<String>> {
-            if deadline.has_elapsed() {
-                return Err(probe_timeout_error(&ctx_inner));
-            }
-            reject_path_traversal(&ctx_inner, &path)?;
-            crate::cli_usage_scanners::windows_opencode_history_list_dir(std::path::Path::new(&path))
-                .map_err(|_| Exception::throw_message(&ctx_inner, "OpenCode history directory could not be read"))
-        })?)?;
-        let settings_path = app_data_dir.join("settings.json");
-        gateway.set("scan", Function::new(ctx.clone(), move || {
-            if deadline.has_elapsed() {
-                return "null".to_string();
-            }
-            let settings = std::fs::read_to_string(&settings_path).ok()
-                .and_then(|raw| serde_json::from_str::<JsonValue>(&raw).ok());
-            let hermes_enabled = settings.as_ref().is_some_and(|settings| {
-                let plugins = &settings["plugins"];
-                let has_hermes = |key: &str| plugins[key].as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == "hermes"));
-                has_hermes("order") && !has_hermes("disabled")
-            });
-            let Some(hermes_timeout) = deadline.clamp_duration(Duration::from_secs(5)) else { return "null".to_string(); };
-            let hermes = match crate::hermes_gateway::scan(hermes_enabled, hermes_timeout, || deadline.has_elapsed()) {
-                Ok(rows) => rows,
-                Err(error) => {
-                    log::warn!("Hermes gateway history could not be read: {error}");
-                    return "null".to_string();
-                }
-            };
-            match crate::muse_usage::scan(|| deadline.has_elapsed()) {
-                Ok(mut rows) => {
-                    rows.extend(hermes);
-                    serde_json::to_string(&rows).unwrap_or_else(|_| "null".to_string())
-                }
-                Err(error) => {
-                    log::warn!("Muse history could not be read: {error}");
-                    "null".to_string()
-                }
-            }
-        })?)?;
-        host.set("opencodeGateway", gateway)?;
-    }
     if base_plugin_id == "muse" {
         let muse = Object::new(ctx.clone())?;
         muse.set("history", Function::new(ctx.clone(), move || {
@@ -926,37 +831,6 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
             }
         })?)?;
         host.set("muse", muse)?;
-    }
-    if base_plugin_id == "zai" {
-        let zcode = Object::new(ctx.clone())?;
-        zcode.set("scan", Function::new(ctx.clone(), move || {
-            if deadline.has_elapsed() {
-                "{}".to_string()
-            } else {
-                crate::zcode_usage::scan().to_string()
-            }
-        })?)?;
-        host.set("zcode", zcode)?;
-    }
-    // Devin sessions are machine-local. Only the base card owns them, so additional
-    // credential cards cannot count the same tokens again.
-    if base_plugin_id == "devin" && instance_id == base_plugin_id {
-        let devin = Object::new(ctx.clone())?;
-        let cache_dir = plugin_data_dir.join("devin-session-usage");
-        devin.set("history", Function::new(ctx.clone(), move || {
-            let cancel = deadline.expires_at.map_or_else(
-                quotabar_engine::context::CancelToken::new,
-                quotabar_engine::context::CancelToken::with_deadline,
-            );
-            match crate::devin_history::scan(&cache_dir, &cancel) {
-                Ok(rows) => serde_json::to_string(&rows).expect("Devin history contains only token counts"),
-                Err(_) => {
-                    log::warn!("[plugin:devin] Local session history could not be read");
-                    "null".to_string()
-                }
-            }
-        })?)?;
-        host.set("devin", devin)?;
     }
     inject_cursor_usage_export(ctx, &host, account, deadline)?;
     inject_fireworks(ctx, &host, base_plugin_id)?;
@@ -1111,63 +985,10 @@ fn first_existing_app_support_path(relative: &str) -> Option<String> {
     first_existing_path(&app_support_path_candidates(relative))
 }
 
-#[cfg(target_os = "linux")]
-fn dbus_session_bus_address() -> Option<String> {
-    if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
-        let trimmed = addr.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    let uid = unsafe { libc::getuid() };
-    let bus_path = format!("/run/user/{uid}/bus");
-    if std::path::Path::new(&bus_path).exists() {
-        return Some(format!("unix:path={bus_path}"));
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn read_linux_secret_tool_password(service: &str, account: Option<&str>) -> Result<String, String> {
-    let secret_tool = ["secret-tool", "/usr/bin/secret-tool"]
-        .into_iter()
-        .find(|path| std::path::Path::new(path).is_file());
-    let secret_tool = secret_tool.ok_or_else(|| {
-        "secret-tool not installed (install libsecret-tools for Linux keyring access)".to_string()
-    })?;
-
-    let mut cmd = std::process::Command::new(secret_tool);
-    cmd.arg("lookup").arg("service").arg(service);
-    if let Some(user) = account.map(str::trim).filter(|a| !a.is_empty()) {
-        cmd.arg("username").arg(user);
-    }
-    if let Some(addr) = dbus_session_bus_address() {
-        cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
-    }
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("secret-tool failed: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let first_line = stderr.lines().next().unwrap_or("").trim();
-        return Err(if first_line.is_empty() {
-            "secret-tool lookup returned no entry".to_string()
-        } else {
-            first_line.to_string()
-        });
-    }
-    let password = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if password.is_empty() {
-        return Err("secret-tool lookup returned empty secret".to_string());
-    }
-    Ok(password)
-}
-
 // Codex CLI uses a Rust keyring account derived from the selected home. Pin
 // that identity for a probe, including any refresh of the same sign-in.
 #[cfg(any(windows, test))]
-fn windows_codex_account(plugin_id: &str, configured: Option<&str>, home: Option<&Path>) -> Option<String> {
+pub(crate) fn windows_codex_account(plugin_id: &str, configured: Option<&str>, home: Option<&Path>) -> Option<String> {
     if plugin_id != "codex" {
         return None;
     }
@@ -1178,236 +999,6 @@ fn windows_codex_account(plugin_id: &str, configured: Option<&str>, home: Option
     path.is_absolute().then(|| {
         quotabar_engine::providers::codex::auth::keychain_account_for_codex_home(&path)
     })
-}
-
-/// Windows Credential Manager target for [zalando/go-keyring] (`agy`, Antigravity CLI): `service:username`.
-/// The Rust `keyring` crate default is `username.service` instead — try go-keyring layout first.
-#[cfg(target_os = "windows")]
-fn windows_go_keyring_target(service: &str, user: &str) -> String {
-    format!("{service}:{user}")
-}
-
-/// Credential Manager targets other tools use: go-keyring's `service:user`, then `service/user` from
-/// Node's `keytar` (Factory's Droid). Both store raw UTF-8.
-#[cfg(any(target_os = "windows", test))]
-fn windows_foreign_keyring_targets(service: &str, user: &str) -> Vec<String> {
-    if user.is_empty() {
-        // gh's legacy active account has an empty username. Only a request
-        // without a configured user may use this specific target.
-        return if service == "gh:github.com" {
-            vec![format!("{service}:")]
-        } else {
-            Vec::new()
-        };
-    }
-    vec![format!("{service}:{user}"), format!("{service}/{user}")]
-}
-
-/// `zalando/go-keyring` writes raw UTF-8 bytes to Windows Credential Manager.
-/// Rust `keyring::Entry::get_password` / `set_password` use UTF-16LE instead.
-#[cfg(any(target_os = "windows", test))]
-fn decode_windows_go_keyring_secret(secret: Vec<u8>) -> Result<String, String> {
-    let value = String::from_utf8(secret)
-        .map_err(|_| "go-keyring credential is not valid UTF-8".to_string())?;
-    if value.trim().is_empty() {
-        return Err("go-keyring credential is empty".to_string());
-    }
-    if value.contains('\0') {
-        return Err("go-keyring credential unexpectedly contains NUL bytes".to_string());
-    }
-    Ok(value)
-}
-
-/// Decode a blob written by Rust `keyring` `set_password` (UTF-16LE, no BOM).
-#[cfg(any(target_os = "windows", test))]
-fn decode_windows_keyring_utf16le_secret(secret: &[u8]) -> Result<String, String> {
-    if secret.is_empty() {
-        return Err("UTF-16LE credential is empty".to_string());
-    }
-    if secret.len() % 2 != 0 {
-        return Err("UTF-16LE credential has odd length".to_string());
-    }
-    let units: Vec<u16> = secret
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect();
-    let value = String::from_utf16(&units)
-        .map_err(|_| "credential is not valid UTF-16LE".to_string())?;
-    if value.trim().is_empty() {
-        return Err("UTF-16LE credential is empty".to_string());
-    }
-    if value.contains('\0') {
-        return Err("UTF-16LE credential unexpectedly contains NUL bytes".to_string());
-    }
-    Ok(value)
-}
-
-/// Prefer go-keyring UTF-8, then keyring-crate UTF-16LE (same CM target can be either).
-#[cfg(any(target_os = "windows", test))]
-fn decode_windows_credential_blob(secret: Vec<u8>) -> Result<String, String> {
-    match decode_windows_go_keyring_secret(secret.clone()) {
-        Ok(value) => Ok(value),
-        Err(utf8_err) => decode_windows_keyring_utf16le_secret(&secret)
-            .map_err(|utf16_err| format!("{utf8_err}; then UTF-16LE: {utf16_err}")),
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result<String, String> {
-    let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-    // These messages reach the log, so they name the service only: the target also holds the user name.
-    let mut errors: Vec<String> = Vec::new();
-
-    for target in windows_foreign_keyring_targets(service, user) {
-        match keyring::Entry::new_with_target(&target, service, user) {
-            Ok(entry) => {
-                // Prefer raw bytes: agy stores UTF-8; QuotaBar refresh may have stored UTF-16LE.
-                match entry.get_secret() {
-                    Ok(secret) => match decode_windows_credential_blob(secret) {
-                        Ok(password) => return Ok(password),
-                        Err(e) => errors.push(format!("target {service} get_secret: {e}")),
-                    },
-                    Err(e) => errors.push(format!("target {service} get_secret: {e}")),
-                }
-                // Same target via get_password (UTF-16LE path inside the crate).
-                match entry.get_password() {
-                    Ok(password) if !password.trim().is_empty() => return Ok(password),
-                    Ok(_) => errors.push(format!(
-                        "target {service} get_password: empty"
-                    )),
-                    Err(e) => errors.push(format!("target {service} get_password: {e}")),
-                }
-            }
-            Err(e) => errors.push(format!("target {service}: {e}")),
-        }
-    }
-
-    match keyring::Entry::new(service, user) {
-        Ok(entry) => match entry.get_password() {
-            Ok(password) => return Ok(password),
-            Err(e) => errors.push(format!("keyring crate default: {e}")),
-        },
-        Err(e) => errors.push(format!("keyring crate default: {e}")),
-    }
-
-    Err(errors.join("; "))
-}
-
-#[cfg(target_os = "windows")]
-fn write_windows_keyring_password(
-    service: &str,
-    account: Option<&str>,
-    value: &str,
-) -> Result<(), String> {
-    let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-    if !user.is_empty() {
-        let go_target = windows_go_keyring_target(service, user);
-        if let Ok(entry) = keyring::Entry::new_with_target(&go_target, service, user) {
-            // Write raw UTF-8 so `agy` / go-keyring can still read the same target.
-            if entry.set_secret(value.as_bytes()).is_ok() {
-                return Ok(());
-            }
-            if entry.set_password(value).is_ok() {
-                return Ok(());
-            }
-        }
-    }
-    keyring::Entry::new(service, user)
-        .map_err(|e| e.to_string())?
-        .set_password(value)
-        .map_err(|e| e.to_string())
-}
-
-/// Reads a generic password from the platform store (Keychain, Secret Service, Credential Manager).
-/// Matches [zalando/go-keyring](https://github.com/zalando/go-keyring) (`service` + `username` on Linux).
-fn write_platform_keyring_password(
-    service: &str,
-    account: Option<&str>,
-    value: &str,
-) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        return write_windows_keyring_password(service, account, value);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-        keyring::Entry::new(service, user)
-            .map_err(|e| e.to_string())?
-            .set_password(value)
-            .map_err(|e| e.to_string())
-    }
-}
-
-fn read_platform_keyring_password(service: &str, account: Option<&str>) -> Result<String, String> {
-    #[cfg(target_os = "windows")]
-    {
-        return read_windows_keyring_password(service, account);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-        let keyring_err = match keyring::Entry::new(service, user) {
-            Ok(entry) => match entry.get_password() {
-                Ok(password) => return Ok(password),
-                Err(e) => e.to_string(),
-            },
-            Err(e) => e.to_string(),
-        };
-
-        #[cfg(target_os = "linux")]
-        {
-            return read_linux_secret_tool_password(service, account)
-                .map_err(|secret_tool_err| format!("{keyring_err}; {secret_tool_err}"));
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = keyring_err;
-            Err("keyring read failed".to_string())
-        }
-    }
-}
-
-fn delete_platform_keyring_password(service: &str, account: Option<&str>) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-        let mut errors: Vec<String> = Vec::new();
-        let mut deleted_any = false;
-        // Credential Manager can hold the same secret under several target layouts
-        // (go-keyring, keytar, keyring crate). Delete every copy so the next read
-        // cannot fall back to a stale duplicate.
-        for target in windows_foreign_keyring_targets(service, user) {
-            match keyring::Entry::new_with_target(&target, service, user) {
-                Ok(entry) => match entry.delete_credential() {
-                    Ok(()) => deleted_any = true,
-                    Err(e) => errors.push(format!("target {service} delete: {e}")),
-                },
-                Err(e) => errors.push(format!("target {service}: {e}")),
-            }
-        }
-        match keyring::Entry::new(service, user) {
-            Ok(entry) => match entry.delete_credential() {
-                Ok(()) => deleted_any = true,
-                Err(e) => errors.push(format!("keyring crate default: {e}")),
-            },
-            Err(e) => errors.push(format!("keyring crate default: {e}")),
-        }
-        if deleted_any {
-            return Ok(());
-        }
-        return Err(errors.join("; "));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
-        keyring::Entry::new(service, user)
-            .map_err(|e| e.to_string())?
-            .delete_credential()
-            .map_err(|e| e.to_string())
-    }
 }
 
 fn inject_fs<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()> {
@@ -2887,74 +2478,6 @@ fn inject_cursor_logs<'js>(
     Ok(())
 }
 
-fn inject_claude_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDeadline) -> rquickjs::Result<()> {
-    let obj = Object::new(ctx.clone())?;
-    obj.set(
-        "_queryRaw",
-        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            Ok(super::local_scan::run(
-                "claudeLogs", opts_json, deadline.optional_work_limit(), crate::claude_usage_scanner::query_daily_host_json,
-            ))
-        })?,
-    )?;
-    host.set("claudeLogs", obj)?;
-    Ok(())
-}
-
-fn inject_codex_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDeadline) -> rquickjs::Result<()> {
-    let obj = Object::new(ctx.clone())?;
-    obj.set(
-        "_queryRaw",
-        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            Ok(super::local_scan::run(
-                "codexLogs", opts_json, deadline.optional_work_limit(), crate::codex_usage_scanner::query_daily_host_json,
-            ))
-        })?,
-    )?;
-    host.set("codexLogs", obj)?;
-    Ok(())
-}
-
-fn inject_antigravity_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDeadline, checkpoint: PathBuf) -> rquickjs::Result<()> {
-    let obj = Object::new(ctx.clone())?;
-    obj.set(
-        "_queryRaw",
-        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            let checkpoint = checkpoint.clone();
-            Ok(super::local_scan::run("antigravityLogs", opts_json, deadline.optional_work_limit(), move |opts| {
-                crate::antigravity_db_usage_scanner::query_daily_host_json(opts, &checkpoint)
-            }))
-        })?,
-    )?;
-    host.set("antigravityLogs", obj)?;
-    Ok(())
-}
-
-// Grok Desktop/CLI history is machine-wide, not keyed by the saved remote account.
-// Preserve the existing host surface for other plugins, but never scan for Grok extras.
-fn grok_logs_allowed(base_plugin_id: &str, instance_id: &str) -> bool {
-    base_plugin_id != "grok" || instance_id == base_plugin_id
-}
-
-fn inject_grok_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDeadline, allow_local_history: bool) -> rquickjs::Result<()> {
-    let obj = Object::new(ctx.clone())?;
-    obj.set(
-        "_queryRaw",
-        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts_json: String| -> rquickjs::Result<String> {
-            if !allow_local_history {
-                return Ok(
-                    serde_json::json!({ "status": "no_data", "data": { "daily": [] } }).to_string(),
-                );
-            }
-            Ok(super::local_scan::run(
-                "grokLogs", opts_json, deadline.optional_work_limit(), crate::grok_usage_scanner::query_daily_host_json,
-            ))
-        })?,
-    )?;
-    host.set("grokLogs", obj)?;
-    Ok(())
-}
-
 fn inject_cursor_usage_export<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
@@ -3082,90 +2605,6 @@ pub fn patch_cursor_logs_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()
         (function() {
             var rawFn = __openusage_ctx.host.cursorLogs._queryRaw;
             __openusage_ctx.host.cursorLogs.queryDaily = function(opts) {
-                var result = rawFn(JSON.stringify(opts || {}));
-                try {
-                    var parsed = JSON.parse(result);
-                    if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
-                        return parsed;
-                    }
-                } catch (e) {}
-                return { status: "no_data", data: { daily: [] } };
-            };
-        })();
-        "#
-        .as_bytes(),
-    )
-}
-
-pub fn patch_claude_logs_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
-    ctx.eval::<(), _>(
-        r#"
-        (function() {
-            var rawFn = __openusage_ctx.host.claudeLogs._queryRaw;
-            __openusage_ctx.host.claudeLogs.queryDaily = function(opts) {
-                var result = rawFn(JSON.stringify(opts || {}));
-                try {
-                    var parsed = JSON.parse(result);
-                    if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
-                        return parsed;
-                    }
-                } catch (e) {}
-                return { status: "no_data", data: { daily: [] } };
-            };
-        })();
-        "#
-        .as_bytes(),
-    )
-}
-
-pub fn patch_codex_logs_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
-    ctx.eval::<(), _>(
-        r#"
-        (function() {
-            var rawFn = __openusage_ctx.host.codexLogs._queryRaw;
-            __openusage_ctx.host.codexLogs.queryDaily = function(opts) {
-                var result = rawFn(JSON.stringify(opts || {}));
-                try {
-                    var parsed = JSON.parse(result);
-                    if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
-                        return parsed;
-                    }
-                } catch (e) {}
-                return { status: "no_data", data: { daily: [] } };
-            };
-        })();
-        "#
-        .as_bytes(),
-    )
-}
-
-pub fn patch_antigravity_logs_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
-    ctx.eval::<(), _>(
-        r#"
-        (function() {
-            var rawFn = __openusage_ctx.host.antigravityLogs._queryRaw;
-            __openusage_ctx.host.antigravityLogs.queryDaily = function(opts) {
-                var result = rawFn(JSON.stringify(opts || {}));
-                try {
-                    var parsed = JSON.parse(result);
-                    if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
-                        return parsed;
-                    }
-                } catch (e) {}
-                return { status: "no_data", data: { daily: [] } };
-            };
-        })();
-        "#
-        .as_bytes(),
-    )
-}
-
-pub fn patch_grok_logs_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
-    ctx.eval::<(), _>(
-        r#"
-        (function() {
-            var rawFn = __openusage_ctx.host.grokLogs._queryRaw;
-            __openusage_ctx.host.grokLogs.queryDaily = function(opts) {
                 var result = rawFn(JSON.stringify(opts || {}));
                 try {
                     var parsed = JSON.parse(result);
@@ -4402,7 +3841,7 @@ abc
         entry.set_secret(b"c2VjcmV0LWtleQ==").unwrap();
         let read = read_windows_keyring_password(&service, Some("key"));
         entry.delete_credential().unwrap();
-        assert_eq!(read.as_deref(), Ok("c2VjcmV0LWtleQ=="));
+        assert_eq!(read.unwrap(), "c2VjcmV0LWtleQ==");
     }
 
     #[cfg(target_os = "windows")]
@@ -4410,8 +3849,9 @@ abc
     fn windows_keyring_miss_does_not_name_the_user() {
         let service = "QuotaBar Test Missing Credential";
         let error = read_windows_keyring_password(service, Some("Jane Doe")).unwrap_err();
-        assert!(error.contains(service), "{error}");
-        assert!(!error.contains("Jane"), "{error}");
+        assert!(error.missing);
+        assert!(error.message.contains(service), "{error}");
+        assert!(!error.message.contains("Jane"), "{error}");
     }
 
     #[test]
@@ -5007,29 +4447,6 @@ abc
     }
 
     #[test]
-    fn antigravity_logs_query_daily_returns_status() {
-        let home = tempfile::tempdir().expect("empty home");
-        let rt = Runtime::new().expect("runtime");
-        let ctx = Context::full(&rt).expect("context");
-        ctx.with(|ctx| {
-            let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", "test", None, &app_data, "0.0.0")
-                .expect("inject host api");
-            patch_antigravity_logs_wrapper(&ctx).expect("patch antigravity logs wrapper");
-            // An empty home: the test covers the bridge, not the history saved on this machine.
-            let query = format!(
-                "JSON.stringify(__openusage_ctx.host.antigravityLogs.queryDaily({}))",
-                serde_json::json!({ "homePath": home.path() })
-            );
-            let json: String = ctx.eval(query).expect("queryDaily");
-            let v: serde_json::Value = serde_json::from_str(&json).expect("json");
-            let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            assert!(status == "ok" || status == "no_data", "got {status}");
-            assert!(v.get("data").and_then(|d| d.get("daily")).and_then(|d| d.as_array()).is_some());
-        });
-    }
-
-    #[test]
     fn cursor_transcript_scope_rejects_only_additional_cursor_accounts() {
         assert!(cursor_transcript_logs_allowed("cursor", "cursor"));
         assert!(cursor_transcript_logs_allowed("cursor-nightly", "cursor-nightly"));
@@ -5054,48 +4471,6 @@ abc
                 let actual: serde_json::Value = serde_json::from_str(&raw).expect("JSON");
                 assert_eq!(actual, serde_json::json!({"status":"no_data", "data":{"daily":[]}}));
             }
-        });
-    }
-
-    #[test]
-    fn grok_logs_scope_preserves_base_and_unrelated_plugins() {
-        assert!(grok_logs_allowed("grok", "grok"));
-        assert!(!grok_logs_allowed("grok", "grok:work"));
-        assert!(grok_logs_allowed("test", "test"));
-        assert!(grok_logs_allowed("amp", "amp:work"));
-    }
-
-    #[test]
-    fn grok_logs_extra_query_returns_no_data() {
-        let rt = Runtime::new().expect("runtime");
-        let ctx = Context::full(&rt).expect("context");
-        ctx.with(|ctx| {
-            let host = Object::new(ctx.clone()).expect("host");
-            inject_grok_logs(&ctx, &host, ProbeDeadline::none(), grok_logs_allowed("grok", "grok:work")).expect("inject no-data host");
-            let logs: Object = host.get("grokLogs").expect("logs");
-            let query: Function = logs.get("_queryRaw").expect("query");
-            let raw: String = query.call(("{}",)).expect("query extra account");
-            let actual: serde_json::Value = serde_json::from_str(&raw).expect("JSON");
-            assert_eq!(actual, serde_json::json!({"status":"no_data", "data":{"daily":[]}}));
-        });
-    }
-
-    #[test]
-    fn grok_logs_query_daily_returns_status() {
-        let rt = Runtime::new().expect("runtime");
-        let ctx = Context::full(&rt).expect("context");
-        ctx.with(|ctx| {
-            let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", "test", None, &app_data, "0.0.0")
-                .expect("inject host api");
-            patch_grok_logs_wrapper(&ctx).expect("patch grok logs wrapper");
-            let json: String = ctx
-                .eval(r#"JSON.stringify(__openusage_ctx.host.grokLogs.queryDaily({}))"#)
-                .expect("queryDaily");
-            let v: serde_json::Value = serde_json::from_str(&json).expect("json");
-            let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            assert!(status == "ok" || status == "no_data", "got {status}");
-            assert!(v.get("data").and_then(|d| d.get("daily")).and_then(|d| d.as_array()).is_some());
         });
     }
 

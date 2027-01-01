@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "provider": "hermes",
+  "displayName": "Hermes",
+  "description": "A row one second past the five-minute future-tolerance limit is rejected as malformed accounting (2026-07-15T11:30:00Z plus 301 seconds).",
+  "categories": ["timestamp-boundary", "malformed"],
+  "now": 1784115000,
+  "homeEnv": "HERMES_HOME",
+  "inputs": [
+    {
+      "kind": "sqlite-sql",
+      "target": "state.db",
+      "sql": "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL NOT NULL, ended_at REAL, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0, api_call_count INTEGER DEFAULT 0, estimated_cost_usd REAL DEFAULT 0, billing_provider TEXT, billing_base_url TEXT); INSERT INTO sessions (id, model, started_at, ended_at, input_tokens, estimated_cost_usd) VALUES ('too-far-ahead', 'boundary/future', 1784115301, 1784115400, 300, 1.00);"
+    }
+  ],
+  "expected": "expected.json"
+}

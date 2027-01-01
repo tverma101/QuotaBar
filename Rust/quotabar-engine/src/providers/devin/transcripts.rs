@@ -164,12 +164,41 @@ impl DevinTranscriptUsageScanner {
         match &self.fixed {
             Some((t, db)) => Ok((t.clone(), db.clone())),
             None => {
-                let root = paths::xdg_data_home();
+                let platform = paths::Platform::current();
+                let home = paths::home();
+                let env = crate::host::env_var;
+                let xdg = env("XDG_DATA_HOME")
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .map(|value| paths::expand_home(&value))
+                    .unwrap_or_else(|| home.join(".local/share"));
+                let roots = if platform == paths::Platform::Windows {
+                    let roaming = paths::roaming_app_data_for(
+                        platform,
+                        &home,
+                        &env,
+                        paths::known_roaming_app_data().as_deref(),
+                    );
+                    let local = paths::local_app_data_for(
+                        platform,
+                        &home,
+                        &env,
+                        paths::known_local_app_data().as_deref(),
+                    );
+                    super::history_source::data_roots(
+                        Some(xdg.clone()),
+                        Some(roaming),
+                        Some(home.clone()),
+                        Some(local),
+                    )
+                } else {
+                    vec![xdg.clone()]
+                };
                 // Visit the normal root even when its sources disappeared. The scanner
                 // clears its session checkpoints on that path, so a later recreation
                 // cannot reuse a stale in-memory session fold.
-                let cli = super::history_source::locate_cli([root.clone()])?
-                    .unwrap_or_else(|| root.join("devin/cli"));
+                let cli = super::history_source::locate_cli(roots)?
+                    .unwrap_or_else(|| xdg.join("devin/cli"));
                 Ok((cli.join("transcripts"), Some(cli.join("sessions.db"))))
             }
         }

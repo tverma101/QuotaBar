@@ -54,6 +54,17 @@ impl AuthError {
     }
 }
 
+fn expand_for(home: &Path, raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if raw == "~" {
+        return home.to_path_buf();
+    }
+    match raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(raw),
+    }
+}
+
 /// Resolve OpenCode's data directory: `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode`, then
 /// `~/.local/share/opencode`.
 pub fn data_directory(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
@@ -61,15 +72,41 @@ pub fn data_directory(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Path
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
-        return paths::expand_home(&override_dir);
+        return expand_for(home, &override_dir);
     }
     if let Some(xdg) = env("XDG_DATA_HOME")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
-        return paths::expand_home(&xdg).join("opencode");
+        return expand_for(home, &xdg).join("opencode");
     }
     home.join(".local/share/opencode")
+}
+
+/// Directories searched for local history databases on one platform. Windows adds
+/// `%LOCALAPPDATA%\opencode` after the primary `~/.local/share/opencode` folder when neither
+/// `OPENCODE_DATA_DIR` nor `XDG_DATA_HOME` selects an explicit root. Credentials stay on the
+/// primary directory, matching the Windows plugin.
+pub fn history_roots_for(
+    platform: paths::Platform,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    known_local: Option<&Path>,
+) -> Vec<PathBuf> {
+    let primary = data_directory(home, env);
+    let explicit = env("OPENCODE_DATA_DIR")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+        || env("XDG_DATA_HOME")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+    if platform == paths::Platform::Windows && !explicit {
+        let local = paths::local_app_data_for(platform, home, env, known_local).join("opencode");
+        if local != primary {
+            return vec![primary, local];
+        }
+    }
+    vec![primary]
 }
 
 pub fn auth_file_path(data_directory: &Path) -> PathBuf {
@@ -311,6 +348,32 @@ fn database_has_hosted_usage(path: &Path, extra_providers: &[String]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_history_roots_add_local_app_data_only_without_an_override() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Users/dana");
+        let local = temp.path().join("Local");
+        let env = |_: &str| None;
+        assert_eq!(
+            history_roots_for(paths::Platform::Windows, &home, &env, Some(&local)),
+            vec![home.join(".local/share/opencode"), local.join("opencode"),]
+        );
+        let xdg = |name: &str| (name == "XDG_DATA_HOME").then(|| "/xdg/data".to_string());
+        assert_eq!(
+            history_roots_for(paths::Platform::Windows, &home, &xdg, Some(&local)),
+            vec![PathBuf::from("/xdg/data/opencode")]
+        );
+        let explicit = |name: &str| (name == "OPENCODE_DATA_DIR").then(|| "~/custom".to_string());
+        assert_eq!(
+            history_roots_for(paths::Platform::Windows, &home, &explicit, Some(&local)),
+            vec![home.join("custom")]
+        );
+        assert_eq!(
+            history_roots_for(paths::Platform::MacOs, &home, &env, None),
+            vec![home.join(".local/share/opencode")]
+        );
+    }
 
     #[test]
     fn reads_go_only_and_ignores_sibling_entries() {

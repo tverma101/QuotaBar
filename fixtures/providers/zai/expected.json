@@ -1,0 +1,16 @@
+{
+  "displayName": "Z.ai",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": "#EF4444",
+      "label": "Error",
+      "subtitle": null,
+      "text": "No Z.ai API key. Set ZAI_API_KEY or add it to ~/.config/quotabar/zai.json.",
+      "type": "badge"
+    }
+  ],
+  "plan": null,
+  "providerId": "zai",
+  "warning": null
+}

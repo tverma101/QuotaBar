@@ -6,7 +6,7 @@ pub mod mapper;
 #[cfg(test)]
 mod tests;
 
-use super::api_key::ApiKeySpec;
+use super::api_key::{self, ApiKeySpec};
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::context::RefreshContext;
 use crate::http::{self, HttpClient, HttpError, Request};
@@ -124,12 +124,22 @@ impl ProviderRuntime for OpenRouterProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
+        self.has_local_credentials_with_config(None)
+    }
+
+    fn has_local_credentials_with_config(&self, config: Option<&serde_json::Value>) -> bool {
+        if api_key::configured_key(config).is_some() {
+            return true;
+        }
+        if api_key::is_scoped_account(config) {
+            return false;
+        }
         self.effective_spec().has_key_or_unreadable_config()
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         let spec = self.effective_spec();
-        let api_key = match auth::load_for_refresh(&spec) {
+        let api_key = match auth::load_for_refresh_with_config(&spec, ctx.config.as_ref()) {
             Ok(key) => key,
             Err((msg, category)) => {
                 return ProviderSnapshot::error(&self.info, msg, category, ctx.now)

@@ -73,6 +73,21 @@ impl ApiKeySpec {
         !matches!(self.load_key_for_refresh(), Ok(None))
     }
 
+    /// Resolve a key for a provider account. A key supplied in the host config wins over every
+    /// local source. A saved or extra account never falls back to this computer's Vault/login.
+    pub fn load_key_for_refresh_with_config(
+        &self,
+        config: Option<&Value>,
+    ) -> Result<Option<String>, ReadKeyError> {
+        if let Some(key) = configured_key(config) {
+            return Ok(Some(key));
+        }
+        if is_scoped_account(config) {
+            return Ok(None);
+        }
+        self.load_key_for_refresh()
+    }
+
     pub fn key_status(&self) -> ApiKeyStatus {
         let has_config = self.key_from_config_file().is_some();
         let has_env = self.key_from_environment().is_some();
@@ -172,6 +187,83 @@ impl ApiKeySpec {
     }
 }
 
+/// A key supplied by the host for one account (the Windows account bridge stores pasted keys in
+/// the account context rather than in a config file). Returns the trimmed value when usable.
+pub fn configured_key(config: Option<&Value>) -> Option<String> {
+    let map = config?.as_object()?;
+    let string = |object: &serde_json::Map<String, Value>, fields: &[&str]| {
+        fields.iter().find_map(|field| {
+            object
+                .get(*field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+    };
+    if let Some(key) = string(
+        map,
+        &[
+            "apiKey",
+            "effectiveAccessToken",
+            "accessToken",
+            "sessionKey",
+        ],
+    ) {
+        return Some(key);
+    }
+    map.get("credential")
+        .and_then(Value::as_object)
+        .and_then(|credential| {
+            string(
+                credential,
+                &["apiKey", "api_key", "key", "accessToken", "sessionKey"],
+            )
+        })
+}
+
+/// Whether the host config describes an account that must not borrow this computer's local login:
+/// an extra account (`providerID` differs from `baseProviderID`) or a saved credential row.
+pub fn is_scoped_account(config: Option<&Value>) -> bool {
+    let Some(map) = config.and_then(Value::as_object) else {
+        return false;
+    };
+    let field = |name: &str| {
+        map.get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let extra = match (
+        field("providerID").or_else(|| field("cardID")),
+        field("baseProviderID"),
+    ) {
+        (Some(instance), Some(base)) => instance != base,
+        _ => false,
+    };
+    extra || field("credentialSource") == Some("saved")
+}
+
+/// Whether the host config describes an extra account (it has its own saved credential only).
+pub fn is_extra_account(config: Option<&Value>) -> bool {
+    let Some(map) = config.and_then(Value::as_object) else {
+        return false;
+    };
+    let field = |name: &str| {
+        map.get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    match (
+        field("providerID").or_else(|| field("cardID")),
+        field("baseProviderID"),
+    ) {
+        (Some(instance), Some(base)) => instance != base,
+        _ => false,
+    }
+}
+
 /// Accept `{"apiKey": ...}` / `{"api_key": ...}` / `{"key": ...}`, or plain text without `{`.
 pub fn key_from_config_text(text: &str) -> Option<String> {
     if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) {
@@ -229,6 +321,110 @@ fn dispatch_for_spec(spec: &ApiKeySpec, action: &str, key: Option<&str>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_config_keys_win_and_scoped_accounts_fail_closed() {
+        let saved = json!({
+            "providerID": "openrouter:work",
+            "baseProviderID": "openrouter",
+            "credentialSource": "saved",
+            "apiKey": "  sk-or-saved  ",
+            "credential": { "accessToken": "sk-or-credential" }
+        });
+        assert_eq!(configured_key(Some(&saved)).as_deref(), Some("sk-or-saved"));
+        assert!(is_scoped_account(Some(&saved)));
+        assert!(is_extra_account(Some(&saved)));
+
+        let credential_only = json!({
+            "providerID": "zai:work",
+            "baseProviderID": "zai",
+            "credential": { "sessionKey": " zai-session " }
+        });
+        assert_eq!(
+            configured_key(Some(&credential_only)).as_deref(),
+            Some("zai-session")
+        );
+
+        let local_base = json!({
+            "providerID": "openrouter",
+            "baseProviderID": "openrouter",
+            "credentialSource": "local"
+        });
+        assert_eq!(configured_key(Some(&local_base)), None);
+        assert!(!is_scoped_account(Some(&local_base)));
+        assert!(!is_extra_account(Some(&local_base)));
+
+        let cleared_base = json!({
+            "providerID": "openrouter",
+            "baseProviderID": "openrouter",
+            "credentialSource": "saved",
+            "credential": {}
+        });
+        assert_eq!(configured_key(Some(&cleared_base)), None);
+        assert!(is_scoped_account(Some(&cleared_base)));
+        assert!(!is_extra_account(Some(&cleared_base)));
+
+        let blank_key = json!({ "apiKey": "   ", "credential": { "accessToken": "" } });
+        assert_eq!(configured_key(Some(&blank_key)), None);
+        assert_eq!(configured_key(None), None);
+        assert!(!is_scoped_account(None));
+    }
+
+    #[test]
+    fn refresh_with_config_prefers_saved_key_and_blocks_extra_account_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().join("primary.json");
+        std::fs::write(&primary, r#"{"apiKey":"local-file-key"}"#).unwrap();
+        let spec = ApiKeySpec {
+            provider_id: "openrouter",
+            config_paths: vec![primary],
+            env_names: &[],
+            missing_key_error: "missing",
+            save_failed_error: "save",
+            delete_failed_error: "delete",
+        };
+        let saved = json!({
+            "providerID": "openrouter:work",
+            "baseProviderID": "openrouter",
+            "credentialSource": "saved",
+            "apiKey": "saved-key"
+        });
+        assert_eq!(
+            spec.load_key_for_refresh_with_config(Some(&saved))
+                .unwrap()
+                .as_deref(),
+            Some("saved-key")
+        );
+
+        let extra_without_key = json!({
+            "providerID": "openrouter:work",
+            "baseProviderID": "openrouter",
+            "credentialSource": "local"
+        });
+        assert_eq!(
+            spec.load_key_for_refresh_with_config(Some(&extra_without_key))
+                .unwrap(),
+            None
+        );
+
+        let local_base = json!({
+            "providerID": "openrouter",
+            "baseProviderID": "openrouter",
+            "credentialSource": "local"
+        });
+        assert_eq!(
+            spec.load_key_for_refresh_with_config(Some(&local_base))
+                .unwrap()
+                .as_deref(),
+            Some("local-file-key")
+        );
+        assert_eq!(
+            spec.load_key_for_refresh_with_config(None)
+                .unwrap()
+                .as_deref(),
+            Some("local-file-key")
+        );
+    }
 
     #[test]
     fn parses_json_and_plain_text_keys() {

@@ -63,18 +63,29 @@ struct CodexConfig {
     allows_keychain_fallback: bool,
     allows_unattributed_pi_usage: bool,
     shared_attribution: Option<SharedAttribution>,
+    base_provider_id: Option<String>,
+    provider_id: Option<String>,
+    saved_access_token: Option<String>,
+    saved_refresh_token: Option<String>,
+    saved_session_key: bool,
 }
 
 impl CodexConfig {
     fn from_value(value: Option<&Value>) -> Self {
         let map = value.and_then(Value::as_object);
-        let string = |key: &str| {
-            map.and_then(|m| m.get(key))
+        let nested = map
+            .and_then(|m| m.get("credential"))
+            .and_then(Value::as_object);
+        let string_in = |object: Option<&serde_json::Map<String, Value>>, key: &str| {
+            object
+                .and_then(|m| m.get(key))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .map(str::to_string)
         };
+        let string = |key: &str| string_in(map, key);
+        let credential_string = |key: &str| string_in(map, key).or_else(|| string_in(nested, key));
         let strings = |key: &str| {
             map.and_then(|m| m.get(key))
                 .and_then(Value::as_array)
@@ -92,8 +103,14 @@ impl CodexConfig {
                 .and_then(Value::as_bool)
                 .unwrap_or(default)
         };
+        let provider_id = string("providerID");
+        let saved_access_field = credential_string("accessToken");
+        let saved_session_field = credential_string("sessionKey");
+        let saved_session_key = saved_access_field.is_none() && saved_session_field.is_some();
+        let saved_access_token = saved_access_field.or(saved_session_field);
+        let saved_refresh_token = credential_string("refreshToken");
         CodexConfig {
-            card_id: string("cardID").or_else(|| string("providerID")),
+            card_id: string("cardID").or_else(|| provider_id.clone()),
             display_name: string("displayName"),
             expected_identity_key: string("expectedIdentityKey"),
             initial_account_identity_key: string("initialAccountIdentityKey"),
@@ -105,6 +122,11 @@ impl CodexConfig {
             allows_keychain_fallback: flag("allowsKeychainFallback", true),
             allows_unattributed_pi_usage: flag("allowsUnattributedPiUsage", true),
             shared_attribution: shared_attribution(map),
+            base_provider_id: string("baseProviderID"),
+            provider_id,
+            saved_access_token,
+            saved_refresh_token,
+            saved_session_key,
         }
     }
 
@@ -114,6 +136,24 @@ impl CodexConfig {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(str::to_lowercase)
+    }
+
+    fn has_saved_credential(&self) -> bool {
+        self.saved_access_token.is_some() || self.saved_refresh_token.is_some()
+    }
+
+    /// An extra account with its own instance ID must never use the machine's default login.
+    fn is_isolated_account(&self) -> bool {
+        matches!(
+            (&self.base_provider_id, &self.provider_id),
+            (Some(base), Some(provider)) if base != provider
+        )
+    }
+
+    fn has_registered_home(&self) -> bool {
+        !self.candidate_auth_homes.is_empty()
+            || !self.keychain_auth_homes.is_empty()
+            || !self.log_homes.is_empty()
     }
 }
 
@@ -197,6 +237,12 @@ impl CodexProvider {
             config.additional_auth_homes.clone(),
         )
         .with_keychain_auth_homes(&config.keychain_auth_homes)
+        .with_saved_credential(
+            config.saved_access_token.clone(),
+            config.saved_refresh_token.clone(),
+        )
+        .with_saved_session_key(config.saved_session_key)
+        .with_isolated_account(config.is_isolated_account())
     }
 
     fn log_homes(&self, config: &CodexConfig) -> Vec<PathBuf> {
@@ -230,9 +276,16 @@ impl CodexProvider {
             .iter()
             .map(|h| paths::expand_home(h))
             .collect();
+        // An isolated saved account without its own log homes must not read this PC's shared
+        // ~/.codex history. A registered home supplies logHomes and keeps its own history.
+        let homes = if config.is_isolated_account() && config.log_homes.is_empty() {
+            Vec::new()
+        } else {
+            self.log_homes(config)
+        };
         CodexSessionScanner::new(
             self.home.clone(),
-            self.log_homes(config),
+            homes,
             peers,
             config.shared_attribution.clone(),
         )
@@ -266,6 +319,12 @@ impl CodexProvider {
     }
 
     fn has_credentials(&self, config: &CodexConfig) -> bool {
+        if config.has_saved_credential() {
+            return config.saved_access_token.is_some();
+        }
+        if config.is_isolated_account() && !config.has_registered_home() {
+            return false;
+        }
         let auth = self.auth_store(config);
         let file_candidates = match auth.load_auth_candidates() {
             Ok(candidates) => candidates,
@@ -300,6 +359,17 @@ impl CodexProvider {
 
     fn refresh_with_config(&self, ctx: &RefreshContext, config: CodexConfig) -> ProviderSnapshot {
         let info = self.info_for(&config);
+        if config.is_isolated_account()
+            && !config.has_saved_credential()
+            && !config.has_registered_home()
+        {
+            return ProviderSnapshot::error(
+                &info,
+                CodexAuthError::NotLoggedIn.message(),
+                ErrorCategory::NotLoggedIn,
+                ctx.now,
+            );
+        }
         if ctx.scope.suppresses_live_quota() {
             let mut lines = Vec::new();
             let history = if let Some(identity) = self.resolved_identity(&info, &config) {
@@ -341,7 +411,9 @@ impl CodexProvider {
             }
         }
 
-        if allow_default_keychain || !config.keychain_auth_homes.is_empty() {
+        let may_use_keychain =
+            !config.is_isolated_account() || !config.keychain_auth_homes.is_empty();
+        if may_use_keychain && (allow_default_keychain || !config.keychain_auth_homes.is_empty()) {
             match auth.load_allowed_keychain_auth(Some(ctx), allow_default_keychain) {
                 Ok(Some(candidate)) if auth.matches_expected_account(&candidate.auth) => {
                     match self.probe(ctx, &info, &config, &auth, candidate) {
@@ -453,8 +525,33 @@ impl CodexProvider {
         } else {
             None
         };
+        let data_account_id = serde_json::from_slice::<Value>(&response.body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("account_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_lowercase)
+            });
         let mut mapped = map_usage_response(&response, reset_credits.as_ref(), ctx.now)
             .map_err(ProbeFailure::Usage)?;
+        if ctx.identity_probe {
+            let state_identity = CodexAuthStore::account_identity(&state.auth);
+            let identity = match (state_identity, data_account_id) {
+                (Some(state_id), Some(data_id)) if state_id.eq_ignore_ascii_case(&data_id) => {
+                    Some(state_id)
+                }
+                (Some(_), Some(_)) => None,
+                (Some(state_id), None) => Some(state_id),
+                (None, Some(data_id)) => Some(data_id),
+                (None, None) => None,
+            };
+            if let Some(identity) = identity {
+                ctx.set_observed_identity_key(identity);
+            }
+        }
 
         #[cfg(all(target_os = "macos", not(test)))]
         if !ctx.is_cancelled() {
@@ -543,6 +640,7 @@ impl CodexProvider {
         let candidate = match &state.source {
             CodexAuthSource::File(path) => auth.load_auth(path)?,
             CodexAuthSource::Keychain(account) => auth.load_keychain_account(account, None)?,
+            CodexAuthSource::ProviderAccount => Some(state.clone()),
         };
         Ok(candidate.filter(|candidate| auth.matches_expected_account(&candidate.auth)))
     }
@@ -577,7 +675,7 @@ impl CodexProvider {
         if !auth.matches_expected_account(&refreshed.auth) {
             return Err(ProbeFailure::Auth(CodexAuthError::TokenConflict));
         }
-        match auth.save(&refreshed, &original) {
+        match auth.save(ctx, &refreshed, &original) {
             Ok(()) => {}
             Err(
                 CodexAuthError::TokenConflict
@@ -605,6 +703,9 @@ impl CodexProvider {
         account_identity: Option<&str>,
     ) -> Option<ProviderUsageHistory> {
         if ctx.is_cancelled() {
+            return None;
+        }
+        if config.is_isolated_account() && config.log_homes.is_empty() {
             return None;
         }
         let pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
@@ -969,6 +1070,11 @@ mod tests {
             allows_keychain_fallback: false,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            base_provider_id: None,
+            provider_id: None,
+            saved_access_token: None,
+            saved_refresh_token: None,
+            saved_session_key: false,
         };
         let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
         ctx.now = 1_800_000_000.0;
@@ -1059,6 +1165,11 @@ mod tests {
             allows_keychain_fallback: false,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            base_provider_id: None,
+            provider_id: None,
+            saved_access_token: None,
+            saved_refresh_token: None,
+            saved_session_key: false,
         };
         let ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
         let snapshot = provider.refresh_with_config(&ctx, config);
@@ -1145,6 +1256,11 @@ mod tests {
             allows_keychain_fallback: true,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            base_provider_id: None,
+            provider_id: None,
+            saved_access_token: None,
+            saved_refresh_token: None,
+            saved_session_key: false,
         };
 
         crate::host::with_test_host(host.clone(), || {
@@ -1256,6 +1372,11 @@ mod tests {
             allows_keychain_fallback: false,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            base_provider_id: None,
+            provider_id: None,
+            saved_access_token: None,
+            saved_refresh_token: None,
+            saved_session_key: false,
         };
         let info = provider.info_for(&config);
         let mut ctx = RefreshContext::new(crate::context::Scope::Full);
@@ -1315,5 +1436,227 @@ mod tests {
             172
         );
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    fn usage_ok_body() -> String {
+        json!({
+            "plan_type": "plus",
+            "rate_limit": {
+                "primary_window": {
+                    "used_percent": 6,
+                    "reset_at": 1_900_000_000,
+                    "limit_window_seconds": 18000
+                },
+                "secondary_window": {
+                    "used_percent": 24,
+                    "reset_at": 1_900_400_000,
+                    "limit_window_seconds": 604800
+                }
+            }
+        })
+        .to_string()
+    }
+
+    fn saved_account_config(access: &str, refresh: &str) -> Value {
+        json!({
+            "providerID": "codex:work",
+            "baseProviderID": "codex",
+            "cardID": "codex:work",
+            "credentialSource": "saved",
+            "allowsKeychainFallback": false,
+            "credential": {
+                "accessToken": access,
+                "refreshToken": refresh
+            }
+        })
+    }
+
+    #[test]
+    fn saved_access_token_authenticates_without_local_login() {
+        let home = tempfile::tempdir().unwrap();
+        let http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(200, &usage_ok_body()).unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":0}"#).unwrap()),
+        ]);
+        let provider = CodexProvider::new(http.clone(), home.path().to_path_buf());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
+        ctx.config = Some(saved_account_config("saved-access", "saved-refresh"));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None, "{:?}", snapshot.lines);
+        assert!(!snapshot.lines.is_empty());
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests[0].url, client::USAGE_URL);
+        assert_eq!(
+            requests[0]
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer saved-access")
+        );
+    }
+
+    #[test]
+    fn saved_refresh_token_rotates_without_writing_local_auth() {
+        let home = tempfile::tempdir().unwrap();
+        let local_auth = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(local_auth.parent().unwrap()).unwrap();
+        let local_text = r#"{"tokens":{"access_token":"local-token"}}"#;
+        std::fs::write(&local_auth, local_text).unwrap();
+        let http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(401, "{}").unwrap()),
+            Ok(http::mock::MockClient::json(
+                200,
+                r#"{"access_token":"rotated-access","refresh_token":"rotated-refresh"}"#,
+            )
+            .unwrap()),
+            Ok(http::mock::MockClient::json(200, &usage_ok_body()).unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":0}"#).unwrap()),
+        ]);
+        let provider = CodexProvider::new(http.clone(), home.path().to_path_buf());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
+        ctx.config = Some(saved_account_config("stale-access", "saved-refresh"));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None, "{:?}", snapshot.lines);
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests[1].url, client::REFRESH_URL);
+        let body = String::from_utf8(requests[1].body.clone().unwrap()).unwrap();
+        assert!(body.contains("saved-refresh"), "{body}");
+        assert_eq!(
+            requests[2]
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer rotated-access")
+        );
+        assert_eq!(std::fs::read_to_string(&local_auth).unwrap(), local_text);
+    }
+
+    #[test]
+    fn isolated_account_without_saved_credential_fails_closed() {
+        let home = tempfile::tempdir().unwrap();
+        let http = http::mock::MockClient::new(Vec::new());
+        let provider = CodexProvider::new(http.clone(), home.path().to_path_buf());
+        let ctx = RefreshContext {
+            config: Some(json!({
+                "providerID": "codex:work",
+                "baseProviderID": "codex",
+                "cardID": "codex:work",
+                "credentialSource": "local",
+                "allowsKeychainFallback": false
+            })),
+            ..RefreshContext::new(crate::context::Scope::Full)
+        };
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+        assert!(http.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn isolated_saved_account_does_not_read_shared_local_history() {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join(".codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("rollout-shared.jsonl"),
+            "{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"event_msg\"}\n",
+        )
+        .unwrap();
+        let http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(200, &usage_ok_body()).unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":0}"#).unwrap()),
+        ]);
+        let provider = CodexProvider::new(http, home.path().to_path_buf());
+        let mut ctx = RefreshContext::new(crate::context::Scope::Full);
+        ctx.now = 1_800_000_000.0;
+        ctx.skip_model_catalog_refresh = true;
+        ctx.config = Some(saved_account_config("saved-access", "saved-refresh"));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None);
+        assert!(snapshot.usage_history.is_none());
+    }
+
+    #[test]
+    fn registered_codex_home_without_saved_credential_still_reads_its_own_auth() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("auth.json"),
+            r#"{"tokens":{"access_token":"registered-token","account_id":"ACCT-WORK"}}"#,
+        )
+        .unwrap();
+        let path = home.path().to_string_lossy().to_string();
+        let http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(200, &usage_ok_body()).unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":0}"#).unwrap()),
+        ]);
+        let provider = CodexProvider::new(http.clone(), home.path().to_path_buf());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
+        ctx.config = Some(json!({
+            "providerID": "codex:work",
+            "baseProviderID": "codex",
+            "credentialSource": "local",
+            "expectedIdentityKey": "acct-work",
+            "candidateAuthHomes": [path],
+            "keychainAuthHomes": [path],
+            "logHomes": [path],
+            "allowsKeychainFallback": false
+        }));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None, "{:?}", snapshot.lines);
+        assert_eq!(
+            http.requests.lock().unwrap()[0]
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer registered-token")
+        );
+    }
+
+    #[test]
+    fn identity_probe_publishes_the_verified_codex_account() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("auth.json"),
+            r#"{"tokens":{"access_token":"registered-token","account_id":"ACCT-WORK"}}"#,
+        )
+        .unwrap();
+        let path = home.path().to_string_lossy().to_string();
+        let http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(200, &usage_ok_body()).unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":0}"#).unwrap()),
+        ]);
+        let provider = CodexProvider::new(http, home.path().to_path_buf());
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
+        ctx.identity_probe = true;
+        ctx.config = Some(json!({
+            "providerID": "codex:work",
+            "baseProviderID": "codex",
+            "credentialSource": "local",
+            "expectedIdentityKey": "acct-work",
+            "candidateAuthHomes": [path],
+            "keychainAuthHomes": [path],
+            "logHomes": [path],
+            "allowsKeychainFallback": false
+        }));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, None, "{:?}", snapshot.lines);
+        assert_eq!(ctx.observed_identity_key().as_deref(), Some("acct-work"));
+    }
+
+    #[test]
+    fn cleared_base_credential_uses_local_login_path() {
+        let config = CodexConfig::from_value(Some(&json!({
+            "providerID": "codex",
+            "baseProviderID": "codex",
+            "credentialSource": "local"
+        })));
+        assert!(!config.has_saved_credential());
+        assert!(!config.is_isolated_account());
     }
 }

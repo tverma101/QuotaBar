@@ -52,6 +52,13 @@ fi
 exit 0
 """,
         )
+        self.write_executable(
+            self.root / "script" / "check_provider_fixtures.sh",
+            """#!/usr/bin/env bash
+[[ "${FAKE_FAIL:-}" == fixtures ]] && exit 1
+exit 0
+""",
+        )
         self.bin_dir = self.root / "bin"
         self.bin_dir.mkdir()
         self.write_executable(
@@ -146,8 +153,9 @@ exit 0
         self.prepare_fake_toolchain()
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("8 passed, 0 failed", result.stdout)
+        self.assertIn("9 passed, 0 failed", result.stdout)
         self.assertIn("PASS  Public engine tests", result.stdout)
+        self.assertIn("PASS  Shared provider fixtures", result.stdout)
         self.assertIn("PASS  Swift rejects private access", result.stdout)
         self.assertIn("PASS  Rust rejects private access", result.stdout)
         self.assertIn("[public-engine] fake public engine tests output", result.stdout)
@@ -157,7 +165,7 @@ exit 0
         self.prepare_fake_toolchain()
         result = self.run_script(parallel="0")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("8 passed, 0 failed", result.stdout)
+        self.assertIn("9 passed, 0 failed", result.stdout)
         public_output = result.stdout.index("fake public engine tests output")
         private_header = result.stdout.index("==> Public build scripts reject private access")
         self.assertLess(public_output, private_header)
@@ -173,7 +181,7 @@ exit 0
         self.prepare_fake_toolchain()
         result = self.run_script(fail="public")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("7 passed, 1 failed", result.stdout)
+        self.assertIn("8 passed, 1 failed", result.stdout)
         self.assertIn("FAIL  Public engine tests", result.stderr)
         self.assertIn("PASS  Rust rejects private access", result.stdout)
 
@@ -182,7 +190,7 @@ exit 0
         for fail, stage in [("rust-gate", "Rust"), ("swift-gate", "Swift"), ("manifest-gate", "SwiftPM manifest")]:
             result = self.run_script(fail=fail)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn("7 passed, 1 failed", result.stdout)
+            self.assertIn("8 passed, 1 failed", result.stdout)
             self.assertIn(f"FAIL  {stage} rejects private access", result.stderr)
             self.assertIn("PASS  Artifact scanner detects forbidden transport fixture", result.stdout)
 

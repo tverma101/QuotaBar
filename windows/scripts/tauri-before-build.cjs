@@ -3,7 +3,7 @@ const { bundlePlugins } = require("../copy-bundled.cjs");
 const { runFrontendBuild, runStep } = require("./build-frontend.cjs");
 
 async function main() {
-  // Sync plugins first (~15 ms) so cursor-nightly/plugin.js is settled before quotabar-cli's build.rs reads plugins/.
+  // Sync plugins first (~15 ms) before quotabar-cli's build.rs reads plugins/.
   bundlePlugins();
   // Frontend typecheck/bundle and the Rust CLI sidecar are completely independent.
   await Promise.all([

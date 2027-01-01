@@ -1,4 +1,4 @@
-use super::auth::{token_expires_at, GrokAuthError, GrokAuthStore};
+use super::auth::{auth_path_for, token_expires_at, GrokAuthError, GrokAuthStore};
 use super::client::{CREDITS_CONFIG_URL, REFRESH_URL, SETTINGS_URL, TOKEN_AUTH_HEADER};
 use super::logs::{
     aggregate, dedup, estimate_calls, parse_line, reset_estimate_calls, GrokLogUsageScanner,
@@ -14,7 +14,17 @@ use crate::pricing::{ModelPricing, ModelRates, PricingCatalog, PricingSupplement
 use crate::scan::IncrementalScanner;
 use crate::time;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+#[test]
+fn auth_path_uses_the_configured_profile_home() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        auth_path_for(home.path()),
+        home.path().join(".grok/auth.json")
+    );
+}
 
 fn b64url(s: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -641,4 +651,268 @@ fn each_entry_is_priced_once_per_fold() {
         "exactly one price resolution per entry"
     );
     assert!(scan.series.daily[0].cost_usd.is_some());
+}
+
+#[test]
+fn saved_grok_token_wins_and_skips_local_login_and_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth_path = dir.path().join("auth.json");
+    std::fs::write(
+        &auth_path,
+        serde_json::to_vec(&json!({
+            "https://auth.x.ai::client": {
+                "key": "local-token",
+                "expires_at": "2030-01-01T00:00:00.000Z"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let sess = dir.path().join(".grok/sessions/proj");
+    std::fs::create_dir_all(&sess).unwrap();
+    std::fs::write(
+        sess.join("updates.jsonl"),
+        completed_turn(
+            "2026-06-10T10:00:00.000Z",
+            "grok-4.5-build",
+            1000,
+            0,
+            0,
+            100,
+            Some(1_000_000_000),
+            Some("saved-local-history"),
+        ),
+    )
+    .unwrap();
+    let client = Arc::new(MockClient::new(move |req: &Request| {
+        if req.url == CREDITS_CONFIG_URL {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some("Bearer saved-token")
+            );
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: credits_body(
+                    Some(42.0),
+                    Some(1000.0),
+                    "2026-06-15T00:00:00Z",
+                    "2026-06-22T00:00:00Z",
+                ),
+            })
+        } else if req.url == SETTINGS_URL {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: br#"{"subscription_tier_display":"SuperGrok"}"#.to_vec(),
+            })
+        } else {
+            Err(HttpError::Transport("unexpected".into()))
+        }
+    }));
+    let scanner = GrokLogUsageScanner::new(dir.path().to_path_buf(), Arc::new(|_| None), None);
+    let provider = GrokProvider::new(GrokAuthStore::at(auth_path), client, scanner);
+    let mut context = RefreshContext::new(Scope::Full);
+    context.now = time::parse_iso8601("2026-06-18T12:00:00Z").unwrap();
+    context.config = Some(json!({
+        "providerID": "grok",
+        "baseProviderID": "grok",
+        "cardID": "grok",
+        "credentialSource": "saved",
+        "accessToken": "saved-token",
+        "expiresAt": 1_900_000_000_000i64,
+    }));
+    assert!(provider.has_local_credentials_with_config(context.config.as_ref()));
+    let snap = provider.refresh(&context);
+    assert_eq!(snap.error_category, None, "{:?}", snap.lines);
+    assert_eq!(snap.plan.as_deref(), Some("SuperGrok"));
+    assert!(
+        snap.usage_history.is_none(),
+        "a saved account must not receive the machine CLI login's local session history"
+    );
+}
+
+#[test]
+fn extra_grok_account_without_saved_credential_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth_path = dir.path().join("auth.json");
+    std::fs::write(
+        &auth_path,
+        serde_json::to_vec(&json!({
+            "https://auth.x.ai::client": {
+                "key": "local-token",
+                "expires_at": "2030-01-01T00:00:00.000Z"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let client = Arc::new(MockClient::new(|_: &Request| {
+        panic!("extra Grok account must not use the local CLI login")
+    }));
+    let scanner = GrokLogUsageScanner::new(dir.path().to_path_buf(), Arc::new(|_| None), None);
+    let provider = GrokProvider::new(GrokAuthStore::at(auth_path), client, scanner);
+    let mut context = RefreshContext::new(Scope::Full);
+    context.now = time::parse_iso8601("2026-06-18T12:00:00Z").unwrap();
+    context.config = Some(json!({
+        "providerID": "grok:work",
+        "baseProviderID": "grok",
+        "cardID": "grok:work",
+        "credentialSource": "local",
+        "displayName": "Grok (Work)",
+    }));
+    assert!(!provider.has_local_credentials_with_config(context.config.as_ref()));
+    let snap = provider.refresh(&context);
+    assert_eq!(snap.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert!(
+        matches!(
+            snap.lines.first(),
+            Some(MetricLine::Badge { label, text, .. })
+                if label == "Error" && text == auth::SAVED_CREDENTIAL_MISSING_MSG
+        ),
+        "{:?}",
+        snap.lines
+    );
+}
+
+#[test]
+fn saved_grok_refresh_rotates_in_memory_without_touching_local_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth_path = dir.path().join("auth.json");
+    let local_auth = serde_json::to_vec(&json!({
+        "https://auth.x.ai::client": {
+            "key": "local-token",
+            "refresh_token": "local-rt",
+            "expires_at": "2030-01-01T00:00:00.000Z"
+        }
+    }))
+    .unwrap();
+    std::fs::write(&auth_path, &local_auth).unwrap();
+    let expired = make_jwt(0);
+    let renewed = make_jwt(1_900_000_000);
+    let renewed_c = renewed.clone();
+    let client = Arc::new(MockClient::new(move |req: &Request| {
+        if req.url == REFRESH_URL {
+            let body = String::from_utf8(req.body.clone().unwrap()).unwrap();
+            assert!(body.contains("refresh_token=saved-rt"), "{body}");
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::to_vec(&json!({
+                    "access_token": renewed_c,
+                    "refresh_token": "saved-rt-2",
+                    "expires_in": 3600,
+                }))
+                .unwrap(),
+            })
+        } else if req.url == CREDITS_CONFIG_URL {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some(format!("Bearer {renewed_c}").as_str())
+            );
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: credits_body(
+                    Some(12.0),
+                    None,
+                    "2026-06-15T00:00:00Z",
+                    "2026-06-22T00:00:00Z",
+                ),
+            })
+        } else if req.url == SETTINGS_URL {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: br#"{"subscription_tier_display":"SuperGrok"}"#.to_vec(),
+            })
+        } else {
+            Err(HttpError::Transport("unexpected".into()))
+        }
+    }));
+    let scanner = GrokLogUsageScanner::new(dir.path().to_path_buf(), Arc::new(|_| None), None);
+    let provider = GrokProvider::new(GrokAuthStore::at(auth_path.clone()), client, scanner);
+    let mut context = RefreshContext::new(Scope::PanelMeters);
+    context.now = time::parse_iso8601("2026-06-18T12:00:00Z").unwrap();
+    context.config = Some(json!({
+        "providerID": "grok",
+        "baseProviderID": "grok",
+        "cardID": "grok",
+        "credentialSource": "saved",
+        "accessToken": expired,
+        "refreshToken": "saved-rt",
+    }));
+    let snap = provider.refresh(&context);
+    assert_eq!(snap.error_category, None, "{:?}", snap.lines);
+    assert_eq!(snap.plan.as_deref(), Some("SuperGrok"));
+    assert_eq!(
+        std::fs::read(&auth_path).unwrap(),
+        local_auth,
+        "a saved refresh must not overwrite the local Grok CLI auth file"
+    );
+}
+
+#[test]
+fn cleared_base_grok_credential_uses_local_login_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth_path = dir.path().join("auth.json");
+    std::fs::write(
+        &auth_path,
+        serde_json::to_vec(&json!({
+            "https://auth.x.ai::client": {
+                "key": "local-token",
+                "expires_at": "2030-01-01T00:00:00.000Z"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let client = Arc::new(MockClient::new(|req: &Request| {
+        if req.url == CREDITS_CONFIG_URL {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some("Bearer local-token")
+            );
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: credits_body(
+                    Some(12.0),
+                    None,
+                    "2026-06-15T00:00:00Z",
+                    "2026-06-22T00:00:00Z",
+                ),
+            })
+        } else if req.url == SETTINGS_URL {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: br#"{"subscription_tier_display":"SuperGrok"}"#.to_vec(),
+            })
+        } else {
+            Err(HttpError::Transport("unexpected".into()))
+        }
+    }));
+    let scanner = GrokLogUsageScanner::new(dir.path().to_path_buf(), Arc::new(|_| None), None);
+    let provider = GrokProvider::new(GrokAuthStore::at(auth_path), client, scanner);
+    let mut context = RefreshContext::new(Scope::PanelMeters);
+    context.now = time::parse_iso8601("2026-06-18T12:00:00Z").unwrap();
+    context.config = Some(json!({
+        "providerID": "grok",
+        "baseProviderID": "grok",
+        "cardID": "grok",
+        "credentialSource": "local",
+    }));
+    let snap = provider.refresh(&context);
+    assert_eq!(snap.error_category, None, "{:?}", snap.lines);
+    assert_eq!(snap.plan.as_deref(), Some("SuperGrok"));
 }

@@ -173,6 +173,9 @@ require_contract(windows_native_job["needs"] == "route" && windows_native_job["i
                  windows_native_job["timeout-minutes"] == windows_job["timeout-minutes"] &&
                  windows_native_runs.include?("cargo test --locked --release -p quotabar-core -p quotabar-cli"),
                  "Windows CLI and provider runtime tests must run beside the installer build")
+shared_fixture_command = "cargo test --locked --release -p quotabar-core --test provider_fixtures --test engine_bridge_fixture"
+require_contract(windows_native_runs.include?(shared_fixture_command),
+                 "Windows native job must run the shared provider fixture gate")
 native_checkout = windows_native_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
 require_contract(native_checkout && native_checkout.dig("with", "persist-credentials") == false,
                  "Windows native checkout must disable credential persistence")
@@ -253,6 +256,8 @@ require_contract(cli_test && cli_test["working-directory"] == "windows",
                  "Linux CLI job must run the same native CLI and provider runtime tests as Windows CI in windows")
 require_contract(linux_runs.any? { |run| run.strip == "cargo test --locked --release --workspace --manifest-path Rust/Cargo.toml" },
                  "Linux CLI job must run the full Rust workspace suite")
+require_contract(linux_runs.any? { |run| run.strip == "cargo test --locked --release -p quotabar-core --test provider_fixtures --test engine_bridge_fixture" },
+                 "Linux CLI job must run the shared provider fixture gate")
 %w[push pull_request].each do |event|
   require_contract(linux_events.dig(event, "branches")&.include?("main"), "Linux #{event} must check main")
   %w[paths paths-ignore].each do |filter|

@@ -19,9 +19,12 @@ use crate::accounting::{
 };
 use crate::context::RefreshContext;
 use crate::host;
-use crate::model::{MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory};
+use crate::model::{
+    ErrorCategory, MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
+};
 use crate::pricing::{self, ModelPricing};
 use crate::qlog;
+use serde_json::Value;
 use std::sync::Arc;
 
 pub const ID: &str = "antigravity";
@@ -37,6 +40,8 @@ const HISTORY_PARTIAL_WARNING: &str =
     "Some Antigravity history could not be dated or counted. Visible totals are lower bounds.";
 const HISTORY_FAILED_WARNING: &str =
     "Some Antigravity conversation stores could not be fully read. Totals may be incomplete or include last-known usage.";
+const EXTRA_ACCOUNT_MSG: &str =
+    "Extra Antigravity accounts need a separate Antigravity login. QuotaBar reads only this PC's local Antigravity history.";
 const HISTORY_PARTIAL_FAILED_WARNING: &str = "Some Antigravity stores could not be fully read, and some history could not be dated or counted. Totals may be incomplete or include last-known usage.";
 
 struct StrategyResult {
@@ -213,6 +218,29 @@ impl AntigravityProvider {
     }
 }
 
+/// Extra rows would repeat the base card's machine-local history. Saved credentials are not a
+/// substitute: public builds never read Google logins, so the row must fail closed.
+fn extra_account_requested(config: Option<&Value>) -> bool {
+    let Some(object) = config.and_then(Value::as_object) else {
+        return false;
+    };
+    let read = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let base = read("baseProviderID").unwrap_or(ID);
+    let Some(instance) = read("providerID").or_else(|| read("cardID")) else {
+        return false;
+    };
+    if instance == base || matches!(instance, ID | "antigravity-cli") {
+        return false;
+    }
+    true
+}
+
 impl ProviderRuntime for AntigravityProvider {
     fn info(&self) -> &ProviderInfo {
         &self.info
@@ -223,6 +251,10 @@ impl ProviderRuntime for AntigravityProvider {
         self.scanner.has_local_history() || (self.reads_agy_usage && cli_usage::locate().is_some())
     }
 
+    fn has_local_credentials_with_config(&self, config: Option<&Value>) -> bool {
+        !extra_account_requested(config) && self.has_local_credentials()
+    }
+
     fn unload_caches(&self) {
         AntigravityScanner::unload_caches();
     }
@@ -230,6 +262,14 @@ impl ProviderRuntime for AntigravityProvider {
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         if ctx.is_cancelled() {
             return cancelled_snapshot(&self.info, ctx);
+        }
+        if extra_account_requested(ctx.config.as_ref()) {
+            return ProviderSnapshot::error(
+                &self.info,
+                EXTRA_ACCOUNT_MSG,
+                ErrorCategory::NotAvailable,
+                ctx.now,
+            );
         }
         let may_replace = ctx.scope.refreshes_quota_domain();
         let history = if ctx.scope.skips_local_accounting() {

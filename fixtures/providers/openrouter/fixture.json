@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provider": "openrouter",
+  "displayName": "OpenRouter",
+  "description": "Missing OpenRouter credentials produce a deterministic error without network access.",
+  "categories": [
+    "empty"
+  ],
+  "now": 1784115000,
+  "homeEnv": "OPENROUTER_FIXTURE_HOME",
+  "inputs": [],
+  "expected": "expected.json"
+}

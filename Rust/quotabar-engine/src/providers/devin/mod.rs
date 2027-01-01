@@ -18,7 +18,7 @@ mod tests;
 
 pub use auth::{
     clean_api_server_url, read_toml_string, CredentialsUnreadable, DevinAuth, DevinAuthStore,
-    DEFAULT_API_SERVER_URL, ID,
+    SavedDevinCredential, DEFAULT_API_SERVER_URL, ID,
 };
 pub use client::{CLOUD_COMPAT_VERSION, CLOUD_SERVICE, QUOTA_UNAVAILABLE};
 pub use mapper::{
@@ -41,6 +41,8 @@ use std::time::Instant;
 use transcripts::DevinTranscriptUsageScanner;
 
 pub const NOT_LOGGED_IN: &str = "Run devin auth login or sign in to Devin and try again.";
+pub const SAVED_CREDENTIAL_MISSING: &str =
+    "No saved Devin session token. Add a token for this account in Settings.";
 pub const CREDENTIALS_UNREADABLE: &str = "QuotaBar couldn't read Devin's local credentials. Check access to credentials.toml and Devin's state database, then refresh again.";
 pub const LOCAL_SOURCE_NOTE: &str = "From local Devin sessions; dollar amounts are estimates";
 
@@ -80,6 +82,7 @@ impl DevinProvider {
         api_key: Option<&str>,
         deadline: Option<Instant>,
     ) -> ProviderSnapshot {
+        let saved = SavedDevinCredential::from_ctx(ctx);
         if ctx.scope.suppresses_live_quota() {
             return self.local_only_snapshot(ctx);
         }
@@ -87,6 +90,21 @@ impl DevinProvider {
         let error = |message: &str, category| {
             ProviderSnapshot::error(&self.info, message, category, ctx.now)
         };
+        if saved.requires_saved_credential() {
+            let Some(api_key) = saved.api_key() else {
+                return error(SAVED_CREDENTIAL_MISSING, ErrorCategory::NotLoggedIn);
+            };
+            let auth = DevinAuth {
+                api_key,
+                api_server_url: None,
+            };
+            return match attempt(self.http.as_ref(), &auth, ctx, deadline) {
+                Attempt::Success(mapped) => self.finish_snapshot_without_local(mapped, ctx),
+                Attempt::AuthFailure => error(SAVED_CREDENTIAL_MISSING, ErrorCategory::NotLoggedIn),
+                Attempt::Failed(failure) => error(&failure.message(), failure.category()),
+                Attempt::Cancelled => cancelled_snapshot(&self.info, ctx),
+            };
+        }
         if let Some(api_key) = api_key {
             let api_key = api_key.trim();
             if api_key.is_empty() {
@@ -97,7 +115,7 @@ impl DevinProvider {
                 api_server_url: None,
             };
             return match attempt(self.http.as_ref(), &auth, ctx, deadline) {
-                Attempt::Success(mapped) => self.finish_snapshot(mapped, ctx),
+                Attempt::Success(mapped) => self.finish_snapshot_without_local(mapped, ctx),
                 Attempt::AuthFailure => error(NOT_LOGGED_IN, ErrorCategory::NotLoggedIn),
                 Attempt::Failed(failure) => error(&failure.message(), failure.category()),
                 Attempt::Cancelled => cancelled_snapshot(&self.info, ctx),
@@ -184,9 +202,22 @@ impl DevinProvider {
             .with_usage_history(history)
     }
 
+    /// A saved or explicit account key is not tied to this PC's local Devin sessions.
+    fn finish_snapshot_without_local(
+        &self,
+        mapped: MappedUsage,
+        ctx: &RefreshContext,
+    ) -> ProviderSnapshot {
+        ProviderSnapshot::new(&self.info, Some(mapped.plan), mapped.lines, ctx.now)
+    }
+
     fn local_only_snapshot(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         let mut lines = Vec::new();
-        let history = self.append_local_usage(&mut lines, ctx);
+        let history = if SavedDevinCredential::from_ctx(ctx).requires_saved_credential() {
+            None
+        } else {
+            self.append_local_usage(&mut lines, ctx)
+        };
         MetricLine::append_no_data_if_needed(&mut lines);
         ProviderSnapshot::new(&self.info, None, lines, ctx.now).with_usage_history(history)
     }
@@ -249,6 +280,14 @@ impl ProviderRuntime for DevinProvider {
             .state_db_paths()
             .iter()
             .any(|path| !matches!(self.auth.load_app_auth(path), Ok(None)))
+    }
+
+    fn has_local_credentials_with_config(&self, config: Option<&serde_json::Value>) -> bool {
+        let saved = SavedDevinCredential::from_value(config);
+        if saved.requires_saved_credential() {
+            return saved.has_credential();
+        }
+        self.has_local_credentials()
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {

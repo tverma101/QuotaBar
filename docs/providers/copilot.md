@@ -36,6 +36,8 @@ Checked in this order (prompt-free files first, Keychain last):
 
 QuotaBar scopes a GitHub CLI Keychain lookup to the username in `hosts.yml` when that file is readable. If the file exists but cannot be read, QuotaBar keeps Copilot visible and reports a credential-access error rather than making a service-only query that could select a different GitHub account.
 
+On Windows, a GitHub token pasted into a saved account (**Add account**) takes precedence over editor files, GitHub CLI config, and Keychain. Extra Copilot accounts use only their saved token and never read this computer's local editor or `gh` login; clearing a base account's saved token returns it to the local sources above.
+
 ### Setup
 
 If usage doesn't appear, authenticate with the GitHub CLI:

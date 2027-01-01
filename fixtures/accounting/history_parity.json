@@ -1,0 +1,465 @@
+{
+  "schemaVersion": 1,
+  "description": "Canonical daily-usage history facts shared by the engine and Windows SQLite adapter.",
+  "rows": [
+    {
+      "instanceId": "antigravity",
+      "dayKey": "2026-12-29",
+      "displayName": "Antigravity",
+      "totalTokens": 255,
+      "inputTokens": 200,
+      "outputTokens": 50,
+      "costUsd": 0.12,
+      "source": "local_logs",
+      "ingestedAtMs": 1
+    },
+    {
+      "instanceId": "antigravity-cli",
+      "dayKey": "2026-12-29",
+      "displayName": "Antigravity CLI",
+      "totalTokens": 255,
+      "inputTokens": 200,
+      "outputTokens": 50,
+      "costUsd": 0.12,
+      "source": "local_logs",
+      "ingestedAtMs": 2
+    },
+    {
+      "instanceId": "antigravity-cli:work",
+      "dayKey": "2026-12-29",
+      "displayName": "CLI work",
+      "totalTokens": 255,
+      "inputTokens": 200,
+      "outputTokens": 50,
+      "costUsd": 0.12,
+      "source": "local_logs",
+      "ingestedAtMs": 3
+    },
+    {
+      "instanceId": "antigravity:work",
+      "dayKey": "2026-12-29",
+      "displayName": "App work",
+      "totalTokens": 255,
+      "inputTokens": 200,
+      "outputTokens": 50,
+      "costUsd": 0.12,
+      "source": "local_logs",
+      "ingestedAtMs": 3
+    },
+    {
+      "instanceId": "antigravity",
+      "dayKey": "2026-12-28",
+      "displayName": "Antigravity",
+      "totalTokens": 200,
+      "inputTokens": 100,
+      "outputTokens": 100,
+      "costUsd": 0.9,
+      "source": "local_logs",
+      "ingestedAtMs": 4
+    },
+    {
+      "instanceId": "antigravity-cli",
+      "dayKey": "2026-12-28",
+      "displayName": "Antigravity CLI",
+      "totalTokens": 255,
+      "inputTokens": 200,
+      "outputTokens": 50,
+      "costUsd": 0.12,
+      "source": "local_logs",
+      "ingestedAtMs": 3
+    },
+    {
+      "instanceId": "antigravity-cli",
+      "dayKey": "2026-12-27",
+      "displayName": "Antigravity CLI",
+      "totalTokens": 99,
+      "inputTokens": 50,
+      "outputTokens": 49,
+      "costUsd": 0.03,
+      "source": "local_logs",
+      "ingestedAtMs": 2
+    },
+    {
+      "instanceId": "claude",
+      "dayKey": "2026-12-29",
+      "displayName": "Claude",
+      "totalTokens": 10,
+      "inputTokens": 5,
+      "outputTokens": 5,
+      "costUsd": 1.0,
+      "source": "local_logs",
+      "ingestedAtMs": 1
+    },
+    {
+      "instanceId": "antigravity-cli:other",
+      "dayKey": "2026-12-29",
+      "displayName": "Other source",
+      "totalTokens": 20,
+      "inputTokens": 10,
+      "outputTokens": 10,
+      "costUsd": 0.5,
+      "source": "other",
+      "ingestedAtMs": 1
+    },
+    {
+      "instanceId": "codex",
+      "dayKey": "2026-12-27",
+      "displayName": "Codex",
+      "totalTokens": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "costUsd": 0.0,
+      "source": "local_logs",
+      "ingestedAtMs": 7
+    }
+  ],
+  "expected": [
+    {
+      "instanceId": "antigravity",
+      "dayKey": "2026-12-29",
+      "displayName": "Antigravity",
+      "totalTokens": 255,
+      "inputTokens": 200,
+      "outputTokens": 50,
+      "costUsd": 0.12,
+      "source": "local_logs",
+      "ingestedAtMs": 3
+    },
+    {
+      "instanceId": "antigravity-cli:other",
+      "dayKey": "2026-12-29",
+      "displayName": "Other source",
+      "totalTokens": 20,
+      "inputTokens": 10,
+      "outputTokens": 10,
+      "costUsd": 0.5,
+      "source": "other",
+      "ingestedAtMs": 1
+    },
+    {
+      "instanceId": "claude",
+      "dayKey": "2026-12-29",
+      "displayName": "Claude",
+      "totalTokens": 10,
+      "inputTokens": 5,
+      "outputTokens": 5,
+      "costUsd": 1.0,
+      "source": "local_logs",
+      "ingestedAtMs": 1
+    },
+    {
+      "instanceId": "antigravity",
+      "dayKey": "2026-12-28",
+      "displayName": "Antigravity",
+      "totalTokens": 255,
+      "inputTokens": 200,
+      "outputTokens": 50,
+      "costUsd": 0.12,
+      "source": "antigravity_legacy_overlap",
+      "ingestedAtMs": 3
+    },
+    {
+      "instanceId": "antigravity",
+      "dayKey": "2026-12-27",
+      "displayName": "Antigravity",
+      "totalTokens": 99,
+      "inputTokens": 50,
+      "outputTokens": 49,
+      "costUsd": 0.03,
+      "source": "local_logs",
+      "ingestedAtMs": 2
+    },
+    {
+      "instanceId": "codex",
+      "dayKey": "2026-12-27",
+      "displayName": "Codex",
+      "totalTokens": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "costUsd": 0.0,
+      "source": "local_logs",
+      "ingestedAtMs": 7
+    }
+  ],
+  "modelCases": [
+    {
+      "name": "valid breakdown",
+      "total": 100,
+      "raw": {
+        "model-a": { "totalTokens": 60, "costUsd": 1.25 },
+        "model-b": { "totalTokens": 40, "costUsd": 2.5, "costIncomplete": false }
+      },
+      "expected": [
+        { "name": "model-a", "totalTokens": 60, "costUsd": 1.25, "costIncomplete": false },
+        { "name": "model-b", "totalTokens": 40, "costUsd": 2.5, "costIncomplete": false }
+      ],
+      "error": null
+    },
+    {
+      "name": "missing cost marks incomplete",
+      "total": 100,
+      "raw": { "unpriced": { "totalTokens": 100 } },
+      "expected": [
+        { "name": "unpriced", "totalTokens": 100, "costUsd": null, "costIncomplete": true }
+      ],
+      "error": null
+    },
+    {
+      "name": "negative and zero counts",
+      "total": 0,
+      "raw": { "zero": { "totalTokens": 0, "costUsd": 0.0 } },
+      "expected": [
+        { "name": "zero", "totalTokens": 0, "costUsd": 0.0, "costIncomplete": false }
+      ],
+      "error": null
+    },
+    {
+      "name": "negative count rejected",
+      "total": 100,
+      "raw": { "bad": { "totalTokens": -1 } },
+      "expected": [],
+      "error": "inconsistentTotal"
+    },
+    {
+      "name": "overflow count rejected",
+      "total": 100,
+      "raw": { "bad": { "totalTokens": 9223372036854775808 } },
+      "expected": [],
+      "error": "invalidTokenCount"
+    },
+    {
+      "name": "sum beyond total rejected",
+      "total": 100,
+      "raw": { "a": { "totalTokens": 60 }, "b": { "totalTokens": 41 } },
+      "expected": [],
+      "error": "inconsistentTotal"
+    },
+    {
+      "name": "unsafe model name skipped",
+      "total": 100,
+      "raw": {
+        "\n": { "totalTokens": 50 },
+        "safe": { "totalTokens": 50, "totalCost": 0.75 }
+      },
+      "expected": [
+        { "name": "safe", "totalTokens": 50, "costUsd": 0.75, "costIncomplete": false }
+      ],
+      "error": null
+    }
+  ],
+  "dayCases": [
+    { "raw": "2024-02-29", "expected": "2024-02-29" },
+    { "raw": "20260501", "expected": "2026-05-01" },
+    { "raw": "2026/05/01", "expected": "2026-05-01" },
+    { "raw": "2026-05-01T23:30:00-08:00", "expected": "2026-05-01" },
+    { "raw": "2026-02-31", "expected": null },
+    { "raw": "2026-05-0🙃", "expected": null },
+    { "raw": "not a date", "expected": null }
+  ],
+  "retentionCases": [
+    { "days": 0, "today": "2026-12-28", "expected": null },
+    { "days": 1, "today": "2026-12-28", "expected": "2026-12-27" },
+    { "days": 90, "today": "2026-12-28", "expected": "2026-09-29" }
+  ],
+  "identityCases": [
+    { "family": "claude", "key": "  Account-1|Org_2 ", "expected": "account-1|org_2" },
+    { "family": "codex", "key": "Acct-9", "expected": "acct-9" },
+    { "family": "claude", "key": "account|org with space", "expected": null },
+    { "family": "other", "key": "acct", "expected": null }
+  ],
+  "mergeCases": [
+    {
+      "name": "insert new day",
+      "existing": null,
+      "incoming": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "changed": true
+    },
+    {
+      "name": "equal rescan does not write",
+      "existing": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "changed": false
+    },
+    {
+      "name": "shorter scan cannot shrink stored day",
+      "existing": {
+        "displayName": "Codex", "totalTokens": 400, "inputTokens": 300, "outputTokens": 100,
+        "costUsd": 3.25, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": "[{\"name\":\"m\"}]", "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 100, "outputTokens": 0,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Codex", "totalTokens": 400, "inputTokens": 300, "outputTokens": 100,
+        "costUsd": 3.25, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": "[{\"name\":\"m\"}]", "costIncomplete": false
+      },
+      "changed": false
+    },
+    {
+      "name": "estimate fills missing cost without inheriting billing source",
+      "existing": {
+        "displayName": "Cursor", "totalTokens": 1000, "inputTokens": 600, "outputTokens": 400,
+        "costUsd": null, "source": "cursor_billing_csv", "ingestedAtMs": 5,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Cursor", "totalTokens": 50, "inputTokens": null, "outputTokens": null,
+        "costUsd": 1.5, "source": "cursor_events", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Cursor", "totalTokens": 1000, "inputTokens": 600, "outputTokens": 400,
+        "costUsd": 1.5, "source": "cursor_events", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": true
+      },
+      "changed": true
+    },
+    {
+      "name": "transcript cannot replace billed day",
+      "existing": {
+        "displayName": "Cursor", "totalTokens": 1000, "inputTokens": 600, "outputTokens": 400,
+        "costUsd": 2.5, "source": "cursor_billing", "ingestedAtMs": 5,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Cursor", "totalTokens": 4000, "inputTokens": 600, "outputTokens": 400,
+        "costUsd": null, "source": "cursor_transcripts", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Cursor", "totalTokens": 1000, "inputTokens": 600, "outputTokens": 400,
+        "costUsd": 2.5, "source": "cursor_billing", "ingestedAtMs": 5,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "changed": false
+    },
+    {
+      "name": "billing correction may move day down",
+      "existing": {
+        "displayName": "Cursor", "totalTokens": 1000, "inputTokens": 600, "outputTokens": 400,
+        "costUsd": 2.5, "source": "cursor_billing", "ingestedAtMs": 5,
+        "modelsJson": "[{\"name\":\"old\"}]", "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Cursor", "totalTokens": 900, "inputTokens": 500, "outputTokens": 400,
+        "costUsd": 2.0, "source": "cursor_billing", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Cursor", "totalTokens": 900, "inputTokens": 500, "outputTokens": 400,
+        "costUsd": 2.0, "source": "cursor_billing", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "changed": true
+    },
+    {
+      "name": "larger total invalidates stale breakdown",
+      "existing": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": null, "outputTokens": null,
+        "costUsd": 1.0, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": "[{\"name\":\"m\"}]", "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Codex", "totalTokens": 110, "inputTokens": null, "outputTokens": null,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Codex", "totalTokens": 110, "inputTokens": null, "outputTokens": null,
+        "costUsd": 1.0, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": true
+      },
+      "changed": true
+    },
+    {
+      "name": "larger total with missing split replaces row",
+      "existing": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": 1.0, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": "[{\"name\":\"m\"}]", "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Codex", "totalTokens": 130, "inputTokens": null, "outputTokens": null,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Codex", "totalTokens": 130, "inputTokens": null, "outputTokens": null,
+        "costUsd": 1.0, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": null, "costIncomplete": true
+      },
+      "changed": true
+    },
+    {
+      "name": "same total incomplete rescan keeps priced breakdown",
+      "existing": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": 1.0, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": "[{\"name\":\"priced\"}]", "costIncomplete": false
+      },
+      "incoming": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": null, "source": "local_logs", "ingestedAtMs": 10,
+        "modelsJson": "[{\"name\":\"unpriced\"}]", "costIncomplete": false
+      },
+      "expected": {
+        "displayName": "Codex", "totalTokens": 100, "inputTokens": 40, "outputTokens": 60,
+        "costUsd": 1.0, "source": "local_logs", "ingestedAtMs": 5,
+        "modelsJson": "[{\"name\":\"priced\"}]", "costIncomplete": false
+      },
+      "changed": false
+    }
+  ],
+  "pricingCases": [
+    {
+      "model": "claude-opus-4-7-fast",
+      "tokens": { "input": 1000000, "output": 0, "cacheRead": 0, "cacheWrite": 0, "isFast": false },
+      "applyLongContext": true,
+      "expectedCostUsd": 30.0
+    },
+    {
+      "model": "kimi-k3",
+      "tokens": { "input": 1000000, "output": 0, "cacheRead": 0, "cacheWrite": 0, "isFast": false },
+      "applyLongContext": true,
+      "expectedCostUsd": 3.0
+    },
+    {
+      "model": "gpt-5.6-luna",
+      "tokens": { "input": 1000000, "output": 1000000, "cacheRead": 0, "cacheWrite": 0, "isFast": false },
+      "applyLongContext": true,
+      "expectedCostUsd": 2.2
+    },
+    {
+      "model": "unlisted-catalog-fixture",
+      "tokens": { "input": 1000000, "output": 0, "cacheRead": 0, "cacheWrite": 0, "isFast": false },
+      "applyLongContext": true,
+      "expectedCostUsd": null
+    }
+  ]
+}

@@ -58,6 +58,8 @@ Checked in this order — whichever works first wins:
 
 If the CLI credentials fail but the app is signed in with a different account, the app's auth is used instead.
 
+A saved account session token added in Settings on Windows uses only that token. It does not read the machine's Devin credentials or local Devin session history, and an extra account without its own token fails closed.
+
 ## Troubleshooting
 
 - **"Not logged in"** — run `devin auth login`, or sign into the Devin app, then refresh.

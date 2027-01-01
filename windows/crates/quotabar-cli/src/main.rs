@@ -288,6 +288,9 @@ fn exit_unknown_plugin(id: &str) -> ! {
         // `[1]+ Stopped`, etc.) — same idea as the interactive dashboard.
         tui::ignore_sigtstp();
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+        if let Some(app_data) = cu_paths::app_data_dir() {
+            quotabar_core::engine_bridge::configure_once(&app_data);
+        }
         let plain = cli.plain;
 
         if cli.daemon && cli.command.is_some() {
@@ -1117,10 +1120,10 @@ mod tests {
     #[test]
     fn both_antigravity_ids_select_the_combined_provider_once() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let plugins: Vec<LoadedPlugin> = ["antigravity", "mock"]
-            .iter()
-            .map(|id| quotabar_core::plugin_engine::manifest::load_single_plugin(&root.join(id)).expect("load plugin"))
-            .collect();
+        let plugins: Vec<LoadedPlugin> = vec![
+            quotabar_core::plugin_engine::engine_providers::get("antigravity").expect("engine antigravity"),
+            quotabar_core::plugin_engine::manifest::load_single_plugin(&root.join("mock")).expect("load mock"),
+        ];
         let ids = ["antigravity-cli", "mock", "antigravity"].map(String::from);
         let selected = select_plugins(&plugins, &ids).expect("known ids");
         let names: Vec<_> = selected.iter().map(|p| p.manifest.id.as_str()).collect();

@@ -1,0 +1,230 @@
+{
+  "displayName": "Hermes",
+  "iconUrl": "icon.svg",
+  "lines": [
+    {
+      "color": null,
+      "expiryTooltip": null,
+      "label": "Today",
+      "modelBreakdown": [
+        {
+          "costUsd": 0.1,
+          "model": "rotated/model",
+          "percent": 100.0,
+          "tokens": 42
+        }
+      ],
+      "statusDot": null,
+      "subtitle": null,
+      "type": "text",
+      "usage": {
+        "costUsd": 0.1,
+        "tokens": 42
+      },
+      "value": "~$0.10 · 42 tokens"
+    },
+    {
+      "color": null,
+      "expiryTooltip": null,
+      "label": "This Week",
+      "modelBreakdown": [
+        {
+          "costUsd": 0.1,
+          "model": "rotated/model",
+          "percent": 100.0,
+          "tokens": 42
+        }
+      ],
+      "statusDot": null,
+      "subtitle": null,
+      "type": "text",
+      "usage": {
+        "costUsd": 0.1,
+        "tokens": 42
+      },
+      "value": "~$0.10 · 42 tokens"
+    },
+    {
+      "color": null,
+      "expiryTooltip": null,
+      "label": "This Month",
+      "modelBreakdown": [
+        {
+          "costUsd": 0.1,
+          "model": "rotated/model",
+          "percent": 100.0,
+          "tokens": 42
+        }
+      ],
+      "statusDot": null,
+      "subtitle": null,
+      "type": "text",
+      "usage": {
+        "costUsd": 0.1,
+        "tokens": 42
+      },
+      "value": "~$0.10 · 42 tokens"
+    },
+    {
+      "color": null,
+      "label": "Usage Trend",
+      "note": "From your Hermes state database",
+      "points": [
+        {
+          "label": "Jun 16",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 17",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 18",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 19",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 20",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 21",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 22",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 23",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 24",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 25",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 26",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 27",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 28",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 29",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jun 30",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 1",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 2",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 3",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 4",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 5",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 6",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 7",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 8",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 9",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 10",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 11",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 12",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 13",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 14",
+          "value": 0.0,
+          "valueLabel": "0 tokens"
+        },
+        {
+          "label": "Jul 15",
+          "value": 42.0,
+          "valueLabel": "$0.10 · 42 tokens"
+        }
+      ],
+      "type": "barChart"
+    }
+  ],
+  "plan": null,
+  "providerId": "hermes",
+  "warning": null
+}
