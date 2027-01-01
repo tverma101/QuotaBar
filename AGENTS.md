@@ -15,8 +15,8 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
 
 ## Releases
 
-`main` is the development line. macOS releases are built and installed by hand with
-`./script/build_and_run.sh build`. Windows builds and feed publication use GitHub Actions.
+`main` is the development line. Public macOS and Windows builds and their update feeds are published
+from GitHub Actions. Owner macOS builds are built and installed by hand with `./script/build_and_run.sh`.
 
 ### Guardrails (do not break)
 - **Never increase the version number on your own initiative — ask for explicit approval first.**
@@ -28,8 +28,11 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
     owner-approved beta updates from `main`.
   - The updater verifies installers against the public key in `windows/src-tauri/tauri.conf.json`. Do
     not change that key: installed apps would stop updating.
-  - The macOS app has no auto-update path. No signed DMG is published yet. A future Sparkle updater
-    needs a QuotaBar-owned EdDSA key and appcast. See `docs/development/releasing.md`.
+  - Public macOS builds read `macos/latest.json` on the `update-feed` branch, which **macOS Update**
+    writes when run manually with an owner-approved version. The app and `script/install.sh` verify
+    downloads against `PUBLIC_KEY` in `script/install.sh`. Do not change that key once a build has
+    shipped: installed apps would stop updating. Source and owner builds must never carry it, so they
+    never replace themselves. See `docs/development/releasing.md`.
 - iCloud Sync is inert: its container must be registered in the owner's Apple Developer team first.
   Do not treat the Settings section as a working feature.
 - **Public builds follow Google's Antigravity and Gemini terms.** They read local Antigravity
