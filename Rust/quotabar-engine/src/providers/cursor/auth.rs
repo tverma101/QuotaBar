@@ -26,7 +26,6 @@ pub const MEMBERSHIP_TYPE_KEY: &str = "cursorAuth/stripeMembershipType";
 pub const KEYCHAIN_ACCESS_SERVICE: &str = "cursor-access-token";
 pub const KEYCHAIN_REFRESH_SERVICE: &str = "cursor-refresh-token";
 
-const STATE_DB_RELATIVE: &str = "Cursor/User/globalStorage/state.vscdb";
 const REFRESH_LEEWAY_SECS: f64 = 300.0;
 
 static UNRESOLVED_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -194,7 +193,7 @@ pub struct CursorAuthStore {
 
 impl CursorAuthStore {
     pub fn live() -> Self {
-        Self::at_path(paths::platform_app_support().join(STATE_DB_RELATIVE))
+        Self::at_path(super::locations::state_database())
     }
 
     pub fn at_path(db_path: PathBuf) -> Self {

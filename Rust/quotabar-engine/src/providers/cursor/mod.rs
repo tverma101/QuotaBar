@@ -5,6 +5,7 @@ pub mod client;
 pub mod csv;
 pub mod grok_bot;
 pub mod local;
+mod locations;
 pub mod mapper;
 mod optional;
 mod safe_storage;
