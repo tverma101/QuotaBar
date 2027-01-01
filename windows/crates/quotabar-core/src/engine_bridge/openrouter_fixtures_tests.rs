@@ -10,7 +10,7 @@ use serde_json::Value;
 
 /// Keep output fields, order and measurements. Normalize absent optional values, color case and
 /// insignificant decimal zeroes in dollar text only. Never round or normalize measured numbers.
-fn presentation(output: &PluginOutput) -> Value {
+pub(super) fn presentation(output: &PluginOutput) -> Value {
     fn normalize(value: &mut Value) {
         match value {
             Value::Object(fields) => {
