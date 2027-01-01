@@ -108,7 +108,7 @@ pub struct CopilotDiscovery {
 
 impl CopilotAuthStore {
     pub fn live() -> Self {
-        let mut store = super::paths::auth_paths_for(
+        super::paths::auth_paths_for(
             &paths::home(),
             cfg!(windows),
             &paths::local_app_data(),
@@ -116,17 +116,9 @@ impl CopilotAuthStore {
                 .filter(|value| !value.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(paths::roaming_app_data),
+            &paths::app_data(),
             host::env_var("GH_CONFIG_DIR").as_deref(),
-        );
-        if cfg!(windows) {
-            store.state_path = Some(
-                paths::app_data()
-                    .join("plugins_data")
-                    .join("copilot")
-                    .join("auth.json"),
-            );
-        }
-        store
+        )
     }
 
     pub fn load_token(

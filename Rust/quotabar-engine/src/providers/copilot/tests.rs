@@ -770,6 +770,139 @@ fn windows_discovery_reads_legacy_cache_and_state_fallback() {
 }
 
 #[test]
+fn windows_has_local_credentials_accepts_cache_and_state_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let cache_host = Arc::new(TestKeychainHost::new(|req| match req.service.as_str() {
+        "QuotaBar-copilot" => SecureReadOutcome::Found {
+            value: r#"{"token":"gho_cache_only"}"#.into(),
+        },
+        _ => SecureReadOutcome::NotFound,
+    }));
+    host::with_test_host(cache_host, || {
+        let provider = CopilotProvider::new(
+            store.clone(),
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(provider.has_local_credentials());
+    });
+
+    let state = dir.path().join("auth.json");
+    std::fs::write(&state, r#"{"token":"gho_state_only"}"#).unwrap();
+    let mut state_store = store;
+    state_store.state_path = Some(state);
+    let empty_host = Arc::new(TestKeychainHost::new(|_| SecureReadOutcome::NotFound));
+    host::with_test_host(empty_host, || {
+        let provider = CopilotProvider::new(
+            state_store,
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(provider.has_local_credentials());
+    });
+
+    let empty_store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let empty_host = Arc::new(TestKeychainHost::new(|_| SecureReadOutcome::NotFound));
+    host::with_test_host(empty_host, || {
+        let provider = CopilotProvider::new(
+            empty_store,
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(!provider.has_local_credentials());
+    });
+}
+
+#[test]
+fn windows_discovery_cancelled_read_with_candidates_returns_cancelled_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(&apps, r#"{"github.com":{"oauth_token":"gho_editor"}}"#).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![apps],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let keychain = Arc::new(TestKeychainHost::new(|req| match req.service.as_str() {
+        "gh:github.com" => SecureReadOutcome::Cancelled,
+        _ => SecureReadOutcome::NotFound,
+    }));
+    let provider = CopilotProvider::new(
+        store,
+        Arc::new(MockClient::new(|_| {
+            panic!("cancelled discovery must not send requests")
+        })),
+        Arc::new(MemoryOrgStore::default()),
+    );
+    host::with_test_host(keychain, || {
+        let discovery = provider.auth.as_ref().unwrap().discover_windows(None);
+        assert_eq!(
+            discovery.candidates,
+            vec![CopilotCandidate {
+                token: "gho_editor".into(),
+                source: CopilotTokenSource::Editor,
+            }]
+        );
+        assert_eq!(discovery.error, Some(CopilotAuthError::Cancelled));
+        let snapshot = provider.refresh(&RefreshContext::new(Scope::Full));
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::Cancelled));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_discovery_unreadable_gh_hosts_skips_gh_keychain() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh_hosts.yml");
+    std::fs::write(&gh, "github.com:\n  user: octo\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![gh.clone()],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let keychain = Arc::new(TestKeychainHost::new(|req| {
+        if req.service == GH_KEYCHAIN_SERVICE {
+            panic!("must not query gh keychain when windows discovery cannot read hosts.yml");
+        }
+        SecureReadOutcome::NotFound
+    }));
+    host::with_test_host(keychain, || {
+        let discovery = store.discover_windows(None);
+        assert!(discovery.candidates.is_empty());
+        assert_eq!(
+            discovery.error,
+            Some(CopilotAuthError::CredentialsUnreadable)
+        );
+        let provider = CopilotProvider::new(
+            store.clone(),
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(provider.has_local_credentials());
+    });
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+#[test]
 fn windows_discovery_skips_duplicate_tokens() {
     let dir = tempfile::tempdir().unwrap();
     let apps = dir.path().join("apps.json");

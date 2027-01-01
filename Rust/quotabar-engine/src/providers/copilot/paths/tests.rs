@@ -31,7 +31,12 @@ fn windows_editor_files_keep_root_then_filename_priority_and_unix_fallbacks() {
     let home = root.path().join("home");
     let local = root.path().join("redirected local data");
     let roaming = root.path().join("roaming");
-    let store = auth_paths_for(&home, true, &local, &roaming, None);
+    let app_data = root.path().join("app-data");
+    let store = auth_paths_for(&home, true, &local, &roaming, &app_data, None);
+    assert_eq!(
+        store.state_path,
+        Some(app_data.join("plugins_data/copilot/auth.json"))
+    );
     assert_eq!(
         store.editor_paths,
         vec![
@@ -64,7 +69,15 @@ fn native_github_cli_file_selects_the_secure_store_account_before_unix_fallback(
     std::fs::create_dir_all(unix.parent().unwrap()).unwrap();
     std::fs::write(&native, "github.com:\n  user: native-user\n").unwrap();
     std::fs::write(&unix, "github.com:\n  oauth_token: unix-token\n").unwrap();
-    let store = auth_paths_for(&home, true, &root.path().join("local"), &roaming, None);
+    let app_data = root.path().join("app-data");
+    let store = auth_paths_for(
+        &home,
+        true,
+        &root.path().join("local"),
+        &roaming,
+        &app_data,
+        None,
+    );
     host::with_test_host(Arc::new(ScopedHost), || {
         assert_eq!(
             store.load_token(None).unwrap().as_deref(),
@@ -92,6 +105,7 @@ fn explicit_github_cli_profile_never_borrows_another_file_or_unscoped_credential
             true,
             &root.path().join("local"),
             &roaming,
+            &root.path().join("app-data"),
             Some(configured),
         );
         assert_eq!(
@@ -119,7 +133,15 @@ fn macos_and_blank_overrides_keep_existing_paths() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     for configured in [None, Some(""), Some("  "), Some("~/other-profile")] {
-        let store = auth_paths_for(&home, false, root.path(), root.path(), configured);
+        let store = auth_paths_for(
+            &home,
+            false,
+            root.path(),
+            root.path(),
+            &root.path().join("app-data"),
+            configured,
+        );
+        assert_eq!(store.state_path, None);
         assert_eq!(
             store.editor_paths,
             vec![
@@ -133,10 +155,17 @@ fn macos_and_blank_overrides_keep_existing_paths() {
         );
         assert!(!store.require_gh_account);
     }
+    let windows_store = auth_paths_for(
+        &home,
+        true,
+        root.path(),
+        root.path(),
+        &root.path().join("app-data"),
+        Some("  "),
+    );
+    assert_eq!(windows_store.gh_hosts_paths.len(), 2);
     assert_eq!(
-        auth_paths_for(&home, true, root.path(), root.path(), Some("  "))
-            .gh_hosts_paths
-            .len(),
-        2
+        windows_store.state_path,
+        Some(root.path().join("app-data/plugins_data/copilot/auth.json"))
     );
 }

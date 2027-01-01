@@ -184,7 +184,7 @@ impl CopilotProvider {
         ctx: &RefreshContext,
     ) -> ProviderSnapshot {
         let discovery = auth.discover_windows(Some(ctx));
-        if ctx.is_cancelled() {
+        if ctx.is_cancelled() || discovery.error == Some(CopilotAuthError::Cancelled) {
             return cancelled_snapshot(&self.info, ctx);
         }
         let mut attempted = HashSet::new();
