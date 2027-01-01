@@ -90,6 +90,18 @@ final class CardPeriodsTests: XCTestCase {
                        "A period the provider can't report gives way to one it can")
     }
 
+    func testEveryCardWithPeriodButtonsStartsWithAllThree() {
+        let registry = WidgetRegistry.from(ProviderCatalog.make(openCodeAccountInventoryDeferred: true))
+        let tiles = registry.descriptors.filter { CardPeriod(descriptor: $0) != nil }
+        XCTAssertFalse(tiles.isEmpty)
+        let offered = Set(DefaultLayout.metricIDs)
+        let missing = tiles.map { tile in
+            let family = ProviderAccountID.family(of: tile.providerID)
+            return family + tile.id.dropFirst(tile.providerID.count)
+        }.filter { !offered.contains($0) }
+        XCTAssertEqual(Set(missing), [], "These cards would open without one of their period buttons")
+    }
+
     func testEachCardKeepsItsPeriodUntilAllAreSet() {
         var cards = CardPeriods()
         XCTAssertEqual(cards["capy"], .today)

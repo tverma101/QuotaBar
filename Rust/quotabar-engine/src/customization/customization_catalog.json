@@ -27,7 +27,7 @@
       "grok.weekly", "grok.trend",
       "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30",
       "hermes.today", "hermes.thisweek", "hermes.thismonth", "hermes.trend",
-      "muse.session", "muse.weekly", "muse.today", "muse.last30",
+      "muse.session", "muse.weekly", "muse.today", "muse.yesterday", "muse.last30",
       "opencode.session", "opencode.weekly", "opencode.monthly", "opencode.trend",
       "opencode.today", "opencode.yesterday", "opencode.last30",
       "openrouter.credits", "openrouter.balance",
@@ -270,7 +270,7 @@
         { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
         { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
         { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": false },
-        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": false },
         { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": false }
       ]
     },
