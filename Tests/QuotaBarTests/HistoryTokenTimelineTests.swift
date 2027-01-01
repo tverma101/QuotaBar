@@ -41,6 +41,53 @@ final class HistoryTokenTimelineTests: XCTestCase {
         XCTAssertFalse(projection.hasSaturatedTokenData)
     }
 
+    // MARK: - Card trends
+
+    func testACardTrendCoversTheRangeAndShowsOnlyItsProvider() throws {
+        let timeline = HistoryTokenTimeline(series: [
+            series("codex", "Codex", days: [(0, 100), (-1, 50), (-40, 900)]),
+            series("muse", "Muse Code", days: [(0, 300)]),
+        ], through: now, range: .month, calendar: calendar)
+
+        // An account card shares its family's columns.
+        let trend = try XCTUnwrap(HistoryCardTrend(timeline: timeline, providerID: "codex@two", focus: .tokens,
+                                                   selected: nil, calendar: calendar))
+        XCTAssertEqual(trend.columns.count, 30)
+        XCTAssertEqual(trend.columns.suffix(3).map(\.value), [0, 50, 100])
+        XCTAssertEqual(trend.columns.reduce(0) { $0 + $1.value }, 150, "usage outside the range stays out")
+        XCTAssertTrue(trend.columns.allSatisfy(\.isSelected))
+        XCTAssertEqual(trend.columns.suffix(3).map(trend.height), [0, 0.5, 1])
+        XCTAssertNil(HistoryCardTrend(timeline: timeline, providerID: "claude", focus: .tokens,
+                                      selected: nil, calendar: calendar))
+    }
+
+    func testPickingADayKeepsTheWholeCardTrendAndMarksThatDay() throws {
+        let timeline = HistoryTokenTimeline(series: [series("codex", "Codex", days: [(0, 100), (-1, 50)])],
+                                            through: now, range: .month, calendar: calendar)
+        let day = timeline.buckets[28]
+        let trend = try XCTUnwrap(HistoryCardTrend(timeline: timeline, providerID: "codex", focus: .tokens,
+                                                   selected: day.id, calendar: calendar))
+        XCTAssertEqual(trend.columns.indices.filter { trend.columns[$0].isSelected }, [28])
+        XCTAssertEqual(trend.columns.last?.value, 100)
+        let picked = HistoryReportPeriod(range: .month, bucket: day, through: now, weekly: false, calendar: calendar)
+        XCTAssertEqual(picked?.column, day.id)
+        let range = HistoryReportPeriod(range: .month, bucket: nil, through: now, weekly: false, calendar: calendar)
+        XCTAssertNotNil(range)
+        XCTAssertNil(range?.column, "a whole range picks no column")
+    }
+
+    func testACardTrendFallsBackToTokensWithoutDollars() throws {
+        var priced = series("codex", "Codex", days: [(0, 100), (-1, 50)])
+        priced.costByDay = [dayKey(offsetFromToday: -1): 2]
+        let timeline = HistoryTokenTimeline(series: [priced, series("muse", "Muse Code", days: [(0, 300)])],
+                                            through: now, range: .month, calendar: calendar)
+        func metric(_ id: String) -> TotalSpendMetric? {
+            HistoryCardTrend(timeline: timeline, providerID: id, focus: .cost, selected: nil, calendar: calendar)?.metric
+        }
+        XCTAssertEqual(metric("codex"), .cost)
+        XCTAssertEqual(metric("muse"), .tokens)
+    }
+
     func testBucketProjectionReranksAndUsesOnlyThatBucket() {
         let timeline = HistoryTokenTimeline(series: [
             series("codex", "Codex", days: [(0, 100), (-1, 900)]),

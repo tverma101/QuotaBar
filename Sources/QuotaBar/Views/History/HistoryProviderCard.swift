@@ -15,6 +15,8 @@ struct HistoryProviderCard: View {
     /// incomplete instead of printed as a precise "N% of cost".
     var periodCostIsIncomplete: Bool = false
     var periodTitle: String?
+    /// Its usage over the chart's range, drawn along the line above the models.
+    var trend: HistoryCardTrend?
     var onModel: ((HistoryModelSelection) -> Void)?
 
     @Environment(LayoutStore.self) private var layout
@@ -33,16 +35,13 @@ struct HistoryProviderCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(showsAccounts ? "Accounts expanded" : "Accounts collapsed")
-                if showsAccounts { accountList }
             }
-            if section.hasIncompleteCost {
-                Text("Some usage couldn’t be priced; cost is a minimum.")
-                    .font(.system(size: density.supportingPointSize - 2))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                if let trend { HistoryCardTrendView(trend: trend, height: 20) }
+                if !section.rows.isEmpty { Divider() }
             }
+            if showsAccounts, !accounts.isEmpty { accountList }
             if !section.rows.isEmpty {
-                Divider()
                 if range == .allTime {
                     Text("Models (\(periodTitle ?? "All Time"))")
                         .font(.system(size: density.supportingPointSize - 1, weight: .semibold))
@@ -80,12 +79,6 @@ struct HistoryProviderCard: View {
                     foregroundStyle: AnyShapeStyle(.primary)
                 )
                 .lineLimit(1)
-                if !accounts.isEmpty {
-                    Image(systemName: showsAccounts ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
                 Spacer(minLength: 8)
                 Text(amount(of: section, metric))
                     .font(.system(size: density.headerPointSize, weight: .bold))
@@ -98,6 +91,9 @@ struct HistoryProviderCard: View {
                 if !accounts.isEmpty {
                     Text("·")
                     Text("\(accounts.count) accounts")
+                    Image(systemName: showsAccounts ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .accessibilityHidden(true)
                 }
                 if metric == .cost, let share {
                     Text("·")

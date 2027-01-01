@@ -13,13 +13,13 @@ QuotaBar is a cross-platform desktop app for macOS, Windows, and Linux. It shows
 
 ## Platforms
 
-QuotaBar ships as two native desktop implementations:
+QuotaBar has a native macOS app and a shared Windows and Linux app:
 
 - **macOS** — a Swift/SwiftUI menu-bar app backed by the shared Swift provider pipeline and Rust parsing core.
 - **Windows** — a Tauri system-tray app with a React interface, Rust backend, and QuickJS provider runtime. See [QuotaBar for Windows](windows/README.md).
 - **Linux** — the same Tauri app, built from source. See [Linux support](docs/development/linux.md).
 
-Both platforms track the same core usage concepts, but provider support and platform-specific shell features can differ.
+Every platform tracks the same core usage concepts, but provider support and platform-specific shell features can differ.
 
 ## Screenshots
 
@@ -62,7 +62,7 @@ On Windows, follow the [Windows build and setup guide](windows/README.md). On Li
 - **[Claude](docs/providers/claude.md)** — session, weekly, model-specific limits, extra usage, local daily spend
 - **[Codex](docs/providers/codex.md)** — session, weekly, credits, local daily spend
 - **[Copilot](docs/providers/copilot.md)** — AI credits, extra usage, organization billing, chat and completions
-- **[Grok Build](docs/providers/cursor.md)** — credits, total usage, Grok Bot, model breakdowns, requests, on-demand, per-day spend
+- **[Grok Build](docs/providers/cursor.md)** (formerly Cursor) — credits, total usage, Grok Bot, model breakdowns, requests, on-demand, per-day spend
 - **[Devin](docs/providers/devin.md)** — weekly and daily quota, extra usage balance
 - **[Factory Droid](docs/providers/factory.md)** — subscription limits, and local daily spend on macOS
 - **[Freebuff](docs/providers/freebuff.md)** — Daily Hours, Hours Balance, active sessions, and measured token and spend history
@@ -72,6 +72,7 @@ On Windows, follow the [Windows build and setup guide](windows/README.md). On Li
 - **[OpenCode](docs/providers/opencode.md)** — Go session/weekly/monthly caps, Zen spend, local daily spend
 - **[OpenRouter](docs/providers/openrouter.md)** — credit balance, daily/weekly/monthly spend (API key)
 - **[Z.ai](docs/providers/zai.md)** — session, weekly, web-search quotas (GLM Coding Plan, API key)
+- **[Your own service](docs/provider-cards.md)** — on macOS, add a card for a service QuotaBar doesn't support yet with one command
 
 Most providers read the credentials already on your machine (keychain, auth files, app state) — no extra login. OpenRouter and Z.ai are the exceptions: they have no local credential to reuse, so you supply an API key (see [OpenRouter setup](docs/providers/openrouter.md) or [Z.ai setup](docs/providers/zai.md)). Credentials are used only for the corresponding provider requests. QuotaBar's separate anonymous summaries and public pricing downloads are documented under [Privacy & usage data](docs/privacy.md).
 
@@ -81,6 +82,10 @@ These are the core product features. Some shell behavior is platform-specific; t
 
 - **Menu bar pins (macOS).** Pin metrics to the menu bar (up to 2 per provider); render as compact text or mini bars. The strip hides metrics with no data instead of showing placeholders.
 - **Dashboard popover.** Provider-grouped meters with live reset countdowns and pace indicators. On macOS, click usage or reset values to flip their display, or right-click a row for metric actions.
+- **Total Spend.** One card adds up tokens and estimated API cost across your providers for today, 7 days, 30 days, or a period you choose.
+- **Card periods (macOS).** Each provider card has its own **Today**, **7D**, and **30D** buttons and remembers your choice.
+- **History.** See retained usage over 30 days, 90 days, or all time. Click a day in the chart to see just that day's providers and models. On macOS, each provider's card also shows its own trend and accounts.
+- **Token Speed.** Compare how fast each model replies, measured from timings your tools already save on your computer.
 - **Global shortcut.** Toggle the popover from anywhere — record any combo in Settings.
 - **Customize.** Turn providers and metrics on or off, choose which rows stay Always Visible or On Demand, and drag-reorder both.
 - **Local setup discovery (macOS).** Customize marks supported setups already on the device. You choose which providers to enable.

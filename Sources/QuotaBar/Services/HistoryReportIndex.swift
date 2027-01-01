@@ -6,9 +6,12 @@ struct HistoryReportPeriod: Equatable, Sendable {
     let end: Date
     let days: Int
     let title: String
+    /// The picked column, or nil for a whole range.
+    let column: Date?
 
     init?(range: HistoryTimelineRange, bucket: HistoryTokenTimeline.Bucket?, through: Date,
           weekly: Bool, calendar: Calendar) {
+        column = bucket?.date
         if let bucket {
             end = bucket.end
             days = 1 + (calendar.dateComponents([.day], from: bucket.date, to: end).day ?? 0)
