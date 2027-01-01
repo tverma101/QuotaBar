@@ -39,6 +39,13 @@ Linux Desktop CI runs when the Windows and Linux app or its shared inputs change
 For local Rust changes in `windows/`, use `cargo test --locked -p quotabar-core -p quotabar-cli`.
 Use `--release` for optimized measurements or to match the CI profile.
 
+The CLI TUI tests use synthetic encrypted accounts and temporary history files. They check that a
+saved-account edit before acceptance rejects quota, daily history and JSONL measurements, while
+renames and valid token rotation still work. Queued results retain the account guard through card,
+sparkline and JSONL publication. Receiver drop, invalid indices, panics and session shutdown must
+release it, and waiting for publication must leave a single-thread executor responsive. Run these
+with `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-cli tui::`.
+
 Shared-provider fixtures live under `fixtures/providers/`. Hermes uses a synthetic SQLite schema,
 a fixed clock, and hand-checked output. The Windows core integration suite also runs the retained
 Hermes plugin on that database and compares daily tokens and costs, including reasoning already

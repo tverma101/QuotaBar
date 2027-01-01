@@ -371,6 +371,10 @@ saves rows after its timeout receiver accepts a successful result; the dashboard
 background so keyboard input stays responsive.
 Failed probes and results rejected by the timeout receiver do not save daily rows. Turning Save History
 off stops new daily writes. This is separate from the dashboard's optional JSONL snapshot history.
+The dashboard keeps the account selection locked until it applies queued usage to its card, sparkline
+and optional JSONL file. A slow or paused dashboard can delay saved-account changes during that step.
+Closing the dashboard discards queued results and releases those locks. Snapshot-write failures keep
+the usage visible and show an error in the status line.
 
 ## Headless Panel on macOS
 

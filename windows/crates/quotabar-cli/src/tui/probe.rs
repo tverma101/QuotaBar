@@ -1,4 +1,4 @@
-//! Dashboard probes collect history; the timeout receiver admits a separate persistence task.
+//! Dashboard probes collect history; the timeout receiver admits guarded publication.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,33 +16,24 @@ pub(super) async fn run_probe_with_timeout(
     version: String,
     plugin_for_err: LoadedPlugin,
     explicit_combined: bool,
-) -> PluginOutput {
+) -> PendingProbe {
     let plugin_id = plugin_for_err.manifest.id.clone();
     if !quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(
         &app_data,
         &plugin_id,
         explicit_combined,
     ) {
-        return probe_error_output(
+        return PendingProbe::without_history(probe_error_output(
             &plugin_for_err,
             "Antigravity history is disabled in Settings.".into(),
-        );
+        ));
     }
     let timeout_sec = crate::batch_probe::probe_timeout_secs();
     let worker_data = app_data.clone();
     let task = tokio::task::spawn_blocking(move || {
         PendingProbe::collect(&plugins[idx], &worker_data, &version, None)
     });
-    let pending = receive_probe(task, &plugin_for_err, Duration::from_secs(timeout_sec)).await;
-    // Admission has completed. A slow SQLite commit must not block the input loop or be
-    // reported as a timed-out probe after it was already allowed to write.
-    match tokio::task::spawn_blocking(move || pending.accept(&app_data, &plugin_id)).await {
-        Ok(output) => output,
-        Err(error) => probe_error_output(
-            &plugin_for_err,
-            format!("history task panicked or cancelled: {error}"),
-        ),
-    }
+    receive_probe(task, &plugin_for_err, Duration::from_secs(timeout_sec)).await
 }
 
 async fn receive_probe(
@@ -75,7 +66,7 @@ async fn receive_probe(
     }
 }
 
-fn probe_error_output(plugin: &LoadedPlugin, message: String) -> PluginOutput {
+pub(super) fn probe_error_output(plugin: &LoadedPlugin, message: String) -> PluginOutput {
     PluginOutput {
         provider_id: plugin.manifest.id.clone(),
         display_name: plugin.manifest.name.clone(),
@@ -103,6 +94,31 @@ mod tests {
     use quotabar_core::limits_export::probe_error_message;
     use std::sync::mpsc;
 
+    // Collection and acceptance tests complement the queued publication tests.
+    async fn run_and_accept(
+        plugins: Arc<Vec<LoadedPlugin>>,
+        idx: usize,
+        app_data: PathBuf,
+        version: String,
+        plugin: LoadedPlugin,
+        explicit_combined: bool,
+    ) -> PluginOutput {
+        let pending = run_probe_with_timeout(
+            plugins, idx, app_data.clone(), version, plugin.clone(), explicit_combined,
+        ).await;
+        let (tx, rx) = mpsc::channel::<super::super::publication::Publication>();
+        let receiver = tokio::task::spawn_blocking(move || {
+            let message = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let mut output = None;
+            message.publish(|accepted| output = Some(accepted));
+            output.unwrap()
+        });
+        assert!(super::super::publication::enqueue(pending, app_data, plugin, move |message| {
+            tx.send(message).is_ok()
+        }).await);
+        receiver.await.unwrap()
+    }
+
     #[test]
     fn dashboard_probes_use_the_saved_base_account_in_the_blocking_worker() {
         use crate::probe_history::account_tests::{checking_plugin, saved};
@@ -111,7 +127,7 @@ mod tests {
         quotabar_core::provider_accounts::upsert_account(&data.0, saved("mock")).unwrap();
         let plugin = checking_plugin();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let output = rt.block_on(run_probe_with_timeout(
+        let output = rt.block_on(run_and_accept(
             Arc::new(vec![plugin.clone()]),
             0,
             data.0.clone(),
@@ -151,7 +167,7 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let task = tokio::spawn(run_probe_with_timeout(
+            let task = tokio::spawn(run_and_accept(
                 Arc::new(vec![plugin.clone()]),
                 0,
                 data.0.clone(),
@@ -180,7 +196,7 @@ mod tests {
         let data = TestData::new();
         let plugin = history_plugin();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let output = rt.block_on(run_probe_with_timeout(
+        let output = rt.block_on(run_and_accept(
             Arc::new(vec![plugin.clone()]),
             0,
             data.0.clone(),
@@ -210,7 +226,7 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let task = tokio::spawn(run_probe_with_timeout(
+            let task = tokio::spawn(run_and_accept(
                 Arc::new(vec![plugin.clone()]),
                 0,
                 data.0.clone(),

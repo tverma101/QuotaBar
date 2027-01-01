@@ -3,7 +3,7 @@
 use std::io::{stdin, stdout, IsTerminal, Stdout};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ use ratatui::widgets::{
 
 use super::platform;
 use super::probe::run_probe_with_timeout;
+use super::probe_session::{ProbeMsg, ProbeSession};
+use super::publication;
 use super::state::AppState;
 use super::theme::{Theme, ThemePreset};
 use super::view_model::NormalizedMetricsMapper;
@@ -38,13 +40,6 @@ use crate::reset_display::format_resets_at_for_display;
 
 /// Poll interval so the main loop never blocks long enough to miss input (ms).
 const EVENT_POLL_MS: u64 = 75;
-
-enum ProbeMsg {
-    Progress { current: usize, total: usize },
-    Done(usize, PluginOutput),
-    /// Sent only after every `Done` in the current batch was queued.
-    BatchComplete,
-}
 
 fn tui_trace(debug: bool, msg: &str) {
     if debug {
@@ -147,37 +142,30 @@ fn spawn_probe_batch(
                     total,
                 });
                 let plugin_for_err = plugins[idx].clone();
-                let out = run_probe_with_timeout(
+                let pending = run_probe_with_timeout(
                     Arc::clone(&plugins),
                     idx,
                     app_data.clone(),
                     version.clone(),
-                    plugin_for_err,
+                    plugin_for_err.clone(),
                     explicit_combined,
                 )
                 .await;
-                if tx.send(ProbeMsg::Done(pos, out)).is_err() {
+                let result_tx = tx.clone();
+                if !publication::enqueue(pending, app_data.clone(), plugin_for_err, move |out| {
+                    result_tx.send(ProbeMsg::Done(pos, out)).is_ok()
+                })
+                .await
+                {
                     break;
                 }
-                // Queue BatchComplete only after every worker queued its Done.
+                // Complete only after every queued result was consumed or discarded.
                 if finished.fetch_add(1, Ordering::SeqCst) + 1 == total {
                     let _ = tx.send(ProbeMsg::BatchComplete);
                 }
             }
         });
     }
-}
-
-fn spawn_initial_probe_batch(
-    handle: &tokio::runtime::Handle,
-    tx: Sender<ProbeMsg>,
-    plugins: Arc<Vec<LoadedPlugin>>,
-    selected_indices: Vec<usize>,
-    app_data: PathBuf,
-    version: String,
-    explicit_combined: bool,
-) {
-    spawn_probe_batch(handle, tx, plugins, selected_indices, app_data, version, explicit_combined);
 }
 
 pub fn run(
@@ -249,10 +237,10 @@ pub fn run(
     state.probe_busy = true;
     state.refreshing = true;
 
-    let (tx, rx) = mpsc::channel::<ProbeMsg>();
-
-    let rt = tokio::runtime::Runtime::new().context("tokio::Runtime::new")?;
-    let handle = rt.handle().clone();
+    let session = ProbeSession::new().context("tokio::Runtime::new")?;
+    let tx = session.sender();
+    let rx = session.receiver();
+    let handle = session.handle();
 
     if no_probe {
         tui_trace(tui_debug, "run(): --no-probe, filling fake data");
@@ -263,16 +251,6 @@ pub fn run(
         state.probe_busy = false;
         state.refreshing = false;
         state.probe_progress = None;
-    } else {
-        spawn_initial_probe_batch(
-            &handle,
-            tx.clone(),
-            Arc::clone(&plugins),
-            selected_indices.clone(),
-            app_data.clone(),
-            version.clone(),
-            state.explicit_combined_antigravity,
-        );
     }
 
     enable_raw_mode().context("enable_raw_mode")?;
@@ -294,6 +272,17 @@ pub fn run(
             return Err(anyhow::anyhow!("Could not create the dashboard terminal: {error}"));
         }
     };
+    if !no_probe {
+        spawn_probe_batch(
+            handle,
+            tx.clone(),
+            Arc::clone(&plugins),
+            selected_indices.clone(),
+            app_data.clone(),
+            version.clone(),
+            state.explicit_combined_antigravity,
+        );
+    }
     let mut tick = Instant::now();
     let mut layout_ratios = normalize_ratios(config.pane_ratios);
 
@@ -304,15 +293,17 @@ pub fn run(
         &selected_indices,
         &app_data,
         &version,
-        &rx,
-        &tx,
+        rx,
+        tx,
         &mut tick,
         &mut layout_ratios,
-        &handle,
+        handle,
         &shutdown,
         tui_debug,
     );
 
+    // Discard queued envelopes before terminal cleanup can block or fail.
+    drop(session);
     let term_out = terminal.backend_mut();
     if state.config.mouse {
         let _ = execute!(term_out, DisableMouseCapture);
@@ -320,10 +311,6 @@ pub fn run(
     let _ = execute!(term_out, LeaveAlternateScreen, Show);
     let raw_mode_result = disable_raw_mode();
     crate::panic_hook::set_interactive(false);
-    // Dropping the runtime would wait for a timed-out probe still running in
-    // `spawn_blocking`; quit immediately instead.
-    drop(handle);
-    rt.shutdown_background();
     raw_mode_result?;
     result
 }
@@ -426,24 +413,8 @@ fn run_inner(
                 ProbeMsg::Progress { current, total } => {
                     state.probe_progress = Some((current, total));
                 }
-                ProbeMsg::Done(i, out) => {
-                    if i < state.outputs.len() {
-                        // Failed probes keep the error card on screen, but must not
-                        // add a fake 0% point to the sparkline or history file.
-                        if quotabar_core::limits_export::probe_error_message(&out).is_none() {
-                            let m = NormalizedMetricsMapper::from_output(&out);
-                            if i < state.rings.len() {
-                                state.rings[i].push_percent(m.primary_percent);
-                            }
-                            if state.config.persist_history {
-                                let rec =
-                                    crate::history::record_from_output(&out, chrono::Utc::now());
-                                let _ = crate::history::append_jsonl(&rec);
-                            }
-                        }
-                        state.outputs[i] = out;
-                        state.last_probe[i] = Some(Instant::now());
-                    }
+                ProbeMsg::Done(i, publication) => {
+                    publication::apply(publication, state, i, crate::history::append_jsonl);
                 }
                 ProbeMsg::BatchComplete => {
                     state.probe_busy = false;
@@ -801,10 +772,23 @@ fn maybe_schedule_probe(
                 current: 1,
                 total: 1,
             });
-            let out =
-                run_probe_with_timeout(plugins_block, idx, app_data, version, plugin_for_err, explicit_combined).await;
-            let _ = tx.send(ProbeMsg::Done(i, out));
-            let _ = tx.send(ProbeMsg::BatchComplete);
+            let pending = run_probe_with_timeout(
+                plugins_block,
+                idx,
+                app_data.clone(),
+                version,
+                plugin_for_err.clone(),
+                explicit_combined,
+            )
+            .await;
+            let result_tx = tx.clone();
+            if publication::enqueue(pending, app_data, plugin_for_err, move |out| {
+                result_tx.send(ProbeMsg::Done(i, out)).is_ok()
+            })
+            .await
+            {
+                let _ = tx.send(ProbeMsg::BatchComplete);
+            }
         });
     }
 }
@@ -1119,6 +1103,7 @@ fn draw_help_modal(f: &mut Frame, r: Rect, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     #[test]
     fn probe_batch_runs_every_provider_once_then_completes() {
@@ -1152,7 +1137,7 @@ mod tests {
             match rx.recv_timeout(Duration::from_secs(30)).expect("probe batch message") {
                 ProbeMsg::Progress { total: t, .. } => assert_eq!(t, total),
                 ProbeMsg::Done(pos, out) => {
-                    assert_eq!(out.provider_id, "mock");
+                    out.publish(|output| assert_eq!(output.provider_id, "mock"));
                     done_positions.push(pos);
                 }
                 ProbeMsg::BatchComplete => {
