@@ -649,7 +649,15 @@ mod tests {
             &(SystemTime::UNIX_EPOCH - Duration::from_secs(5)),
             since
         ));
-        assert!(file_mtime_in_window(&time(10_000_000_000_000), since));
+        // Windows' FILETIME-backed SystemTime cannot represent dates beyond chrono's range.
+        // Exercise this fallback only on platforms whose clocks can reach it.
+        let beyond_chrono = chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp() as u64 + 1;
+        assert!(chrono::DateTime::<chrono::Utc>::from_timestamp(beyond_chrono as i64, 0).is_none());
+        if let Some(out_of_range) = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(beyond_chrono))
+        {
+            assert!(file_mtime_in_window(&out_of_range, since));
+        }
         let fractional_since =
             chrono::DateTime::<chrono::Utc>::from_timestamp(150, 200_000_000).unwrap();
         let subsecond = DiscoveredFile {
