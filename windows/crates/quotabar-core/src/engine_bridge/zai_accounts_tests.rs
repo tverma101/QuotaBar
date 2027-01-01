@@ -81,8 +81,25 @@ fn saved_zai_keys_are_exclusive_and_only_the_base_card_can_use_machine_history()
         credentials("zai", "zai:work", Some(&wrong)).unwrap_err(),
         ACCOUNT_SETUP_CHANGED_ERROR
     );
-    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes"]);
+    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes", "openrouter"]);
     assert!(!crate::engine_bridge::selects("zai,hermes", "zai"));
+}
+
+#[test]
+fn blank_access_tokens_preserve_zai_session_aliases_and_history_policy() {
+    for instance in ["zai", "zai:work"] {
+        let mut account = account(instance, Some("   "));
+        account.credential.as_mut().unwrap().session_key = Some(" alias-fixture-key ".into());
+        let Some(AccountCredentials::ZaiApiKey {
+            key,
+            include_machine_history,
+        }) = credentials("zai", instance, Some(&account)).unwrap()
+        else {
+            panic!("missing Z.ai alias binding")
+        };
+        assert_eq!(key, "alias-fixture-key");
+        assert_eq!(include_machine_history, instance == "zai");
+    }
 }
 
 #[test]

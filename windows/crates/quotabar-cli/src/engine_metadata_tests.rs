@@ -195,9 +195,20 @@ fn isolated_metadata_cases() {
     unsafe { std::env::set_var("QUOTABAR_PLUGINS_DIR", &dev) };
     let custom =
         super::embedded_plugins::load_inventory(&read.app_data, read.resource_dir.as_deref());
-    assert_eq!(custom.len(), 1);
-    assert_eq!(custom[0].manifest.name, "My Hermes");
-    assert!(!custom[0].entry_script.is_empty());
+    assert_eq!(custom.len(), 2);
+    let hermes = custom
+        .iter()
+        .find(|plugin| plugin.manifest.id == "hermes")
+        .unwrap();
+    assert_eq!(hermes.manifest.name, "My Hermes");
+    assert!(!hermes.entry_script.is_empty());
+    let openrouter = custom
+        .iter()
+        .find(|plugin| plugin.manifest.id == "openrouter")
+        .unwrap();
+    assert_eq!(openrouter.manifest.name, "OpenRouter");
+    assert!(openrouter.entry_script.is_empty());
+    assert!(openrouter.icon_file_path.is_file());
     let discovered = quotabar_core::plugin_engine::discover_plugin_dirs(
         &read.app_data,
         read.resource_dir.as_deref(),
@@ -210,7 +221,7 @@ fn isolated_metadata_cases() {
         super::read::run_with_paths(&read, Some("hermes"), true, false).unwrap(),
         0
     );
-    assert!(!quotabar_core::engine_bridge::serves("openrouter"));
+    assert!(quotabar_core::engine_bridge::serves("openrouter"));
     assert!(!quotabar_core::engine_bridge::serves("zai"));
     println!("metadata cases completed");
 }

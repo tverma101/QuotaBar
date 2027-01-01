@@ -55,7 +55,7 @@ See the [provider path matrix](shared-provider-paths.md) for native roots, overr
 and the remaining Windows discovery work. The [shared account contract](shared-account-contract.md)
 records credential precedence, history ownership and the remaining account lifecycle work.
 The [OpenRouter response fixtures](../../fixtures/providers/openrouter/README.md) compare the
-engine and retained Windows plugin on saved data before any OpenRouter cutover.
+engine and retained Windows plugin on saved data, with the accepted differences for explicit opt-in.
 The [HTTP transport contract](http-transport.md) describes host-selected routing and proxy policy.
 
 `windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values
@@ -69,12 +69,25 @@ allowlist. The CLI runs its existing embedded-plugin installation fallback first
 selected engine IDs without touching their assets until a refresh needs them. A failed metadata
 write is logged and cannot replace a valid installed provider or block an unrelated cached read.
 
-Every provider stays on its plugin by default. To try Hermes in the engine, set
+Every provider stays on its plugin by default. Hermes and OpenRouter support explicit engine opt-in.
+To try Hermes in the engine, set
 `QUOTABAR_ENGINE_PROVIDERS=hermes` before starting the app or CLI, and `HERMES_HOME` if Hermes keeps
 its data outside the standard folders. Without an override, Windows checks
 `%LOCALAPPDATA%\hermes\state.db` before `~/.hermes/state.db`; macOS keeps `~/.hermes/state.db`.
-The value is a comma-separated list, limited to `PROVIDERS` in `engine_bridge.rs`. The desktop app
-collects Hermes daily history in its bounded deferred queue. It saves accepted successful results
+To try OpenRouter, set `QUOTABAR_ENGINE_PROVIDERS=openrouter` before launching, or use
+`QUOTABAR_ENGINE_PROVIDERS=hermes,openrouter` for both. OpenRouter uses each card's saved key;
+only an unconfigured base card may discover config or environment credentials. It does not rotate
+keys or contribute machine history. The opt-in preserves specific network/HTTP errors, reports
+unreadable configuration, and accepts numeric tier flags as described in its fixture corpus.
+Live provider TLS and remote proxy behavior remain unverified. Defaults and bundled plugins remain
+in place pending the separate default cutover.
+
+For rollback, remove `openrouter` from the selection (or unset it), then fully quit and restart the
+app or CLI. Its retained plugin resumes using the same saved accounts; no credential or data migration
+is needed. The environment value is a comma-separated list limited to `PROVIDERS` in `engine_bridge.rs`;
+startup logs each accepted selection and warns about unsupported IDs.
+
+The desktop app collects Hermes daily history in its bounded deferred queue. It saves accepted successful results
 only when Save History is enabled and the account's probe generation is still current, preserving
 cost coverage, active-session partial days, and token saturation. The engine probe itself never
 writes the history database. CLI batch probes save daily rows only after their timeout receiver

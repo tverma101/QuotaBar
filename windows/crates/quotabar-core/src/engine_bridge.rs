@@ -31,7 +31,7 @@ mod history;
 pub(crate) mod test_runtime;
 
 /// Providers that may refresh in the engine on Windows.
-pub const PROVIDERS: &[&str] = &["hermes"];
+pub const PROVIDERS: &[&str] = &["hermes", "openrouter"];
 
 /// Comma-separated provider IDs to refresh in the engine. Unset keeps every provider on its plugin.
 pub const PROVIDERS_ENV: &str = "QUOTABAR_ENGINE_PROVIDERS";
@@ -428,6 +428,10 @@ mod zai_dispatch_support;
 #[cfg(test)]
 #[path = "engine_bridge/zai_dispatch_tests.rs"]
 mod zai_dispatch_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/openrouter_rollout_tests.rs"]
+mod openrouter_rollout_tests;
 
 #[cfg(test)]
 #[path = "engine_bridge_tests.rs"]

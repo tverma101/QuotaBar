@@ -26,11 +26,16 @@ pub(super) fn credentials(
                     credential
                         .access_token
                         .as_deref()
+                        .map(str::trim)
                         .filter(|value| !value.is_empty())
-                        .or(credential.session_key.as_deref())
-                })
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
+                        .or_else(|| {
+                            credential
+                                .session_key
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                        })
+                });
             match key {
                 Some(key) if provider_id == "zai" => Ok(Some(AccountCredentials::ZaiApiKey {
                     key: key.to_string(),

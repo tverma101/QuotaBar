@@ -46,8 +46,8 @@ fn fresh_inventory_preserves_canonical_metadata_and_physical_icons_without_scrip
 }
 
 #[test]
-fn prepared_entries_do_not_widen_production_rollout() {
-    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes"]);
+fn unselected_entries_do_not_widen_production_rollout() {
+    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes", "openrouter"]);
     let data = tempfile::tempdir().unwrap();
     for id in ["openrouter", "zai", "antigravity-ide", "missing"] {
         assert!(!selected_ids().any(|selected| selected == id));

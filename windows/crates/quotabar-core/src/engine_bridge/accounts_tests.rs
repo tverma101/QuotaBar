@@ -52,6 +52,24 @@ fn saved_keys_bind_base_and_extra_without_generic_configuration() {
 }
 
 #[test]
+fn blank_access_tokens_do_not_hide_a_usable_session_key() {
+    for instance in ["openrouter", "openrouter:work"] {
+        for access in [None, Some(""), Some("   ")] {
+            let mut account = account(instance, None);
+            account.credential = Some(ProviderCredential {
+                access_token: access.map(str::to_owned),
+                session_key: Some(" session-fixture-key ".into()),
+                ..Default::default()
+            });
+            assert_eq!(
+                key(credentials("openrouter", instance, Some(&account)).unwrap()).as_deref(),
+                Some("session-fixture-key")
+            );
+        }
+    }
+}
+
+#[test]
 fn only_base_without_a_usable_saved_key_can_discover_local_credentials() {
     assert!(
         credentials("openrouter", "openrouter", None)
@@ -94,14 +112,16 @@ fn mismatched_account_context_is_rejected_before_refresh() {
 }
 
 #[test]
-fn hermes_still_rejects_extras_and_is_the_only_engine_opt_in() {
+fn hermes_still_rejects_extras_and_openrouter_requires_explicit_opt_in() {
     assert!(credentials("hermes", "hermes", None).unwrap().is_none());
     assert!(credentials("hermes", "hermes:work", None).is_err());
-    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes"]);
-    assert!(!crate::engine_bridge::selects(
+    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes", "openrouter"]);
+    assert!(crate::engine_bridge::selects(
         "openrouter,hermes",
         "openrouter"
     ));
+    assert!(!crate::engine_bridge::selects("hermes", "openrouter"));
+    assert!(!crate::engine_bridge::selects("", "openrouter"));
 }
 
 #[test]
