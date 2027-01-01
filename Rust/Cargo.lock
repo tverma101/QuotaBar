@@ -1124,6 +1124,7 @@ dependencies = [
  "chrono",
  "fancy-regex",
  "flate2",
+ "iana-time-zone",
  "libc",
  "memchr",
  "pbkdf2",

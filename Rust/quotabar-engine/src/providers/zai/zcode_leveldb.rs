@@ -58,14 +58,28 @@ pub fn scan_leveldb_entitlement(
     files: &[LevelDBFile],
     now: Option<f64>,
 ) -> Option<ZCodeEntitlementSnapshot> {
+    scan_leveldb_entitlement_tracked(files, now).0
+}
+
+pub(super) fn scan_leveldb_entitlement_tracked(
+    files: &[LevelDBFile],
+    now: Option<f64>,
+) -> (Option<ZCodeEntitlementSnapshot>, bool) {
     let mut sorted: Vec<&LevelDBFile> = files.iter().collect();
     sorted.sort_by(|a, b| b.modified_ns.cmp(&a.modified_ns));
 
     let mut best_snapshot: Option<Map<String, Value>> = None;
     let mut best_cached_at: f64 = -1.0;
+    let mut complete = true;
 
     for file in sorted {
         let Ok(bytes) = std::fs::read(&file.path) else {
+            complete = false;
+            crate::qlog!(
+                Warn,
+                "auth.zai",
+                "Couldn't read a ZCode entitlement file; retrying next refresh."
+            );
             continue;
         };
         let mut search_from = 0usize;
@@ -100,8 +114,10 @@ pub fn scan_leveldb_entitlement(
         }
     }
 
-    let snapshot = best_snapshot?;
-    entitlement_from_root(&snapshot, now)
+    (
+        best_snapshot.and_then(|snapshot| entitlement_from_root(&snapshot, now)),
+        complete,
+    )
 }
 
 fn parse_entitlement_snapshot(
