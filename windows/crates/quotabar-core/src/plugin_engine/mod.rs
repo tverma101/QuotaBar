@@ -1,3 +1,4 @@
+pub mod engine_metadata;
 pub(crate) mod history_memo;
 pub mod host_api;
 mod local_scan;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 const RETIRED_BUNDLED_PLUGIN_IDS: &[&str] = &["windsurf"];
 
+/// Load disk descriptors only. Hosts supplement engine metadata after install fallbacks.
 pub fn initialize_plugins(
     app_data_dir: &Path,
     resource_dir: Option<&Path>,
@@ -69,7 +71,7 @@ pub fn discover_plugin_dirs(
         }).collect()
     }
 
-    if resource_dir.is_none() {
+    if resource_dir.is_none() || std::env::var_os("QUOTABAR_PLUGINS_DIR").is_some() {
         if let Some(dev_dir) = find_dev_plugins_dir() {
             let plugins = index(&dev_dir);
             if !plugins.is_empty() {

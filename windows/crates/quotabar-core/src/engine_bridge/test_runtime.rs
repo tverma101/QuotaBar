@@ -8,7 +8,7 @@ thread_local! {
     static ENGINE: RefCell<Option<SelectedEngine>> = const { RefCell::new(None) };
 }
 
-pub(super) fn with_engine<T>(id: &str, engine: Arc<Engine>, test: impl FnOnce() -> T) -> T {
+pub(crate) fn with_engine<T>(id: &str, engine: Arc<Engine>, test: impl FnOnce() -> T) -> T {
     struct Reset(Option<SelectedEngine>);
     impl Drop for Reset {
         fn drop(&mut self) {

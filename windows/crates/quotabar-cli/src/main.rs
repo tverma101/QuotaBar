@@ -9,6 +9,8 @@ mod customize;
 mod cursor_token_usage;
 mod daemon;
 mod embedded_plugins;
+#[cfg(test)]
+mod engine_metadata_tests;
 mod history;
 mod panic_hook;
 mod probe_history;
@@ -22,7 +24,7 @@ use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use quotabar_core::paths::{self as cu_paths, ResourceDirResolution};
 use quotabar_core::plugin_engine::runtime::{MetricLine, PluginOutput, ProgressFormat};
-use quotabar_core::plugin_engine::{self, manifest::LoadedPlugin};
+use quotabar_core::plugin_engine::manifest::LoadedPlugin;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -371,21 +373,7 @@ fn exit_unknown_plugin(id: &str) -> ! {
         } = resolve_install_paths()?;
 
         let version = env!("CARGO_PKG_VERSION").to_string();
-        let (_plugin_dir, mut plugins) =
-            plugin_engine::initialize_plugins(&app_data, resource_dir.as_deref());
-        // Without a resource directory, embedded plugins are the only bundled
-        // source, so refresh them after a CLI update even when older copies
-        // already exist in app_data. Keep the empty-install fallback too.
-        if resource_dir.is_none() || plugins.is_empty() {
-            if let Err(e) = embedded_plugins::materialize_into_app_data(&app_data) {
-                log::warn!("embedded plugins: could not unpack to {}: {e}", app_data.display());
-            } else {
-                let (_p2, p2) =
-                    plugin_engine::initialize_plugins(&app_data, resource_dir.as_deref());
-                plugins = p2;
-            }
-        }
-        let plugins = Arc::new(plugins);
+        let plugins = Arc::new(embedded_plugins::load_inventory(&app_data, resource_dir.as_deref()));
 
         let config_path = CliConfig::resolve_path(cli.config.clone());
         let mut cfg = CliConfig::load_from_path(&config_path);

@@ -8,6 +8,25 @@ use std::path::Path;
 
 static PLUGINS_ROOT: Dir<'_> = include_dir!("$OUT_DIR/bundled_plugins");
 
+pub fn load_inventory(
+    app_data: &Path,
+    resource_dir: Option<&Path>,
+) -> Vec<quotabar_core::plugin_engine::manifest::LoadedPlugin> {
+    use quotabar_core::plugin_engine;
+    let (_, mut plugins) = plugin_engine::initialize_plugins(app_data, resource_dir);
+    // Refresh embedded files after CLI updates, and preserve the empty-install fallback
+    // even when a resource directory exists but its bundle is missing.
+    if resource_dir.is_none() || plugins.is_empty() {
+        if let Err(error) = materialize_into_app_data(app_data) {
+            log::warn!("embedded plugins: could not unpack to {}: {error}", app_data.display());
+        } else {
+            plugins = plugin_engine::initialize_plugins(app_data, resource_dir).1;
+        }
+    }
+    plugin_engine::engine_metadata::supplement(app_data, &mut plugins);
+    plugins
+}
+
 fn materialize_dir(dir: &Dir<'_>, plugins_dest: &Path) -> io::Result<()> {
     for entry in dir.entries() {
         match entry {

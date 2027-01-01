@@ -61,7 +61,13 @@ The [HTTP transport contract](http-transport.md) describes host-selected routing
 `windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values
 and saved credentials. `engine_bridge.rs` runs a refresh and converts the snapshot to plugin output,
 so the app, CLI and local API read it in the same shape. `plugin.json` and the icon still describe the
-provider, and one refresh uses the engine or the plugin, never both.
+provider, and one refresh uses the engine or the plugin, never both. If a selected provider has no
+installed descriptor, the host loads its compiled canonical manifest and writes its icon under
+`engine-providers/<id>/` in app data for notifications. Existing disk and development descriptors
+win. The metadata registry prepares Hermes, OpenRouter and Z.ai without extending the refresh
+allowlist. The CLI runs its existing embedded-plugin installation fallback first; `read` lists
+selected engine IDs without touching their assets until a refresh needs them. A failed metadata
+write is logged and cannot replace a valid installed provider or block an unrelated cached read.
 
 Every provider stays on its plugin by default. To try Hermes in the engine, set
 `QUOTABAR_ENGINE_PROVIDERS=hermes` before starting the app or CLI, and `HERMES_HOME` if Hermes keeps

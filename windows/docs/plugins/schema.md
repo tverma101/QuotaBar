@@ -23,7 +23,8 @@ UI renders via ProviderCard component
 
 Key points:
 
-- Each probe runs in **isolated QuickJS runtime** (no shared state between plugins or calls)
+- Each JavaScript probe runs in an **isolated QuickJS runtime** (no shared state between calls)
+- Providers selected for engine refresh bypass QuickJS and use the same output shape
 - Plugins are **synchronous or Promise-based** (unresolved promises timeout)
 - **Auto-update timer** - runs on app load and on configurable interval (5/15/30/60 min)
 
@@ -32,11 +33,17 @@ Key points:
 ```
 plugins/<id>/
   plugin.json    <- manifest (required)
-  plugin.js      <- entry script (required)
+  plugin.js      <- entry script (required for JavaScript refresh)
   icon.svg       <- plugin icon (required)
 ```
 
 Bundled plugins live under `src-tauri/resources/bundled_plugins/<id>/`.
+
+Providers explicitly selected for shared engine refresh may omit the entry script. When their
+installed descriptor is missing, the host supplies compiled canonical metadata and an icon under
+`engine-providers/<id>/` in app data. Existing disk and development descriptors take precedence.
+The registry prepares Hermes, OpenRouter and Z.ai metadata; only Hermes can currently be selected
+in production. This does not enable a provider or change saved display settings.
 
 ## Manifest Schema (`plugin.json`)
 
@@ -51,7 +58,7 @@ Bundled plugins live under `src-tauri/resources/bundled_plugins/<id>/`.
   "links": [{ "label": "Status", "url": "https://status.example.com" }],
   "lines": [
     { "type": "badge", "label": "Plan", "scope": "overview" },
-    { "type": "progress", "label": "Usage", "scope": "overview", "primary": true },
+    { "type": "progress", "label": "Usage", "scope": "overview", "primaryOrder": 1 },
     { "type": "text", "label": "Details", "scope": "detail" }
   ]
 }
@@ -71,7 +78,7 @@ Bundled plugins live under `src-tauri/resources/bundled_plugins/<id>/`.
 Validation rules:
 
 - `entry` must be relative (not absolute)
-- `entry` must exist within the plugin directory
+- `entry` must exist within the plugin directory unless the shared engine serves this provider
 - `id` must match `globalThis.__openusage_plugin.id`
 - `icon` must be relative and point to an SVG file (use `fill="currentColor"` for theme compatibility)
 - `links[].url` (if provided) must be an `http://` or `https://` URL
@@ -95,18 +102,19 @@ loading skeletons instantly while probes execute asynchronously.
 | `type`    | string  | Yes      | One of: `text`, `progress`, `badge`, `barChart`   |
 | `label`   | string  | Yes      | Static label shown in the UI for this line        |
 | `scope`   | string  | Yes      | `"overview"` or `"detail"` - where line appears   |
-| `primary` | boolean | No       | If `true`, this progress line appears in tray icon |
+| `primaryOrder` | number | No | Priority for selecting a primary progress line; lower values come first |
 
 - `"overview"` - shown on both Overview tab and plugin detail pages
 - `"detail"` - shown only on plugin detail pages
 
 ### Primary Progress (Tray Icon)
 
-Plugins can optionally mark one progress line as `primary: true`. This progress metric will be displayed as a horizontal bar in the system tray icon, allowing users to see usage at a glance without opening the app.
+Progress lines can declare `primaryOrder`. The host sorts these candidates by ascending priority;
+saved tray settings can override the default selection.
 
 Rules:
-- Only `type: "progress"` lines can be primary (the flag is ignored on other types)
-- Only the **first** `primary: true` line is used (subsequent ones are ignored)
+- Only `type: "progress"` lines participate (`primaryOrder` is ignored on other types)
+- Equal priorities keep manifest order; a missing candidate allows the next available one
 - Up to 4 enabled plugins with primary progress are shown in the tray (in plugin order)
 - If no data is available yet, the bar shows as a track without fill
 
@@ -116,7 +124,7 @@ Example:
 {
   "lines": [
     { "type": "badge", "label": "Plan", "scope": "overview" },
-    { "type": "progress", "label": "Plan usage", "scope": "overview", "primary": true },
+    { "type": "progress", "label": "Plan usage", "scope": "overview", "primaryOrder": 1 },
     { "type": "progress", "label": "Extra", "scope": "detail" },
     { "type": "text", "label": "Resets", "scope": "detail" }
   ]
@@ -261,7 +269,7 @@ A complete, working plugin that fetches data and displays all three line types.
   "icon": "icon.svg",
   "lines": [
     { "type": "badge", "label": "Status", "scope": "overview" },
-    { "type": "progress", "label": "Usage", "scope": "overview", "primary": true },
+    { "type": "progress", "label": "Usage", "scope": "overview", "primaryOrder": 1 },
     { "type": "text", "label": "Fetched at", "scope": "detail" }
   ]
 }

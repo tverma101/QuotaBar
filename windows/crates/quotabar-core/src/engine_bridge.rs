@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 mod accounts;
 mod history;
 #[cfg(test)]
-mod test_runtime;
+pub(crate) mod test_runtime;
 
 /// Providers that may refresh in the engine on Windows.
 pub const PROVIDERS: &[&str] = &["hermes"];
