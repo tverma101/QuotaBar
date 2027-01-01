@@ -61,6 +61,13 @@ For any provider below:
 Pasted credentials **override** env vars and local files for **that instance only**.
 If multiple accounts refresh in the app at the same time, their rotated credentials are saved independently. Renaming an account preserves its latest stored credentials, even during a refresh. An edit cannot recreate an account that has already been removed.
 
+The app and CLI `read` refreshes check the saved account again before showing new quota or saving history. If
+another process removes or clears the account, replaces its credentials or changes its Codex home
+during a refresh, the old result is rejected. An unreadable account store also shows an account-setup
+error. Select the account and refresh again. Renaming and normal token renewal still work.
+Other CLI commands and the terminal dashboard continue to use this PC's login rather than saved
+account overrides.
+
 ---
 
 ## Step-by-step by provider

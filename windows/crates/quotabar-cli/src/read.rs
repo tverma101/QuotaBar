@@ -108,7 +108,13 @@ pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
         if let Some(message) = probe_limits_error(&output) {
             errors.push(LimitsError { provider_id: id.clone(), message: message.to_string() });
         } else if output.provider_id == *id {
-            snapshots.insert(id.clone(), CachedPluginSnapshot::from_output(output, Utc::now()));
+            if !matches!(attempt.account_probe.with_current(|| {
+                snapshots.insert(id.clone(), CachedPluginSnapshot::from_output(output, Utc::now()));
+            }), Ok(Some(()))) {
+                log::warn!("[cli:{id}] account changed or could not be checked before quota acceptance");
+                errors.push(LimitsError { provider_id: id.clone(),
+                    message: "Account setup changed or couldn't be checked. Select the account and refresh again.".into() });
+            }
         } else {
             errors.push(LimitsError {
                 provider_id: id.clone(),

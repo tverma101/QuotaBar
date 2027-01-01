@@ -1,15 +1,15 @@
+pub use super::probe_result::CollectedProbe;
 use crate::plugin_engine::host_api;
 use crate::plugin_engine::manifest::LoadedPlugin;
-use crate::provider_accounts::{self, ProviderAccountContext};
+use crate::provider_accounts::{self, AccountProbe, ProviderAccountContext};
 use rquickjs::{Array, Context, Ctx, Error, Object, Promise, Runtime, Value};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const PROBE_TIMEOUT_SECS: u64 = 30;
+pub(super) const PROBE_TIMEOUT_SECS: u64 = 30;
 /// Bound a single probe's QuickJS heap so a runaway plugin returns an error
 /// output instead of growing the shared worker process until the OS kills it.
 const PROBE_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -172,16 +172,10 @@ pub fn run_probe_with_history(
     account: Option<ProviderAccountContext>,
     refresh_history: bool,
 ) -> PluginOutput {
-    run_probe_with_account_timeout(
-        plugin,
-        app_data_dir,
-        app_version,
-        account,
-        Duration::from_secs(PROBE_TIMEOUT_SECS),
-        refresh_history,
-        None,
-        None,
+    CollectedProbe::collect(
+        plugin, app_data_dir, app_version, account, refresh_history, None,
     )
+    .save_history(app_data_dir)
 }
 
 pub fn run_probe_in_batch(
@@ -191,92 +185,11 @@ pub fn run_probe_in_batch(
     account: Option<ProviderAccountContext>,
     opencode_go_batch: Option<Arc<host_api::OpenCodeGoProbeBatch>>,
 ) -> PluginOutput {
-    run_probe_with_account_timeout(
-        plugin,
-        app_data_dir,
-        app_version,
-        account,
-        Duration::from_secs(PROBE_TIMEOUT_SECS),
-        false,
-        None,
-        opencode_go_batch,
-    )
+    CollectedProbe::collect(plugin, app_data_dir, app_version, account, false, opencode_go_batch)
+        .save_history(app_data_dir)
 }
 
-pub fn run_probe_with_deferred_usage(
-    plugin: &LoadedPlugin,
-    app_data_dir: &PathBuf,
-    app_version: &str,
-    account: ProviderAccountContext,
-) -> (PluginOutput, Vec<String>) {
-    run_probe_with_deferred_usage_and_history(plugin, app_data_dir, app_version, account, false)
-}
-
-pub fn run_probe_with_deferred_usage_and_history(
-    plugin: &LoadedPlugin,
-    app_data_dir: &PathBuf,
-    app_version: &str,
-    account: ProviderAccountContext,
-    refresh_history: bool,
-) -> (PluginOutput, Vec<String>) {
-    run_probe_with_deferred_usage_history_and_batch(
-        plugin,
-        app_data_dir,
-        app_version,
-        account,
-        refresh_history,
-        None,
-    )
-}
-
-pub fn run_probe_with_deferred_usage_history_and_batch(
-    plugin: &LoadedPlugin,
-    app_data_dir: &PathBuf,
-    app_version: &str,
-    account: ProviderAccountContext,
-    refresh_history: bool,
-    opencode_go_batch: Option<Arc<host_api::OpenCodeGoProbeBatch>>,
-) -> (PluginOutput, Vec<String>) {
-    collect_probe_usage(
-        plugin, app_data_dir, app_version, Some(account), refresh_history, opencode_go_batch,
-    )
-}
-
-/// Returns daily rows without writing them, including probes without a saved account.
-/// The receiving caller must discard failed/expired results before committing the rows.
-pub fn run_probe_collecting_usage(
-    plugin: &LoadedPlugin,
-    app_data_dir: &PathBuf,
-    app_version: &str,
-    account: Option<ProviderAccountContext>,
-) -> (PluginOutput, Vec<String>) {
-    collect_probe_usage(plugin, app_data_dir, app_version, account, false, None)
-}
-
-fn collect_probe_usage(
-    plugin: &LoadedPlugin,
-    app_data_dir: &PathBuf,
-    app_version: &str,
-    account: Option<ProviderAccountContext>,
-    refresh_history: bool,
-    opencode_go_batch: Option<Arc<host_api::OpenCodeGoProbeBatch>>,
-) -> (PluginOutput, Vec<String>) {
-    let usage = Rc::new(RefCell::new(host_api::DeferredUsageBuffer::default()));
-    let output = run_probe_with_account_timeout(
-        plugin,
-        app_data_dir,
-        app_version,
-        account,
-        Duration::from_secs(PROBE_TIMEOUT_SECS),
-        refresh_history,
-        Some(Rc::clone(&usage)),
-        opencode_go_batch,
-    );
-    let payloads = usage.borrow_mut().take();
-    (output, payloads)
-}
-
-fn run_probe_with_account_timeout(
+pub(super) fn run_probe_with_account_timeout(
     plugin: &LoadedPlugin,
     app_data_dir: &PathBuf,
     app_version: &str,
@@ -285,36 +198,48 @@ fn run_probe_with_account_timeout(
     refresh_history: bool,
     deferred_usage: Option<host_api::DeferredUsage>,
     opencode_go_batch: Option<Arc<host_api::OpenCodeGoProbeBatch>>,
+    account_probe: AccountProbe,
 ) -> PluginOutput {
     let plugin_id = account
         .as_ref()
         .map(|account| account.instance_id.clone())
         .unwrap_or_else(|| plugin.manifest.id.clone());
-    let identity_generation = if matches!(plugin.manifest.id.as_str(), "claude" | "codex") {
-        provider_accounts::begin_history_identity_probe(app_data_dir, &plugin_id).filter(|_| {
-            let Some(account) = &account else { return true };
-            let Some(path) = &account.store_path else { return true };
-            provider_accounts::load_store_path(path).is_ok_and(|store| {
-                let stored = store.accounts.get(&plugin_id);
-                let current = stored
-                    .map(|entry| &entry.credential)
-                    .filter(|credential| !credential.is_empty());
-                current == account.credential.as_ref()
-                    && stored.and_then(|entry| entry.codex_home.as_ref()) == account.codex_home.as_ref()
-            })
-        })
-    } else {
-        None
-    };
     let display_name = account
         .as_ref()
         .filter(|account| !account.label.trim().is_empty())
         .map(|account| format!("{} ({})", plugin.manifest.name, account.label.trim()))
         .unwrap_or_else(|| plugin.manifest.name.clone());
+    let account_error = || {
+        probe_fault_output(plugin, &plugin_id, &display_name,
+            "Account setup changed or couldn't be checked. Select the account and refresh again.".into())
+    };
+    if account
+        .as_ref()
+        .is_some_and(|account| account.base_provider_id != plugin.manifest.id)
+    {
+        log::warn!("[probe:{plugin_id}] selected account belongs to a different provider");
+        return account_error();
+    }
+    let identity_generation = match account_probe.with_current(|| {
+        matches!(plugin.manifest.id.as_str(), "claude" | "codex")
+            .then(|| provider_accounts::begin_history_identity_probe(app_data_dir, &plugin_id))
+            .flatten()
+    }) {
+        Ok(Some(generation)) => generation,
+        _ => {
+            log::warn!("[probe:{plugin_id}] saved account is unavailable or changed before refresh");
+            return account_error();
+        }
+    };
     if crate::engine_bridge::serves(&plugin.manifest.id) {
-        return crate::engine_bridge::probe(
+        let output = crate::engine_bridge::probe(
             plugin, &plugin_id, &display_name, account.as_ref(), timeout, deferred_usage,
         );
+        return if matches!(account_probe.with_current(|| ()), Ok(Some(()))) {
+            output
+        } else {
+            super::probe_result::account_error(output)
+        };
     }
     let runtime_error = || probe_fault_output(plugin, &plugin_id, &display_name, "runtime error".to_string());
     let timeout_message = format!("probe timed out after {}s", timeout.as_secs());
@@ -355,7 +280,7 @@ fn run_probe_with_account_timeout(
     let app_data = app_data_dir.clone();
 
     super::local_scan::begin_probe();
-    ctx.with(|ctx| {
+    let output = ctx.with(|ctx| {
         let error_output = |message: String| {
             let mut output = probe_fault_output(plugin, &plugin_id, &display_name, message);
             // Tokens may still turn up, so "not logged in" would be premature.
@@ -372,7 +297,12 @@ fn run_probe_with_account_timeout(
             account.as_ref(),
             &app_data,
             app_version,
-            host_api::ProbeNetwork { deadline, opencode_go_batch, deferred_usage },
+            host_api::ProbeNetwork {
+                deadline,
+                opencode_go_batch,
+                deferred_usage,
+                account_probe: Some(account_probe.clone()),
+            },
         )
         .is_err()
         {
@@ -530,8 +460,8 @@ fn run_probe_with_account_timeout(
                 if let Some(generation) = identity_generation
                     && let Ok(key) = result.get::<_, String>("verifiedHistoryIdentity")
                 {
-                    provider_accounts::finish_history_identity_probe(
-                        &app_data, &plugin_id, generation, &plugin.manifest.id, &key,
+                    account_probe.defer_history_identity(
+                        &app_data, &plugin_id, generation, &plugin.manifest.id, key,
                     );
                 }
                 lines
@@ -553,7 +483,12 @@ fn run_probe_with_account_timeout(
             lines,
             icon_url,
         }
-    })
+    });
+    if matches!(account_probe.with_current(|| ()), Ok(Some(()))) {
+        output
+    } else {
+        super::probe_result::account_error(output)
+    }
 }
 
 /// Call a named export on `__openusage_plugin` (e.g. `claimResetCredit`) with JSON args.
@@ -609,7 +544,12 @@ pub fn run_guarded_plugin_action(
             account.as_ref(),
             &app_data,
             app_version,
-            host_api::ProbeNetwork { deadline, opencode_go_batch: None, deferred_usage: None },
+            host_api::ProbeNetwork {
+                deadline,
+                opencode_go_batch: None,
+                deferred_usage: None,
+                account_probe: None,
+            },
         )
         .map_err(|_| "host api injection failed".to_string())?;
         host_api::patch_http_wrapper(&ctx).map_err(|_| "http wrapper failed".to_string())?;
@@ -1565,7 +1505,8 @@ mod tests {
             codex_home: None,
             store_path: None,
         };
-        let (output, payloads) = run_probe_with_deferred_usage(&plugin, &app_data, "0.0.0", account);
+        let (output, payloads) = CollectedProbe::collect(&plugin, &app_data, "0.0.0", Some(account), false, None)
+            .accept(|output, payloads| (output, payloads)).unwrap();
         assert_eq!(output.provider_id, "test:work");
         assert_eq!(payloads.len(), 1);
         let usage: JsonValue = serde_json::from_str(&payloads[0]).unwrap();
@@ -2018,12 +1959,10 @@ mod tests {
                     let plugin = test_plugin_with_id("stress", "Stress", script);
                     let dir = temp_app_dir(&format!("parallel-probe-{worker}"));
                     for iteration in 0..10 {
-                        let (output, payloads) = run_probe_with_deferred_usage(
-                            &plugin,
-                            &dir,
-                            "test",
-                            account("stress:worker", "stress", "Worker", "token"),
-                        );
+                        let (output, payloads) = CollectedProbe::collect(
+                            &plugin, &dir, "test",
+                            Some(account("stress:worker", "stress", "Worker", "token")), false, None,
+                        ).accept(|output, payloads| (output, payloads)).unwrap();
                         if output.provider_id != "stress:worker" || payloads.len() != 1 {
                             return Err(format!("worker {worker} iteration {iteration} produced invalid output"));
                         }

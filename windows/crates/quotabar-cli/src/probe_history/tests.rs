@@ -122,3 +122,99 @@ fn persistence_failure_keeps_the_measurement_and_adds_a_friendly_warning() {
     assert!(warning.starts_with("Synthetic qualification."));
     assert!(warning.contains("daily history couldn't be saved"));
 }
+
+#[test]
+fn saved_account_changes_reject_cli_quota_and_history_but_valid_rotation_accepts() {
+    use quotabar_core::provider_accounts::{self, ProviderAccount, ProviderCredential};
+    struct TestKey;
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            provider_accounts::set_test_master_key(None);
+        }
+    }
+    provider_accounts::set_test_master_key(Some([39; 32]));
+    let _key = TestKey;
+    for mutation in [
+        "unchanged",
+        "rename",
+        "rotate",
+        "delete",
+        "replace",
+        "clear",
+        "family",
+        "unreadable",
+    ] {
+        let data = TestData::new();
+        let mut stored = ProviderAccount {
+            instance_id: "mock:work".into(),
+            base_provider_id: "mock".into(),
+            label: "Work".into(),
+            credential: ProviderCredential {
+                access_token: Some("saved-fixture-key".into()),
+                ..Default::default()
+            },
+            codex_home: None,
+        };
+        provider_accounts::upsert_account(&data.0, stored.clone()).unwrap();
+        let account = ProviderAccountContext {
+            instance_id: stored.instance_id.clone(),
+            base_provider_id: stored.base_provider_id.clone(),
+            label: stored.label.clone(),
+            credential: Some(stored.credential.clone()),
+            codex_home: None,
+            store_path: Some(provider_accounts::store_path(&data.0)),
+        };
+        let mut plugin = history_plugin();
+        if mutation == "rotate" {
+            plugin.entry_script.push_str(r#";const originalProbe=globalThis.__openusage_plugin.probe;
+                globalThis.__openusage_plugin.probe=ctx=>{
+                    ctx.host.credentials.update(JSON.stringify({accessToken:"rotated-fixture-key"}));
+                    return originalProbe(ctx);
+                };"#);
+        }
+        let pending = PendingProbe::collect(&plugin, &data.0, "test", Some(account));
+        assert!(!data.exists());
+        match mutation {
+            "rename" => {
+                stored.label = "Renamed".into();
+                provider_accounts::upsert_account(&data.0, stored).unwrap();
+            }
+            "delete" => provider_accounts::delete_account(&data.0, &stored.instance_id).unwrap(),
+            "unreadable" => {
+                std::fs::write(provider_accounts::store_path(&data.0), "broken").unwrap()
+            }
+            "replace" | "clear" | "family" => {
+                match mutation {
+                    "replace" => {
+                        stored.credential.access_token = Some("replacement-fixture-key".into())
+                    }
+                    "clear" => stored.credential = ProviderCredential::default(),
+                    "family" => stored.base_provider_id = "other".into(),
+                    _ => unreachable!(),
+                }
+                provider_accounts::upsert_account(&data.0, stored).unwrap();
+            }
+            _ => {}
+        }
+        let output = pending.accept(&data.0, "mock:work");
+        assert_eq!(output.provider_id, "mock:work");
+        let accepted = matches!(mutation, "unchanged" | "rename" | "rotate");
+        assert_eq!(
+            probe_error_message(&output).is_none(),
+            accepted,
+            "{mutation}"
+        );
+        assert_eq!(data.exists(), accepted, "{mutation}");
+        if accepted {
+            assert_eq!(
+                quotabar_core::usage_daily::list_all(&data.0).unwrap().len(),
+                1
+            );
+        }
+        assert!(
+            !serde_json::to_string(&output)
+                .unwrap()
+                .contains("fixture-key")
+        );
+    }
+}

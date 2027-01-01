@@ -995,28 +995,28 @@ fn run_and_emit_probe(
         )
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        plugin_engine::runtime::run_probe_with_deferred_usage_history_and_batch(
+        plugin_engine::runtime::CollectedProbe::collect(
             &plugin,
             data_dir,
             version,
-            account_context,
+            Some(account_context),
             refresh_history,
             opencode_go_batch,
         )
     }));
-    let (output, payloads) = result.unwrap_or_else(|_| {
+    let collected = result.unwrap_or_else(|_| {
         log::error!("probe {} panicked", plugin_id);
-        (
+        plugin_engine::runtime::CollectedProbe::without_history(
             plugin_engine::runtime::probe_fault_output(
                 &plugin,
                 &plugin_id,
                 &probe_display_name,
                 "The probe crashed. Try again or update the app.".to_string(),
             ),
-            Vec::new(),
         )
     });
-    let display_name = output.display_name.clone();
+    let display_name = collected.display_name().to_string();
+    let account_probe = collected.account_probe();
     let scan_local_usage = {
         let coord = probe_coord()
             .lock()
@@ -1025,60 +1025,73 @@ fn run_and_emit_probe(
             log::debug!("discarding superseded probe {}", plugin_id);
             return;
         }
-        let has_error = output.lines.iter().any(|line| {
-            matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "Error")
-        });
-        let persist = !has_error && persist_usage_history_enabled(handle);
-        if has_error {
-            log::warn!("probe {} completed with error", plugin_id);
-            local_http_api::record_probe_failure(&plugin_id);
-        } else {
-            log::info!(
-                "probe {} completed ok ({} lines)",
-                plugin_id,
-                output.lines.len()
-            );
-            // A rate-limit notice must not replace the last measured quota.
-            if quotabar_core::limits_export::probe_limits_error(&output).is_none()
-                || !local_http_api::has_measured_quota(&plugin_id)
-            {
-                local_http_api::cache_successful_output(&output);
-            } else {
+        let accepted = collected.accept(|output, payloads| {
+            let has_error = output.lines.iter().any(|line| {
+                matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "Error")
+            });
+            let persist = !has_error && persist_usage_history_enabled(handle);
+            if has_error {
+                log::warn!("probe {} completed with error", plugin_id);
                 local_http_api::record_probe_failure(&plugin_id);
-            }
-            if persist {
-                if let Err(e) = quotabar_core::usage_history::append_probe_snapshot(data_dir, &output) {
-                    log::debug!("usage history append: {}", e);
+            } else {
+                log::info!(
+                    "probe {} completed ok ({} lines)",
+                    plugin_id,
+                    output.lines.len()
+                );
+                // A rate-limit notice must not replace the last measured quota.
+                if quotabar_core::limits_export::probe_limits_error(&output).is_none()
+                    || !local_http_api::has_measured_quota(&plugin_id)
+                {
+                    local_http_api::cache_successful_output(&output);
+                } else {
+                    local_http_api::record_probe_failure(&plugin_id);
                 }
-                let mut daily_updated = false;
-                for payload in payloads {
-                    match quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
-                        Ok(changed) => daily_updated |= changed,
-                        Err(e) => log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e),
+                if persist {
+                    if let Err(e) = quotabar_core::usage_history::append_probe_snapshot(data_dir, &output) {
+                        log::debug!("usage history append: {}", e);
+                    }
+                    let mut daily_updated = false;
+                    for payload in payloads {
+                        match quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
+                            Ok(changed) => daily_updated |= changed,
+                            Err(e) => log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e),
+                        }
+                    }
+                    if daily_updated {
+                        let _ = handle.emit("usage-daily:updated", ());
                     }
                 }
-                if daily_updated {
-                    let _ = handle.emit("usage-daily:updated", ());
-                }
+            }
+            #[cfg(target_os = "windows")]
+            let scan_local_usage = persist && allow_windows_post_probe_local_usage(
+                &plugin_id,
+                output.lines.iter().any(|line| {
+                    matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "History")
+                }),
+            );
+            #[cfg(not(target_os = "windows"))]
+            let scan_local_usage = persist;
+            let _ = handle.emit(
+                "probe:result",
+                ProbeResult {
+                    batch_id: batch_id.to_string(),
+                    output,
+                },
+            );
+            scan_local_usage
+        });
+        match accepted {
+            Ok(scan_local_usage) => scan_local_usage,
+            Err(output) => {
+                local_http_api::record_probe_failure(&plugin_id);
+                let _ = handle.emit(
+                    "probe:result",
+                    ProbeResult { batch_id: batch_id.to_string(), output },
+                );
+                false
             }
         }
-        #[cfg(target_os = "windows")]
-        let scan_local_usage = persist && allow_windows_post_probe_local_usage(
-            &plugin_id,
-            output.lines.iter().any(|line| {
-                matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "History")
-            }),
-        );
-        #[cfg(not(target_os = "windows"))]
-        let scan_local_usage = persist;
-        let _ = handle.emit(
-            "probe:result",
-            ProbeResult {
-                batch_id: batch_id.to_string(),
-                output,
-            },
-        );
-        scan_local_usage
     };
     if scan_local_usage {
         quotabar_core::cli_usage_scanners::post_probe_local_usage_daily(
@@ -1089,10 +1102,17 @@ fn run_and_emit_probe(
                 let coord = probe_coord()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if coord.is_current(&plugin_id, generation)
-                    && quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?
-                {
-                    let _ = handle.emit("usage-daily:updated", ());
+                if coord.is_current(&plugin_id, generation) {
+                    match account_probe.with_current(|| {
+                        quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)
+                    }) {
+                        Ok(Some(Ok(true))) => {
+                            let _ = handle.emit("usage-daily:updated", ());
+                        }
+                        Ok(Some(Err(error))) => return Err(error),
+                        Err(_) => log::warn!("[probe:{plugin_id}] account could not be checked before local history acceptance"),
+                        _ => {}
+                    }
                 }
                 Ok(())
             },

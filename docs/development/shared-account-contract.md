@@ -42,8 +42,30 @@ passes and after a base-card scan has warmed the cache. Live subscription cache 
 keyed by the selected API key. A credential for another provider family fails with an account-setup
 error instead of triggering machine discovery.
 
-This prepares account isolation. Fixture parity, complete probe dispatch tests, account-store
-acceptance fences and provider metadata still need qualification before Windows cutover.
+This prepares account isolation. Fixture parity, complete probe dispatch tests and provider
+metadata still need qualification before Windows cutover.
+
+## Windows result acceptance
+
+App probes and CLI `read` refreshes keep their selected saved account until publication. They
+recheck its provider family, instance, credentials and Codex home under the same cross-process lock
+used by account edits. The lock covers quota caching, history writes and app result events. Local
+history collected after a refresh repeats the check before saving. Removal, clearing, replacement, a changed home or
+an unreadable store rejects the result with an account-setup error. Renaming remains valid. An
+unconfigured base card may still use local discovery; a missing extra card cannot.
+
+A successful saved-token rotation advances the probe's expected credential only after the guarded
+store write succeeds. A later unrelated replacement still rejects its result. Claude and Codex
+verified history identities are staged during collection and published only with an accepted
+successful result. Their generation check prevents an older probe from replacing a newer identity;
+rejecting an old result does not erase a newer identity.
+
+Use `CollectedProbe` and its acceptance callback when publication is deferred. Keep cache and history
+writes inside that callback, which must not edit the account store. Dropping a collected probe saves
+neither history nor verified identity. Direct runtime helpers perform their history acceptance
+before returning. Legacy CLI list, probe, export and TUI commands still use machine discovery and
+do not select saved account overrides. These checks cover the Windows account store; native
+login-source lifecycle requirements below still apply before further engine cutovers.
 
 ## Provider matrix
 

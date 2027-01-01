@@ -73,7 +73,11 @@ cost coverage, active-session partial days, and token saturation. The engine pro
 writes the history database. CLI batch probes save daily rows only after their timeout receiver
 accepts the result; the TUI admits a separate background save after its timeout check, keeping SQLite
 off the dashboard input loop. Failed probes and results rejected before acceptance cannot save daily
-rows. These writes follow the desktop Save History preference, separate
+rows. App probes and CLI `read` refreshes also recheck the saved account under its cross-process store lock before
+publishing quota or history. Removed, cleared, replaced or unreadable accounts are rejected;
+renames and the probe's own guarded token rotation remain valid. Verified Claude/Codex history
+identities are published at acceptance, so discarded results cannot claim history ownership.
+These writes follow the desktop Save History preference, separate
 from the TUI's optional JSONL snapshots. Both paths count Hermes reasoning
 once, within output tokens. The checked input
 and output for each such provider is in `fixtures/providers/<id>/`.

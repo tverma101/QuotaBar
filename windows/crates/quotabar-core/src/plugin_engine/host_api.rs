@@ -63,6 +63,7 @@ pub(crate) struct ProbeNetwork {
     pub deadline: ProbeDeadline,
     pub opencode_go_batch: Option<Arc<OpenCodeGoProbeBatch>>,
     pub deferred_usage: Option<DeferredUsage>,
+    pub account_probe: Option<provider_accounts::AccountProbe>,
 }
 
 impl OpenCodeGoProbeBatch {
@@ -767,6 +768,7 @@ pub fn inject_host_api<'js>(
             deadline: ProbeDeadline::none(),
             opencode_go_batch: None,
             deferred_usage: None,
+            account_probe: None,
         },
     )
 }
@@ -780,7 +782,12 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     app_version: &str,
     network: ProbeNetwork,
 ) -> rquickjs::Result<()> {
-    let ProbeNetwork { deadline, opencode_go_batch, deferred_usage } = network;
+    let ProbeNetwork {
+        deadline,
+        opencode_go_batch,
+        deferred_usage,
+        account_probe,
+    } = network;
     let globals = ctx.globals();
     let probe_ctx = Object::new(ctx.clone())?;
 
@@ -830,7 +837,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_crypto(ctx, &host)?;
     inject_env(ctx, &host, base_plugin_id)?;
     inject_http(ctx, &host, instance_id, deadline, opencode_go_batch)?;
-    inject_credentials(ctx, &host, account)?;
+    inject_credentials(ctx, &host, account, account_probe)?;
     inject_keychain(ctx, &host, instance_id)?;
     inject_sqlite(ctx, &host, instance_id)?;
     inject_chromium_cookies(ctx, &host, instance_id)?;
@@ -1672,6 +1679,7 @@ fn inject_credentials<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
     account: Option<&ProviderAccountContext>,
+    account_probe: Option<provider_accounts::AccountProbe>,
 ) -> rquickjs::Result<()> {
     let credentials_obj = Object::new(ctx.clone())?;
     let credential = Rc::new(RefCell::new(
@@ -1708,13 +1716,16 @@ fn inject_credentials<'js>(
                 let Some(expected) = current.as_ref() else {
                     return Ok(None);
                 };
-                let updated = provider_accounts::update_credential_at_path(path, id, expected, update)
-                    .map_err(|e| {
-                        Exception::throw_message(
-                            &ctx_inner,
-                            &format!("credential update failed: {}", e),
-                        )
-                    })?;
+                let updated = match &account_probe {
+                    Some(probe) => probe.update_credential(expected, update),
+                    None => provider_accounts::update_credential_at_path(path, id, expected, update),
+                }
+                .map_err(|e| {
+                    Exception::throw_message(
+                        &ctx_inner,
+                        &format!("credential update failed: {}", e),
+                    )
+                })?;
                 match updated {
                     Some(credential) => {
                         let json = serde_json::to_string(&credential)

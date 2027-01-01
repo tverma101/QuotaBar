@@ -3,7 +3,7 @@
 use super::*;
 use crate::plugin_engine::host_api::{install_http_mock, take_http_mock_requests};
 use crate::plugin_engine::manifest::load_single_plugin;
-use crate::plugin_engine::runtime::run_probe_collecting_usage;
+use crate::plugin_engine::runtime::CollectedProbe;
 use crate::provider_accounts::ProviderCredential;
 use quotabar_engine::providers::openrouter::{CREDITS_URL, KEY_URL, fixture_support as fixtures};
 use serde_json::Value;
@@ -109,12 +109,9 @@ fn shared_openrouter_fixtures_match_bridge_and_retained_plugin_twice() {
                 codex_home: None,
                 store_path: None,
             };
-            let (legacy, daily) = run_probe_collecting_usage(
-                &plugin,
-                &dir.path().to_path_buf(),
-                "test",
-                Some(account),
-            );
+            let (legacy, daily) = CollectedProbe::collect(
+                &plugin, &dir.path().to_path_buf(), "test", Some(account), false, None,
+            ).accept(|output, payloads| (output, payloads)).unwrap();
             assert!(daily.is_empty(), "OpenRouter must not emit machine history");
             for output in [&shared, &legacy] {
                 assert_eq!(output.provider_id, instance);
