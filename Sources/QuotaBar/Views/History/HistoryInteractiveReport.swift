@@ -13,13 +13,15 @@ struct HistoryInteractiveReport: View {
     @AppStorage(ModelNameSetting.key) private var modelNameData = Data()
     @State private var editingModel = false
     @State private var filtered: HistorySelectionResult?
+    @State private var derivedCache = HistoryTimelineDerivedCache()
 
     var body: some View {
         let request = HistorySelectionRequest(report: report, model: model?.filter)
         let current = filtered?.request == request ? filtered?.report : nil
         let loadingModel = model != nil && current == nil
         modelButton
-        HistoryTokenTimelineView(report: current ?? report, density: density, calendar: calendar) {
+        HistoryTokenTimelineView(report: current ?? report, density: density, calendar: calendar,
+                                 derivedCache: derivedCache) {
             period = $0
         }
         // Keep the timeline's selected range and pin while the index resolves
@@ -31,7 +33,7 @@ struct HistoryInteractiveReport: View {
         .task(id: request) { await refreshModel(request) }
         if !loadingModel {
             HistoryPeriodCards(report: current ?? report, density: density, calendar: calendar, period: period,
-                               onModel: modelAction)
+                               derivedCache: derivedCache, onModel: modelAction)
         }
     }
 
@@ -99,17 +101,20 @@ private struct HistoryPeriodCards: View {
     let density: DensitySetting
     let calendar: Calendar
     let period: HistoryReportPeriod?
+    let derivedCache: HistoryTimelineDerivedCache
     let onModel: ((HistoryModelSelection) -> Void)?
 
+    @AppStorage(HistoryTimelineRange.key) private var range = HistoryTimelineRange.all
+    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendSetting.metricFallback
     @State private var filtered: HistorySelectionResult?
 
     var body: some View {
         let request = HistorySelectionRequest(report: report, period: period)
         Group {
             if period == nil || report.detailIndex == nil {
-                HistoryProviderCards(report: report, density: density, onModel: onModel)
+                cards(report)
             } else if let filtered, filtered.request == request {
-                HistoryProviderCards(report: filtered.report, density: density, periodTitle: period?.title, onModel: onModel)
+                cards(filtered.report)
             } else {
                 HistorySelectionProgress()
             }
@@ -120,6 +125,20 @@ private struct HistoryPeriodCards: View {
                   !Task.isCancelled else { return }
             filtered = HistorySelectionResult(request: request, report: result)
         }
+    }
+
+    /// `shown` holds the picked days' amounts; the trends always cover the whole range.
+    private func cards(_ shown: HistoryReport) -> some View {
+        let timeline = derivedCache.timeline(series: report.tokenSeries, through: report.generatedAt,
+                                             range: range, calendar: calendar)
+        return HistoryProviderCards(
+            report: shown, density: density, periodTitle: period?.title,
+            trend: {
+                HistoryCardTrend(timeline: timeline, providerID: $0, focus: metric, selected: period?.column,
+                                 calendar: calendar)
+            },
+            onModel: onModel
+        )
     }
 }
 
@@ -152,19 +171,27 @@ struct HistoryProviderCards: View {
     let report: HistoryReport
     let density: DensitySetting
     var periodTitle: String?
+    var trend: ((String) -> HistoryCardTrend?)?
     var onModel: ((HistoryModelSelection) -> Void)?
 
     var body: some View {
         let total = report.range == .allTime ? report.lifetime : report.last30
+        let groups = HistorySectionGroup.groups(for: report)
         // The chart and the first provider should not have to wait for every
         // model row in the report to mount, especially when switching ranges.
         LazyVStack(spacing: density.sectionSpacing) {
-            ForEach(HistorySectionGroup.groups(for: report)) { group in
+            ForEach(groups) { group in
                 HistoryProviderCard(
                     section: group.section, accounts: group.accounts, periodCost: total.cost, density: density,
                     range: report.range, periodCostIsIncomplete: total.hasIncompleteCost, periodTitle: periodTitle,
-                    onModel: onModel
+                    trend: trend?(group.id), onModel: onModel
                 )
+            }
+            if groups.contains(where: \.section.hasIncompleteCost) {
+                Text("≥ means some usage couldn’t be priced.")
+                    .font(.system(size: density.supportingPointSize - 2))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
             }
         }
     }

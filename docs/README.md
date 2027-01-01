@@ -4,12 +4,14 @@ Most behavior pages cover the macOS menu-bar app. For the Windows installer, tra
 
 ## Using QuotaBar
 
-- [Dashboard](dashboard.md) — the popover: rows, toggles, reordering, keyboard shortcuts
+- [Dashboard](dashboard.md) — the popover: Usage, History, and Speed, plus reordering and keyboard shortcuts
 - [Menu bar](menu-bar.md) — pinning metrics into the menu bar
 - [Settings](settings.md) — every option, what it changes
 - [Which Providers Are On](provider-enablement.md) — local setup discovery and provider selection
 - [Refreshing & caching](refreshing.md) — when data updates and what happens when a fetch fails
 - [iCloud Sync](icloud-sync.md) — how spend history is combined across Macs
+- [Codex automatic resets](codex-auto-reset.md) — use banked Codex resets before they expire
+- [Diagnose a problem](triage.md) — have a coding agent find out why QuotaBar is misbehaving
 - [Model pricing](pricing.md) — how spend tiles price tokens, and where the rates come from
 - [Privacy & usage data](privacy.md) — daily activity and optional usage analytics
 
@@ -28,11 +30,13 @@ What each provider tracks, where its credentials come from, and what to do when 
 - [Claude](providers/claude.md)
 - [Codex](providers/codex.md)
 - [Copilot](providers/copilot.md)
-- [Cursor](providers/cursor.md)
 - [Devin](providers/devin.md)
+- [Factory Droid](providers/factory.md)
 - [Freebuff](providers/freebuff.md)
 - [Grok](providers/grok.md)
+- [Grok Build](providers/cursor.md) (formerly Cursor)
 - [Hermes](providers/hermes.md)
+- [Muse Code](providers/muse.md)
 - [OpenCode](providers/opencode.md)
 - [OpenRouter](providers/openrouter.md)
 - [Z.ai](providers/zai.md)

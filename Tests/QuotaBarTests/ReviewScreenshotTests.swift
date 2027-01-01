@@ -212,7 +212,8 @@ final class ReviewScreenshotTests: XCTestCase {
         }
         // The same card with API cost in focus.
         defaults.set(TotalSpendMetric.cost.rawValue, forKey: TotalSpendSetting.metricKey)
-        let costView = HistoryTokenTimelineView(report: report, density: .regular, calendar: calendar)
+        let costView = HistoryTokenTimelineView(report: report, density: .regular, calendar: calendar,
+                                                derivedCache: HistoryTimelineDerivedCache())
             .padding(14)
             .frame(width: 320)
             .background(PanelStyleSetting.offset.trayColor)

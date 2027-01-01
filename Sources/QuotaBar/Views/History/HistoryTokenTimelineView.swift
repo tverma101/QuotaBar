@@ -24,6 +24,10 @@ struct HistoryTokenTimelineView: View {
     let report: HistoryReport
     let density: DensitySetting
     let calendar: Calendar
+    /// Folds the timeline and its per-metric projection/chart once per (series, day, range,
+    /// calendar, metric); hover and pin renders reuse it instead of refolding on every mouse move.
+    /// The provider cards below read their trends from the same fold.
+    let derivedCache: HistoryTimelineDerivedCache
     var onPeriodChange: ((HistoryReportPeriod?) -> Void)? = nil
 
     @Environment(LayoutStore.self) private var layout
@@ -34,9 +38,6 @@ struct HistoryTokenTimelineView: View {
     @AppStorage(HistoryTimelineRange.key) private var range = HistoryTimelineRange.all
     @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendSetting.metricFallback
     @State private var pin: ClosedRange<Date>?
-    /// Folds the timeline and its per-metric projection/chart once per (series, day, range,
-    /// calendar, metric); hover and pin renders reuse it instead of refolding on every mouse move.
-    @State private var derivedCache = HistoryTimelineDerivedCache()
 
     private var motionEnabled: Bool { !reduceAnimations && !systemReduceMotion }
 
