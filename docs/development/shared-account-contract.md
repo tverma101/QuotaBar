@@ -24,8 +24,10 @@ environment credentials, in the existing order. The engine has no OpenRouter cre
 rotation or local daily history to attach to an extra account.
 
 This mapping uses the account context already loaded by the Windows caller. Existing encrypted
-storage and publication fences remain in Windows. Enabling another provider still needs fixture
-parity and the remaining lifecycle checks below; this mapping is not a new account-store reader.
+storage and publication fences remain in Windows. Synthetic tests now cover OpenRouter's complete
+saved-account dispatch and acceptance path, including both account keys, errors, cancellation and
+the absence of local history. Real transport and provider metadata still need qualification before
+cutover. The mapping is not a new account-store reader.
 
 ## Z.ai binding
 

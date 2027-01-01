@@ -11,6 +11,18 @@ host. Both paths replay every case twice. The plugin uses base and extra account
 saved keys; local credential discovery is disabled. No live probe runs both implementations.
 The fixtures do not enable OpenRouter engine refresh; Hermes remains the only engine opt-in.
 
+Windows core tests also send every case twice through saved base and extra accounts, runtime
+dispatch, the bridge and an injected engine containing the real OpenRouter provider. Each account
+has a different synthetic key, and the JavaScript entry throws if dispatch reaches it. A control
+without engine injection proves that entry runs and fails. The injection exists only in unit tests
+and stays on one thread; it does not change the production provider allowlist or process environment.
+
+These dispatch tests check key-specific requests, card identity and labels, errors, cancellation,
+empty history output and account-store acceptance. Missing extra-account credentials never borrow
+the local key, while an unconfigured base can use its temporary config file. Renaming remains valid;
+removal, replacement and an unreadable store reject a collected result. No live HTTP or native
+credential store is used.
+
 ## Checked rules
 
 - Paid account: $100 credits minus $25.25 used leaves $74.75. A $20 key with $18.75 remaining has
@@ -47,7 +59,7 @@ The retained plugin does not expose error categories. The comparison checks its 
 and badge, while the engine's category is checked against the shared facts. These differences need
 an explicit decision if the Windows provider is later switched. Credential discovery, missing saved
 keys, cancellation and transport exceptions also have separate provider/account unit tests; this
-corpus covers saved-key HTTP responses, not the entire cutover contract.
+corpus and dispatch tests still do not qualify real HTTP transport or the entire cutover contract.
 
 ## Run and update
 
@@ -55,6 +67,7 @@ From the repository root:
 
     cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib openrouter::fixture_support
     cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib openrouter_fixtures_tests
+    cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib openrouter_dispatch_tests
 
 Normal engine and Windows core suites run these tests on macOS, Windows and Linux CI. Shared fixture
 changes select those workflows through the existing routing rules.

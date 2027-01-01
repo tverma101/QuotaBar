@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 
 mod accounts;
 mod history;
+#[cfg(test)]
+mod test_runtime;
 
 /// Providers that may refresh in the engine on Windows.
 pub const PROVIDERS: &[&str] = &["hermes"];
@@ -56,6 +58,10 @@ pub fn configure_once(app_data: &Path) -> bool {
 
 /// Whether this provider's refresh goes to the engine instead of its plugin.
 pub fn serves(provider_id: &str) -> bool {
+    #[cfg(test)]
+    if test_runtime::engine(provider_id).is_some() {
+        return true;
+    }
     std::env::var(PROVIDERS_ENV).is_ok_and(|setting| selects(&setting, provider_id))
 }
 
@@ -77,6 +83,10 @@ pub fn refresh(
     ctx: RefreshContext,
 ) -> Option<ProviderSnapshot> {
     let request = InFlight::start(instance_id, &ctx.cancel);
+    #[cfg(test)]
+    if let Some(engine) = test_runtime::engine(provider_id) {
+        return engine.refresh(provider_id, ctx, Some(request.id));
+    }
     Engine::global().refresh(provider_id, ctx, Some(request.id))
 }
 
@@ -402,6 +412,10 @@ mod hermes_fixtures_tests;
 #[cfg(test)]
 #[path = "engine_bridge/openrouter_fixtures_tests.rs"]
 mod openrouter_fixtures_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/openrouter_dispatch_tests.rs"]
+mod openrouter_dispatch_tests;
 
 #[cfg(test)]
 #[path = "engine_bridge_tests.rs"]
