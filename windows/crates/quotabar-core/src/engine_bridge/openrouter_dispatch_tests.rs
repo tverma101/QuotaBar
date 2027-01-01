@@ -1,6 +1,6 @@
 //! Exercise saved accounts -> runtime dispatch -> bridge -> real OpenRouter provider -> acceptance.
 
-use super::{openrouter_fixtures_tests::presentation, test_runtime, *};
+use super::{fixture_support::presentation, test_runtime, *};
 use crate::limits_export::probe_error_message;
 use crate::plugin_engine::{manifest::load_single_plugin, runtime::CollectedProbe};
 use crate::provider_accounts::{self, ProviderAccount, ProviderCredential};
