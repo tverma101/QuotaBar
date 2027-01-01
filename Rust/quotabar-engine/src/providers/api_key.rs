@@ -30,6 +30,8 @@ pub enum ReadKeyError {
 pub struct ApiKeySpec {
     pub provider_id: &'static str,
     pub config_paths: Vec<PathBuf>,
+    /// Shadowed native/compatibility files removed with the selected files, never read as fallbacks.
+    pub additional_delete_paths: Vec<PathBuf>,
     pub env_names: &'static [&'static str],
     pub missing_key_error: &'static str,
     pub save_failed_error: &'static str,
@@ -119,7 +121,11 @@ impl ApiKeySpec {
 
     /// Remove any saved key files across all candidate paths; missing files are no-ops.
     pub fn delete_key(&self) -> Result<(), String> {
-        for path in &self.config_paths {
+        for path in self
+            .config_paths
+            .iter()
+            .chain(&self.additional_delete_paths)
+        {
             if !path.exists() {
                 continue;
             }
@@ -260,6 +266,7 @@ mod tests {
         let spec = ApiKeySpec {
             provider_id: "openrouter",
             config_paths: vec![primary.clone(), alt.clone()],
+            additional_delete_paths: Vec::new(),
             env_names: &[],
             missing_key_error: "missing",
             save_failed_error: "save_failed",
@@ -295,6 +302,7 @@ mod tests {
             let spec = ApiKeySpec {
                 provider_id,
                 config_paths: vec![path.clone()],
+                additional_delete_paths: Vec::new(),
                 env_names: &[],
                 missing_key_error: "missing",
                 save_failed_error: "save_failed",

@@ -128,9 +128,9 @@ fn editor_config_picks_github_dot_com_and_yaml_parses_user() {
     )
     .unwrap();
     let store = CopilotAuthStore {
-        editor_apps_path: apps.clone(),
-        editor_hosts_path: hosts.clone(),
-        gh_hosts_path: gh.clone(),
+        editor_paths: vec![apps.clone(), hosts.clone()],
+        gh_hosts_paths: vec![gh.clone()],
+        require_gh_account: false,
     };
     let host_none = Arc::new(TestKeychainHost::new(|_| SecureReadOutcome::NotFound));
     host::with_test_host(host_none, || {
@@ -163,9 +163,9 @@ fn editor_config_picks_github_dot_com_and_yaml_parses_user() {
 fn keychain_permission_refusal_and_service_only_guards() {
     let dir = tempfile::tempdir().unwrap();
     let store = CopilotAuthStore {
-        editor_apps_path: dir.path().join("apps.json"),
-        editor_hosts_path: dir.path().join("hosts.json"),
-        gh_hosts_path: dir.path().join("hosts.yml"),
+        editor_paths: vec![dir.path().join("apps.json"), dir.path().join("hosts.json")],
+        gh_hosts_paths: vec![dir.path().join("hosts.yml")],
+        require_gh_account: false,
     };
     let h = Arc::new(TestKeychainHost::new(|req| {
         assert_eq!(req.service, GH_KEYCHAIN_SERVICE);
@@ -188,8 +188,8 @@ fn keychain_permission_refusal_and_service_only_guards() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&store.gh_hosts_path, "github.com:\n  user: octo\n").unwrap();
-        std::fs::set_permissions(&store.gh_hosts_path, std::fs::Permissions::from_mode(0o000))
+        std::fs::write(&store.gh_hosts_paths[0], "github.com:\n  user: octo\n").unwrap();
+        std::fs::set_permissions(&store.gh_hosts_paths[0], std::fs::Permissions::from_mode(0o000))
             .unwrap();
         let h2 = Arc::new(TestKeychainHost::new(|_| {
             panic!("must not query service-only keychain when hosts.yml is unreadable")
@@ -203,7 +203,7 @@ fn keychain_permission_refusal_and_service_only_guards() {
                 INVALID_CREDENTIALS_MSG
             );
         });
-        std::fs::set_permissions(&store.gh_hosts_path, std::fs::Permissions::from_mode(0o644))
+        std::fs::set_permissions(&store.gh_hosts_paths[0], std::fs::Permissions::from_mode(0o644))
             .unwrap();
     }
 }
@@ -218,9 +218,9 @@ fn maps_paid_and_org_managed_seats_and_paginates_org_discovery() {
     )
     .unwrap();
     let store = CopilotAuthStore {
-        editor_apps_path: apps,
-        editor_hosts_path: dir.path().join("h.json"),
-        gh_hosts_path: dir.path().join("gh.yml"),
+        editor_paths: vec![apps, dir.path().join("h.json")],
+        gh_hosts_paths: vec![dir.path().join("gh.yml")],
+        require_gh_account: false,
     };
 
     // 401 -> authExpired, 403 -> http4xx
@@ -345,9 +345,9 @@ fn user_endpoint_403_rate_limit_is_not_reported_as_access_denied() {
     )
     .unwrap();
     let store = CopilotAuthStore {
-        editor_apps_path: apps,
-        editor_hosts_path: dir.path().join("h.json"),
-        gh_hosts_path: dir.path().join("gh.yml"),
+        editor_paths: vec![apps, dir.path().join("h.json")],
+        gh_hosts_paths: vec![dir.path().join("gh.yml")],
+        require_gh_account: false,
     };
     let p = CopilotProvider::new(
         store.clone(),

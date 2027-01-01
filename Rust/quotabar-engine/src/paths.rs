@@ -4,6 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
+mod app_data;
+pub(crate) use app_data::{config_delete_paths_for, config_paths_for};
+pub use app_data::{local_app_data, platform_app_support, roaming_app_data, xdg_data_home};
+
 #[derive(Clone, Debug)]
 pub struct Paths {
     /// The user's home directory (`$HOME`, `%USERPROFILE%`).
@@ -87,36 +91,6 @@ fn default_app_data(home: &Path) -> PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/share"))
             .join("com.tverma101.quotabar")
-    }
-}
-
-/// `~/.local/share` on every platform: several agent CLIs (Devin, OpenCode) use the XDG layout even
-/// on macOS and Windows.
-pub fn xdg_data_home() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/share"))
-}
-
-/// Per-platform application-support root for Electron/VS Code style apps
-/// (macOS `~/Library/Application Support`, Windows `%APPDATA%`, Linux `~/.config`).
-pub fn platform_app_support() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        home().join("Library/Application Support")
-    }
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home().join("AppData/Roaming"))
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home().join(".config"))
     }
 }
 

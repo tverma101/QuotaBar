@@ -24,7 +24,18 @@ pub const DELETE_FAILED_ERROR: &str = "Couldn't remove the saved OpenRouter API 
 pub fn live_spec() -> ApiKeySpec {
     ApiKeySpec {
         provider_id: "openrouter",
-        config_paths: CONFIG_PATHS.iter().map(|p| paths::expand_home(p)).collect(),
+        config_paths: paths::config_paths_for(
+            &paths::home(),
+            cfg!(windows),
+            &paths::roaming_app_data(),
+            &CONFIG_PATHS,
+        ),
+        additional_delete_paths: paths::config_delete_paths_for(
+            &paths::home(),
+            cfg!(windows),
+            &paths::roaming_app_data(),
+            &CONFIG_PATHS,
+        ),
         env_names: &ENV_NAMES,
         missing_key_error: MISSING_KEY_ERROR,
         save_failed_error: SAVE_FAILED_ERROR,
@@ -36,6 +47,7 @@ pub fn spec_with_paths(config_paths: Vec<PathBuf>) -> ApiKeySpec {
     ApiKeySpec {
         provider_id: "openrouter",
         config_paths,
+        additional_delete_paths: Vec::new(),
         env_names: &ENV_NAMES,
         missing_key_error: MISSING_KEY_ERROR,
         save_failed_error: SAVE_FAILED_ERROR,

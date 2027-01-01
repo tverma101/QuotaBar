@@ -199,6 +199,14 @@ pub trait Host: Send + Sync {
     fn env_var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok().filter(|v| !v.is_empty())
     }
+    /// Actual Windows known folders, including redirected profiles. Other hosts can leave these
+    /// unset; provider discovery then uses the host environment and configured home.
+    fn roaming_app_data(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn local_app_data(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// Default host for tests and the CLI: logs to stderr, has no credential store.

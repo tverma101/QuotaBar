@@ -4,6 +4,7 @@ pub mod auth;
 pub mod client;
 pub mod mapper;
 pub mod org;
+mod paths;
 
 #[cfg(test)]
 mod tests;
