@@ -86,14 +86,32 @@ impl ClaudeLogScanner {
     /// `$XDG_CONFIG_HOME/claude` (default `~/.config/claude`) and `~/.claude`. Cowork's per-session
     /// `.claude` sandboxes are always appended: they live under the desktop app's own container, so
     /// `CLAUDE_CONFIG_DIR` (a terminal-CLI override) doesn't speak for them.
-    pub(super) fn claude_roots(&self) -> Vec<PathBuf> {
+    pub(super) fn claude_roots(&self) -> Option<Vec<PathBuf>> {
         if self.history_only {
-            return self.additional_history_directories.clone();
+            return Some(self.additional_history_directories.clone());
         }
-        fn add_if_valid(roots: &mut Vec<PathBuf>, dir: PathBuf) {
-            if dir.join("projects").exists() && !roots.contains(&dir) {
-                roots.push(dir);
+        fn add_if_valid(roots: &mut Vec<PathBuf>, dir: PathBuf) -> Option<()> {
+            let key = format!(
+                "claude.projects.unavailable.{}",
+                stable_fingerprint(&dir.to_string_lossy())
+            );
+            match std::fs::metadata(dir.join("projects")) {
+                Ok(_) => {
+                    if !roots.contains(&dir) {
+                        roots.push(dir);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    diagnostic_gate::log_once(&key, || {
+                        qlog!(Warn, host::plugin_tag("claude"),
+                            "could not inspect a Claude projects directory ({e}); preserving last-good history");
+                    });
+                    return None;
+                }
             }
+            diagnostic_gate::clear(&key);
+            Some(())
         }
         const INVALID_PREFIX: &str = "claude.config-dir.invalid.";
         let mut roots: Vec<PathBuf> = Vec::new();
@@ -108,7 +126,7 @@ impl ClaudeLogScanner {
                     if dir.file_name().is_some_and(|name| name == "projects") && dir.exists() {
                         dir.pop();
                     }
-                    add_if_valid(&mut roots, dir);
+                    add_if_valid(&mut roots, dir)?;
                 }
                 if roots.is_empty() {
                     diagnostic_gate::log_once(
@@ -131,21 +149,21 @@ impl ClaudeLogScanner {
                     .filter(|v| !v.is_empty())
                     .map(|v| expand_home(&self.home, &v))
                     .unwrap_or_else(|| self.home.join(".config"));
-                add_if_valid(&mut roots, xdg.join("claude"));
-                add_if_valid(&mut roots, self.home.join(".claude"));
+                add_if_valid(&mut roots, xdg.join("claude"))?;
+                add_if_valid(&mut roots, self.home.join(".claude"))?;
             }
         }
         for directory in &self.additional_history_directories {
-            add_if_valid(&mut roots, directory.clone());
+            add_if_valid(&mut roots, directory.clone())?;
         }
         for sandbox in cowork_claude_dirs(
             &self.desktop_data_directories,
             self.organization_id.as_deref(),
             self.account_id.as_deref(),
-        ) {
-            add_if_valid(&mut roots, sandbox);
+        )? {
+            add_if_valid(&mut roots, sandbox)?;
         }
-        roots
+        Some(roots)
     }
 
     /// The source files in scope for this scanner: every `*.jsonl` under the roots, narrowed to the
@@ -207,29 +225,29 @@ fn cowork_claude_dirs(
     desktop_directories: &[PathBuf],
     organization_id: Option<&str>,
     account_id: Option<&str>,
-) -> Vec<PathBuf> {
+) -> Option<Vec<PathBuf>> {
     let lowered = |dir: &Path| dir.file_name().map(|n| n.to_string_lossy().to_lowercase());
     let mut dirs = Vec::new();
     for desktop in desktop_directories {
-        for group in subdirectories(&desktop.join("local-agent-mode-sessions")) {
+        for group in subdirectories(&desktop.join("local-agent-mode-sessions"))? {
             if organization_id.is_some()
                 && account_id.is_some()
                 && lowered(&group).as_deref() != account_id
             {
                 continue;
             }
-            for sub in subdirectories(&group) {
+            for sub in subdirectories(&group)? {
                 if organization_id.is_some() && lowered(&sub).as_deref() != organization_id {
                     continue;
                 }
-                let mut sessions = subdirectories(&sub);
+                let mut sessions = subdirectories(&sub)?;
                 let holders: Vec<PathBuf> = sessions
                     .iter()
                     .filter(|d| d.file_name().is_some_and(|n| n == "agent"))
                     .cloned()
                     .collect();
                 for holder in holders {
-                    sessions.extend(subdirectories(&holder));
+                    sessions.extend(subdirectories(&holder)?);
                 }
                 dirs.extend(sessions.into_iter().map(|session| session.join(".claude")));
             }
@@ -237,38 +255,48 @@ fn cowork_claude_dirs(
     }
     dirs.sort_by_cached_key(|dir| dir.to_string_lossy().into_owned());
     dirs.dedup();
-    dirs
+    Some(dirs)
 }
 
 /// Visible child directories (symlinks are not followed). A missing directory is simply empty; any
-/// other failure is logged once, since it hides Cowork sessions.
-fn subdirectories(dir: &Path) -> Vec<PathBuf> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            diagnostic_gate::log_once(
-                &format!(
-                    "claude.cowork.unreadable.{}",
-                    stable_fingerprint(&dir.to_string_lossy())
-                ),
-                || {
-                    qlog!(
-                        Warn,
-                        host::plugin_tag("claude"),
-                        "could not list Cowork session directories: {e}"
-                    );
-                },
-            );
-            return Vec::new();
+/// other failure is logged once and keeps the scan incomplete, since it hides Cowork sessions.
+fn subdirectories(dir: &Path) -> Option<Vec<PathBuf>> {
+    let read_children = || -> std::io::Result<Vec<PathBuf>> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut dirs = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with('.') && entry.file_type()?.is_dir()
+            {
+                dirs.push(entry.path());
+            }
         }
+        Ok(dirs)
     };
-    entries
-        .filter_map(Result::ok)
-        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .collect()
+    let key = format!(
+        "claude.cowork.unreadable.{}",
+        stable_fingerprint(&dir.to_string_lossy())
+    );
+    match read_children() {
+        Ok(dirs) => {
+            diagnostic_gate::clear(&key);
+            Some(dirs)
+        }
+        Err(e) => {
+            diagnostic_gate::log_once(&key, || {
+                qlog!(
+                    Warn,
+                    host::plugin_tag("claude"),
+                    "could not list Cowork session directories ({e}); preserving last-good history"
+                );
+            });
+            None
+        }
+    }
 }
 
 /// Every `*.jsonl` under each root's `projects/`, path-sorted so the dedup pass (keep-first wins) is
@@ -305,6 +333,9 @@ pub fn usage_files_if_complete(
     Some(files)
 }
 
+#[cfg(all(test, unix))]
+mod access_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +345,87 @@ mod tests {
     };
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn invalid_cowork_root_preserves_both_native_and_gateway_history() {
+        let home = tempfile::tempdir().unwrap();
+        let desktop = home.path().join("desktop");
+        let cowork = desktop.join("local-agent-mode-sessions");
+        let mut config = ClaudeLogConfig::new(home.path().into());
+        config.desktop_data_directories = vec![desktop];
+        config.env = Arc::new(|_| None);
+        config.incremental = Some(Arc::new(ClaudeIncrementalScanner::new(
+            ClaudeLineParser::default(),
+            "cowork-completeness",
+            None,
+        )));
+        for (root, id, input) in [
+            (home.path().join(".claude"), "cli", 10),
+            (
+                cowork.join("account/org/agent/local_session/.claude"),
+                "cowork",
+                20,
+            ),
+        ] {
+            let projects = root.join("projects/test");
+            std::fs::create_dir_all(&projects).unwrap();
+            let row = json!({
+                "type": "assistant", "timestamp": "2026-12-09T21:00:00Z",
+                "message": {"id": id, "model": "claude-sonnet-4",
+                    "usage": {"input_tokens": input, "output_tokens": 1}}
+            });
+            std::fs::write(projects.join("log.jsonl"), format!("{row}\n")).unwrap();
+        }
+        let scanner = ClaudeLogScanner::new(config);
+        let pricing = ModelPricing::default();
+        let cancel = CancelToken::new();
+        let now = 1_796_854_800.0;
+        let complete = scanner.scan_result(2, now, &pricing, &cancel);
+        let ClaudeScanResult::Complete(Some(ref scan)) = complete else {
+            panic!("expected both CLI and Cowork history");
+        };
+        assert_eq!(
+            scan.series
+                .daily
+                .iter()
+                .map(|day| day.total_tokens)
+                .sum::<i64>(),
+            32
+        );
+        assert!(scanner.gateway_entries(2, now, None, &cancel).is_some());
+
+        let saved = home.path().join("saved-cowork");
+        std::fs::rename(&cowork, &saved).unwrap();
+        std::fs::write(&cowork, "not a directory").unwrap();
+        assert_eq!(
+            scanner.scan_result(2, now, &pricing, &cancel),
+            ClaudeScanResult::Incomplete
+        );
+        assert!(scanner.gateway_entries(2, now, None, &cancel).is_none());
+
+        // Explicit history-only requests must not inspect unrelated Desktop folders.
+        assert!(scanner
+            .gateway_entries(2, now, Some(vec![home.path().join(".claude")]), &cancel)
+            .is_some());
+        std::fs::remove_file(&cowork).unwrap();
+        std::fs::rename(&saved, &cowork).unwrap();
+        assert_eq!(scanner.scan_result(2, now, &pricing, &cancel), complete);
+        assert!(scanner.aggregate_hits_for_test() > 0);
+    }
+
+    #[test]
+    fn missing_cowork_directories_are_empty_but_existing_files_are_incomplete() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("sessions");
+        assert_eq!(subdirectories(&path), Some(Vec::new()));
+        std::fs::write(&path, "not a directory").unwrap();
+        assert_eq!(subdirectories(&path), None);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::create_dir(path.join(".hidden")).unwrap();
+        std::fs::write(path.join("unrelated-file"), "ignored").unwrap();
+        assert_eq!(subdirectories(&path), Some(Vec::new()));
+    }
 
     #[test]
     fn additional_projects_extend_history_without_replacing_default_projects() {
