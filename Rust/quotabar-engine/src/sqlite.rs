@@ -13,6 +13,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[path = "sqlite_stamp.rs"]
+mod stamp;
+pub use stamp::{file_stamp, FileStamp};
+
 #[derive(Debug)]
 pub enum SqliteError {
     /// The database exists but could not be opened or queried (locked, corrupt, permission denied).
@@ -273,33 +277,19 @@ pub fn value_as_text(value: rusqlite::types::ValueRef<'_>) -> Option<String> {
     }
 }
 
-/// Size + modification time (ns) of one file, `None` when absent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct FileStamp {
-    pub len: u64,
-    pub mtime_ns: i128,
-}
-
-pub fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i128,
-            Err(e) => -(e.duration().as_nanos() as i128),
-        })
-        .unwrap_or(0);
-    Some(FileStamp {
-        len: meta.len(),
-        mtime_ns,
-    })
-}
-
 /// The revision of a SQLite database: the stamps of the main file, its write-ahead log and its
-/// rollback journal. Any of them moving means the content may have changed.
+/// rollback journal, including file identity and metadata-change time.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub struct SourceSignature(pub Vec<Option<FileStamp>>);
+
+impl SourceSignature {
+    /// Missing sources and unavailable revision metadata must reach the reader instead of
+    /// reusing potentially stale facts. Old serialized stamps also require a fresh read.
+    pub fn is_reusable(&self) -> bool {
+        self.0.first().is_some_and(Option::is_some)
+            && self.0.iter().flatten().all(FileStamp::is_reliable)
+    }
+}
 
 pub fn source_signature(path: &Path) -> SourceSignature {
     SourceSignature(sibling_paths(path).iter().map(|p| file_stamp(p)).collect())

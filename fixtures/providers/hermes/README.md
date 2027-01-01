@@ -26,5 +26,52 @@ fixtures/providers also select those CI jobs. The Windows bridge/plugin comparis
 
 When changing expected output, derive the new values from the SQL inputs and documented counting
 rules, review the change, then run both commands. Do not copy actual output into the expected
-files without checking its meaning. Additional malformed, rotated, truncated, and DST cases
-remain part of the shared fixture work tracked in issue 343.
+files without checking its meaning.
+
+## Database Changes And Clock Boundaries
+
+The adversarial-cases.json file replays nine portable sequences against one scanner per sequence.
+Every step runs twice, checking changed data and then the unchanged cached result. Each starts
+with only the today session from state.sql. The adversarial-expected.json file supplies exact
+period, daily, model, error, cost-completeness and partial-session facts. No pricing feed, network,
+real credentials or user history is used.
+
+- Replacement and in-place rewrite preserve file size and modification time. Changing input
+  from 1,000 to 2,000 makes 10,300 tokens; changing the recorded cost makes $0.75. These cases
+  must invalidate the old 9,300-token, $0.50 cache.
+- Corruption preserves size and modification time too. Truncation, removal and subsequent valid
+  restoration check that errors never publish old history and recovery needs no restart.
+- An older row inserted after the newer row adds 600 tokens and $0.25 on July 14, making the
+  week and month 9,900 tokens and $0.75. Today stays 9,300 and $0.50. An OpenCode-billed row
+  contributes neither tokens nor dollars to Hermes.
+- Negative, fractional, text and excessive counts, negative cost, malformed/future timestamps
+  and malformed model accounting must fail as unreadable data. Restoration must recover.
+- An active session with no recorded cost retains 9,300 measured tokens, absent dollar amounts,
+  incomplete daily cost and partial flags on the day, periods and model.
+- Midnight clears Today while retaining the week, month and daily history. Moving the clock
+  back invalidates the cache. Cancellation publishes no history, and a later refresh succeeds.
+- Deleting every session produces empty history and empty periods, rather than old cached totals.
+
+Two additional Unix cases run in a child process with an explicit POSIX daylight-saving rule.
+They cover a 23-hour spring day, both occurrences of the repeated fall hour, the following
+midnight and clock rollback. Their three rows measure 10, 20 and 30 tokens, with exactly
+representable costs $0.125, $0.25 and $0.50. The transition day contains 50 tokens and $0.75;
+the preceding day has 10 tokens and $0.125. March's week/month include all 60 tokens and $0.875.
+November's month excludes the October 31 row, while the week still includes it. Each following
+Monday starts a new day and week.
+
+The child uses Command::env and must emit a completion marker; the parent environment and
+machine time zone stay untouched. Windows runs the nine portable sequences and the earlier
+fixed-offset cases. These do not certify native Windows DST behavior. The existing retained
+plugin comparison above remains a separate baseline; the new adversarial facts are canonical
+engine expectations, not a claim of legacy parity for every case.
+
+Run the additional engine and Windows history-adapter checks from the repository root:
+
+    cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib hermes::fixture_support
+    cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib hermes_fixtures_tests
+
+The Windows check reuses the same corpus and checks raw daily totals, cost-completeness,
+partial/saturation flags, empty/error history suppression and friendly error output. Native
+engine tests also check preserved-mtime rewrites of the database, WAL and rollback journal.
+Concurrent-writer consistency and native Windows DST remain separate fixture work in issue 343.

@@ -48,6 +48,13 @@ The engine suite also reads shared day-zone cases that check daily dates against
 under UTC, date-boundary offsets, and half-hour offsets. See the
 [Hermes fixture guide](../../fixtures/providers/hermes/README.md) for inputs, expected values,
 commands, and the review process for changing a golden result.
+The same corpus includes preserved-size/mtime replacements and rewrites, truncation, corruption
+and recovery, out-of-order rows, malformed accounting, cancellation and clock changes. Unix child
+processes also check spring/fall daylight-saving transitions without changing the parent time zone.
+Run these with `cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib hermes::fixture_support`
+and the shared Windows history-adapter check with
+`cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib hermes_fixtures_tests`.
+Native Windows DST and concurrent-writer consistency remain separate work.
 
 OpenRouter's [shared response fixtures](../../fixtures/providers/openrouter/README.md) check exact
 engine facts and Windows presentation, then run the retained plugin in QuickJS on the same saved

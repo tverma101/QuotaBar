@@ -78,7 +78,8 @@ impl HermesUsageScanner {
         {
             let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = guard.as_ref() {
-                if cached.path == path
+                if signature.is_reusable()
+                    && cached.path == path
                     && cached.signature == signature
                     && now >= cached.scanned_at
                     && now < cached.valid_until

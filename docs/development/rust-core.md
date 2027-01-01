@@ -77,6 +77,11 @@ rows. These writes follow the desktop Save History preference, separate
 from the TUI's optional JSONL snapshots. Both paths count Hermes reasoning
 once, within output tokens. The checked input
 and output for each such provider is in `fixtures/providers/<id>/`.
+Hermes and Devin database caches include file identity and metadata-change time alongside size
+and modification time for the database, WAL and rollback journal. A same-size replacement or
+rewrite with a restored modification time invalidates cached results. These checks read only
+metadata; unavailable revision metadata disables cache reuse and leaves errors to the ordinary
+reader. Windows uses attribute-only handles shared with readers, writers and deletion.
 
 The engine discards results when a refresh is cancelled, even if a provider finishes its final
 operation before observing cancellation. Hermes SQLite queries observe the caller's cancellation
