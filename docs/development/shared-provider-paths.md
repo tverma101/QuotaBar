@@ -33,7 +33,7 @@ this primary root.
 | Codex | Registered account homes first; otherwise CODEX_HOME, then Home/.config/codex and Home/.codex for auth. Logs use configured homes, CODEX_HOME, or Home/.codex. | Preserve these same account-scoped homes and sessions/archived_sessions. An explicit home must not borrow another profile's login. No AppData substitution. |
 | Copilot | Home/.config/github-copilot/apps.json, hosts.json, then Home/.config/gh/hosts.yml and the GitHub CLI secure-store item. | Shared discovery now checks Local/github-copilot first, then the Unix editor root; apps.json precedes hosts.json within each root. GH_CONFIG_DIR selects one CLI root. Otherwise APPDATA/GitHub CLI (with Roaming fallback), then Home/.config/gh. The first existing CLI file owns the secure-store account. |
 | Cursor | Primary platform support root/Cursor/User/globalStorage/state.vscdb. Grok Bot secrets use the same support root. | Primary known-folder lookup is shared. Full DB fallback parity remains: Stable-only CURSOR_STATE_DB, then Roaming, Unix config, macOS compatibility, home Roaming. Stable CLI auth and Nightly isolation remain separate credential work. |
-| Devin | XDG data devin/credentials.toml, then cognition/credentials.toml; Devin, Devin - Next, Windsurf state DBs under platform support. | Still pending: App Support search for devin credentials first, then Local devin/cognition and legacy Unix/home-Local files. Each desktop variant needs its own App Support search. History needs the existing shared Windows locator. |
+| Devin | XDG data devin/credentials.toml, then cognition/credentials.toml; Devin, Devin - Next, Windsurf state DBs under platform support. | Shared credentials follow the App Support search for devin first, then Local devin/cognition and the legacy Unix/home-Local files. Each desktop variant selects its first existing App Support state DB. History uses the same Windows locator as the existing native scanner. |
 | Grok | Home/.grok/auth.json; GROK_HOME/sessions or Home/.grok/sessions. | Same roots; no AppData change needed. |
 | Hermes | HERMES_HOME/state.db, otherwise Home/.hermes/state.db. | Shared discovery matches: explicit HERMES_HOME, then existing LOCALAPPDATA/hermes/state.db (Home/AppData/Local if unset), then Home/.hermes/state.db. A missing explicit override stays missing. |
 | OpenCode | OPENCODE_DATA_DIR, XDG_DATA_HOME/opencode, or Home/.local/share/opencode for the primary auth/history folder. | Credential primary matches. Shared provider history still needs Local/opencode fallback, QUOTABAR_OPENCODE_HISTORY_DIRS and OPENCODE_DB integration from the existing Windows locator. History-only roots must not supply credentials. |
@@ -55,6 +55,12 @@ Copilot's explicit GH_CONFIG_DIR does not fall through to other CLI files. An in
 used directly; secure-store lookup requires the selected file's username for an explicit profile.
 Editor credentials retain their usual precedence. Normal CLI lookup keeps its existing service-only
 secure-store fallback when no account is available.
+
+Devin keeps credentials and history discovery separate. Windows history searches an explicit
+XDG_DATA_HOME, Roaming, Home/.local/share, then Local. Measured sessions take precedence over export-only
+transcripts across those roots, and only one root is read. Missing sources return to the normal
+fallback root so stale session checkpoints can be cleared. An existing credentials file remains
+authoritative even if it contains no usable key; another compatibility copy cannot supply that login.
 
 ## Verification and remaining work
 
