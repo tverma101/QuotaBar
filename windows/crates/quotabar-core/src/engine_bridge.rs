@@ -396,5 +396,9 @@ fn iso_time(at: Timestamp) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "engine_bridge/openrouter_fixtures_tests.rs"]
+mod openrouter_fixtures_tests;
+
+#[cfg(test)]
 #[path = "engine_bridge_tests.rs"]
 mod tests;

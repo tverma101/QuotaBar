@@ -49,6 +49,14 @@ under UTC, date-boundary offsets, and half-hour offsets. See the
 [Hermes fixture guide](../../fixtures/providers/hermes/README.md) for inputs, expected values,
 commands, and the review process for changing a golden result.
 
+OpenRouter's [shared response fixtures](../../fixtures/providers/openrouter/README.md) check exact
+engine facts and Windows presentation, then run the retained plugin in QuickJS on the same saved
+responses. They cover measured zeroes, missing amounts, partial endpoint success, malformed data,
+HTTP errors and saved base/extra accounts. Three documented legacy differences remain explicit.
+Run the focused comparisons with `cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib openrouter::fixture_support`
+and `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib openrouter_fixtures_tests`.
+No live requests or provider cutover happen in these tests.
+
 Run `bun scripts/benchmark-reports.ts` in `windows/` to measure six History range changes,
 30 selections of one day's model details, and the first Token Speed chart. It measures the
 effect of reusing the History index, looking up the selected days directly, and building only

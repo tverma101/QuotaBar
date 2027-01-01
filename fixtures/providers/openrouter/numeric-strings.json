@@ -1,0 +1,90 @@
+{
+  "name": "numeric-strings",
+  "credits": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"total_credits\":\"100\",\"total_usage\":\"25.25\"}}"
+  },
+  "key": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"is_free_tier\":false,\"usage_daily\":\"0.5\",\"limit\":\"20\",\"limit_remaining\":\"18.75\"}}"
+  },
+  "expected": {
+    "plan": "Pay as you go",
+    "errorCategory": null,
+    "lines": [
+      {
+        "type": "progress",
+        "label": "Credits",
+        "used": 25.25,
+        "limit": 100.0,
+        "format": {
+          "kind": "dollars"
+        }
+      },
+      {
+        "type": "values",
+        "label": "Balance",
+        "values": [
+          {
+            "number": 74.75,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      },
+      {
+        "type": "values",
+        "label": "Today",
+        "values": [
+          {
+            "number": 0.5,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      },
+      {
+        "type": "progress",
+        "label": "Key Limit",
+        "used": 1.25,
+        "limit": 20.0,
+        "format": {
+          "kind": "dollars"
+        }
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "progress",
+        "label": "Credits",
+        "used": 25.25,
+        "limit": 100.0,
+        "format": {
+          "kind": "dollars"
+        }
+      },
+      {
+        "type": "text",
+        "label": "Balance",
+        "value": "$74.75"
+      },
+      {
+        "type": "text",
+        "label": "Today",
+        "value": "$0.5"
+      },
+      {
+        "type": "progress",
+        "label": "Key Limit",
+        "used": 1.25,
+        "limit": 20.0,
+        "format": {
+          "kind": "dollars"
+        }
+      }
+    ],
+    "plan": "Pay as you go"
+  }
+}

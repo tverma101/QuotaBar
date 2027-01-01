@@ -54,6 +54,8 @@ the built-in providers are created, so their scanners use the configured locatio
 See the [provider path matrix](shared-provider-paths.md) for native roots, overrides, search order,
 and the remaining Windows discovery work. The [shared account contract](shared-account-contract.md)
 records credential precedence, history ownership and the remaining account lifecycle work.
+The [OpenRouter response fixtures](../../fixtures/providers/openrouter/README.md) compare the
+engine and retained Windows plugin on saved data before any OpenRouter cutover.
 
 `windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values
 and saved credentials. `engine_bridge.rs` runs a refresh and converts the snapshot to plugin output,

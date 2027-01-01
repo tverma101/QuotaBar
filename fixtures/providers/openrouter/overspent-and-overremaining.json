@@ -1,0 +1,74 @@
+{
+  "name": "overspent-and-overremaining",
+  "credits": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"total_credits\":5,\"total_usage\":8}}"
+  },
+  "key": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"is_free_tier\":false,\"limit\":10,\"limit_remaining\":20}}"
+  },
+  "expected": {
+    "plan": "Pay as you go",
+    "errorCategory": null,
+    "lines": [
+      {
+        "type": "progress",
+        "label": "Credits",
+        "used": 8.0,
+        "limit": 5.0,
+        "format": {
+          "kind": "dollars"
+        }
+      },
+      {
+        "type": "values",
+        "label": "Balance",
+        "values": [
+          {
+            "number": 0.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      },
+      {
+        "type": "progress",
+        "label": "Key Limit",
+        "used": 0.0,
+        "limit": 10.0,
+        "format": {
+          "kind": "dollars"
+        }
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "progress",
+        "label": "Credits",
+        "used": 8.0,
+        "limit": 5.0,
+        "format": {
+          "kind": "dollars"
+        }
+      },
+      {
+        "type": "text",
+        "label": "Balance",
+        "value": "$0"
+      },
+      {
+        "type": "progress",
+        "label": "Key Limit",
+        "used": 0.0,
+        "limit": 10.0,
+        "format": {
+          "kind": "dollars"
+        }
+      }
+    ],
+    "plan": "Pay as you go"
+  }
+}
