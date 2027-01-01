@@ -267,9 +267,12 @@ fn a_cancelled_refresh_returns_no_partial_result() {
 
 #[test]
 fn a_refresh_that_runs_out_of_time_says_so() {
-    let output = probe(&hermes(), "hermes", "Hermes", Duration::ZERO);
+    let usage = std::rc::Rc::new(std::cell::RefCell::new(
+        crate::plugin_engine::host_api::DeferredUsageBuffer::default()));
+    let output = probe(&hermes(), "hermes", "Hermes", Duration::ZERO, Some(usage.clone()));
     assert_eq!(
         crate::limits_export::probe_error_message(&output),
         Some("probe timed out after 0s")
     );
+    assert!(usage.borrow_mut().take().is_empty());
 }

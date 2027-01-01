@@ -63,9 +63,13 @@ Every provider stays on its plugin by default. To try Hermes in the engine, set
 `QUOTABAR_ENGINE_PROVIDERS=hermes` before starting the app or CLI, and `HERMES_HOME` if Hermes keeps
 its data outside the standard folders. Without an override, Windows checks
 `%LOCALAPPDATA%\hermes\state.db` before `~/.hermes/state.db`; macOS keeps `~/.hermes/state.db`.
-The value is a comma-separated list, limited to `PROVIDERS` in `engine_bridge.rs`. Results from the
-engine aren't added to Windows Usage History yet; that persistence adapter remains part of the
-provider cutover. Both paths count Hermes reasoning once, within output tokens. The checked input
+The value is a comma-separated list, limited to `PROVIDERS` in `engine_bridge.rs`. The desktop app
+collects Hermes daily history in its bounded deferred queue. It saves accepted successful results
+only when Save History is enabled and the account's probe generation is still current, preserving
+cost coverage, active-session partial days, and token saturation. The engine probe itself never
+writes the history database. Direct CLI and TUI probes do not save engine daily rows yet; their
+timeout receivers still need that commit step before cutover. Both paths count Hermes reasoning
+once, within output tokens. The checked input
 and output for each such provider is in `fixtures/providers/<id>/`.
 
 The engine discards results when a refresh is cancelled, even if a provider finishes its final
