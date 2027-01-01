@@ -237,12 +237,36 @@ pub fn run_probe_with_deferred_usage_history_and_batch(
     refresh_history: bool,
     opencode_go_batch: Option<Arc<host_api::OpenCodeGoProbeBatch>>,
 ) -> (PluginOutput, Vec<String>) {
+    collect_probe_usage(
+        plugin, app_data_dir, app_version, Some(account), refresh_history, opencode_go_batch,
+    )
+}
+
+/// Returns daily rows without writing them, including probes without a saved account.
+/// The receiving caller must discard failed/expired results before committing the rows.
+pub fn run_probe_collecting_usage(
+    plugin: &LoadedPlugin,
+    app_data_dir: &PathBuf,
+    app_version: &str,
+    account: Option<ProviderAccountContext>,
+) -> (PluginOutput, Vec<String>) {
+    collect_probe_usage(plugin, app_data_dir, app_version, account, false, None)
+}
+
+fn collect_probe_usage(
+    plugin: &LoadedPlugin,
+    app_data_dir: &PathBuf,
+    app_version: &str,
+    account: Option<ProviderAccountContext>,
+    refresh_history: bool,
+    opencode_go_batch: Option<Arc<host_api::OpenCodeGoProbeBatch>>,
+) -> (PluginOutput, Vec<String>) {
     let usage = Rc::new(RefCell::new(host_api::DeferredUsageBuffer::default()));
     let output = run_probe_with_account_timeout(
         plugin,
         app_data_dir,
         app_version,
-        Some(account),
+        account,
         Duration::from_secs(PROBE_TIMEOUT_SECS),
         refresh_history,
         Some(Rc::clone(&usage)),

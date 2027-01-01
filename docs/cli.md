@@ -360,6 +360,11 @@ when a refresh fails, with an error and a nonzero exit code. The tray app remain
 writer of the usage snapshot cache. Windows diagnostics (`quotabar.windows.diagnostics.v1`)
 include provider snapshots, freshness, warnings and errors.
 
+Live probes also retain daily usage when Save History is enabled in the desktop app. The CLI
+saves rows after it accepts a successful result; the dashboard waits until it receives the result.
+Failed probes and workers that finish after a timeout do not save daily rows. Turning Save History
+off stops new daily writes. This is separate from the dashboard's optional JSONL snapshot history.
+
 ## Headless Panel on macOS
 
 `quotabar headless-panel` opens an invisible copy of the panel on your saved usage, clicks and hovers

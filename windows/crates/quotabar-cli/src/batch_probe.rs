@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::probe_history::PendingProbe;
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
 use quotabar_core::plugin_engine::runtime::{self, MetricLine, PluginOutput};
 use quotabar_core::provider_accounts::ProviderAccountContext;
@@ -103,8 +104,7 @@ pub fn run_probes_parallel(
                 if index >= total {
                     break;
                 }
-                let output =
-                    run_probe_with_timeout(selected[index], app_data, version, interrupt);
+                let output = run_probe_with_timeout(selected[index], app_data, version, interrupt);
                 if tx.send((index, output)).is_err() {
                     break;
                 }
@@ -144,20 +144,52 @@ pub fn run_account_probe_with_timeout(
     interrupt: Option<&Arc<AtomicBool>>,
     account: Option<ProviderAccountContext>,
 ) -> ProbeAttempt {
+    let timeout = Duration::from_secs(probe_timeout_secs());
     let plugin_for_err = plugin.clone();
-    let plugin_id = plugin_for_err.manifest.id.clone();
-    let timeout_sec = probe_timeout_secs();
-    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let plugin_id = account
+        .as_ref()
+        .map(|a| a.instance_id.clone())
+        .unwrap_or_else(|| plugin.manifest.id.clone());
+    let display_name = account
+        .as_ref()
+        .filter(|a| !a.label.trim().is_empty())
+        .map(|a| format!("{} ({})", plugin.manifest.name, a.label.trim()))
+        .unwrap_or_else(|| plugin.manifest.name.clone());
+    let timeout_sec = timeout.as_secs();
+    let deadline = Instant::now() + timeout;
 
     let plugin_thread = plugin.clone();
     let app_data_thread = app_data.clone();
     let version_thread = version.to_string();
     let (tx, rx) = mpsc::channel();
     let _join = thread::spawn(move || {
-        let out = runtime::run_probe_with_account(&plugin_thread, &app_data_thread, &version_thread, account);
+        let out = PendingProbe::collect(&plugin_thread, &app_data_thread, &version_thread, account);
         let _ = tx.send(out);
     });
 
+    receive_probe(
+        rx,
+        &plugin_for_err,
+        app_data,
+        interrupt,
+        &plugin_id,
+        &display_name,
+        deadline,
+        timeout_sec,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_probe(
+    rx: mpsc::Receiver<PendingProbe>,
+    plugin_for_err: &LoadedPlugin,
+    app_data: &PathBuf,
+    interrupt: Option<&Arc<AtomicBool>>,
+    plugin_id: &str,
+    display_name: &str,
+    deadline: Instant,
+    timeout_sec: u64,
+) -> ProbeAttempt {
     const TICK: Duration = Duration::from_millis(200);
 
     loop {
@@ -170,8 +202,10 @@ pub fn run_account_probe_with_timeout(
                  (set QUOTABAR_PROBE_TIMEOUT_SEC or e.g. `quotabar-cli list cursor`.)"
             );
             return ProbeAttempt {
-                output: probe_error_output(
-                    &plugin_for_err,
+                output: runtime::probe_fault_output(
+                    plugin_for_err,
+                    plugin_id,
+                    display_name,
                     format!(
                         "Probe timed out after {timeout_sec}s. The provider may be waiting on the network — \
                          set QUOTABAR_PROBE_TIMEOUT_SEC or probe fewer providers."
@@ -185,12 +219,24 @@ pub fn run_account_probe_with_timeout(
         let wait = TICK.min(remaining);
 
         match rx.recv_timeout(wait) {
-            Ok(output) => return ProbeAttempt { output, timed_out: false },
+            Ok(pending) => {
+                // A result can arrive at the deadline while recv_timeout is returning.
+                exit_if_interrupted(interrupt);
+                if Instant::now() >= deadline {
+                    continue;
+                }
+                return ProbeAttempt {
+                    output: pending.accept(app_data, plugin_id),
+                    timed_out: false,
+                };
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
                 return ProbeAttempt {
-                    output: probe_error_output(
-                        &plugin_for_err,
+                    output: runtime::probe_fault_output(
+                        plugin_for_err,
+                        plugin_id,
+                        display_name,
                         "Probe thread ended without returning a result (panic?).".into(),
                     ),
                     timed_out: false,
@@ -203,11 +249,91 @@ pub fn run_account_probe_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe_history::tests::{history_plugin, TestData};
+
+    #[test]
+    fn an_accepted_probe_saves_daily_history() {
+        let data = TestData::new();
+        let output = run_probe_with_timeout(&history_plugin(), &data.0, "test", None);
+        assert!(quotabar_core::limits_export::probe_error_message(&output).is_none());
+        assert_eq!(
+            quotabar_core::usage_daily::list_all(&data.0).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_worker_finishing_after_timeout_cannot_save_history() {
+        let data = TestData::new();
+        let plugin = history_plugin();
+        let (tx, rx) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let worker_plugin = plugin.clone();
+        let worker_data = data.0.clone();
+        let worker = thread::spawn(move || {
+            gate.recv().unwrap();
+            let pending = PendingProbe::collect(&worker_plugin, &worker_data, "test", None);
+            assert!(
+                tx.send(pending).is_err(),
+                "the timeout receiver should be gone"
+            );
+        });
+        let attempt = receive_probe(
+            rx,
+            &plugin,
+            &data.0,
+            None,
+            "mock",
+            "Mock",
+            Instant::now(),
+            0,
+        );
+        assert!(attempt.timed_out);
+        assert!(!data.exists());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(!data.exists());
+    }
+
+    #[test]
+    fn an_expired_result_already_in_the_channel_is_discarded() {
+        let data = TestData::new();
+        let plugin = history_plugin();
+        let (tx, rx) = mpsc::channel();
+        tx.send(PendingProbe::collect(&plugin, &data.0, "test", None))
+            .ok()
+            .unwrap();
+        let attempt = receive_probe(
+            rx,
+            &plugin,
+            &data.0,
+            None,
+            "mock",
+            "Mock",
+            Instant::now(),
+            0,
+        );
+        assert!(attempt.timed_out);
+        assert!(!data.exists());
+    }
+
+    #[test]
+    fn a_failed_probe_cannot_save_queued_daily_history() {
+        let mut plugin = mock_plugin();
+        plugin.entry_script = r#"globalThis.__openusage_plugin = { probe: function(ctx) {
+            ctx.host.usageDaily.ingest({daily:[{date:"2026-07-15",totalTokens:123}]});
+            throw new Error("synthetic failure after collection");
+        }};"#
+            .into();
+        let data = TestData::new();
+        let output = run_probe_with_timeout(&plugin, &data.0, "test", None);
+        assert!(quotabar_core::limits_export::probe_error_message(&output).is_some());
+        assert!(!data.exists(), "the rejected probe wrote daily history");
+    }
 
     fn mock_plugin() -> LoadedPlugin {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/mock");
-        quotabar_core::plugin_engine::manifest::load_single_plugin(&dir)
-            .expect("load mock plugin")
+        quotabar_core::plugin_engine::manifest::load_single_plugin(&dir).expect("load mock plugin")
     }
 
     #[test]

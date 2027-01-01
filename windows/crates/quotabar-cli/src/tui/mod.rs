@@ -3,6 +3,7 @@
 mod app;
 mod picker;
 mod platform;
+mod probe;
 mod state;
 pub mod theme;
 pub mod view_model;
