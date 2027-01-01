@@ -6,11 +6,11 @@
 use crate::engine_host::EngineHost;
 use crate::plugin_engine::host_api::DeferredUsage;
 use crate::plugin_engine::manifest::LoadedPlugin;
-use crate::provider_accounts::ProviderAccountContext;
 use crate::plugin_engine::runtime::{
     BarChartPoint, MetricLine, ModelSpendBreakdown, PluginOutput, ProgressFormat, UsageMeasurement,
     probe_fault_output,
 };
+use crate::provider_accounts::ProviderAccountContext;
 use quotabar_engine::Engine;
 use quotabar_engine::accounting::format_count_row;
 use quotabar_engine::context::{CancelToken, RefreshContext, Scope};
@@ -394,6 +394,10 @@ fn iso_time(at: Timestamp) -> Option<String> {
     chrono::DateTime::from_timestamp_millis((at * 1000.0).round() as i64)
         .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
+
+#[cfg(test)]
+#[path = "engine_bridge/hermes_fixtures_tests.rs"]
+mod hermes_fixtures_tests;
 
 #[cfg(test)]
 #[path = "engine_bridge/openrouter_fixtures_tests.rs"]

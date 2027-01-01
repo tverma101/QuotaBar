@@ -41,6 +41,10 @@ counters, and billing metadata in. Read-only: QuotaBar never writes to it, and n
 
 ## Troubleshooting
 
+Replacing or restoring the session database is picked up on the next refresh, even when its
+size and modification time stay the same. A damaged database shows an error until it is repaired;
+QuotaBar does not reuse old totals for that refresh.
+
 - **"Hermes not detected"** — QuotaBar found no `~/.hermes/state.db`. Run Hermes once (CLI or desktop)
   so it creates the database, then refresh.
 - **"Couldn't read Hermes' state database"** — the database exists but couldn't be read this refresh

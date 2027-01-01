@@ -1,0 +1,125 @@
+{
+  "baseline": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": 0.5,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false}]},
+      {"period": "This Week","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": 0.5,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false}]},
+      {"period": "This Month","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": 0.5,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-07-15","tokens": 9300,"costUSD": 0.5,"complete": true,"partial": false}
+    ]
+  },
+  "changed": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 10300,"counts": [2000,200,8000,100,50],"costUSD": 0.75,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 10300,"costUSD": 0.75,"partial": false}]},
+      {"period": "This Week","tokens": 10300,"counts": [2000,200,8000,100,50],"costUSD": 0.75,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 10300,"costUSD": 0.75,"partial": false}]},
+      {"period": "This Month","tokens": 10300,"counts": [2000,200,8000,100,50],"costUSD": 0.75,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 10300,"costUSD": 0.75,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-07-15","tokens": 10300,"costUSD": 0.75,"complete": true,"partial": false}
+    ]
+  },
+  "appended": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": 0.5,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false}]},
+      {"period": "This Week","tokens": 9900,"counts": [1500,300,8000,100,50],"costUSD": 0.75,"calls": 15,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false},{"model": "example/small","tokens": 600,"costUSD": 0.25,"partial": false}]},
+      {"period": "This Month","tokens": 9900,"counts": [1500,300,8000,100,50],"costUSD": 0.75,"calls": 15,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false},{"model": "example/small","tokens": 600,"costUSD": 0.25,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-07-14","tokens": 600,"costUSD": 0.25,"complete": true,"partial": false},
+      {"date": "2026-07-15","tokens": 9300,"costUSD": 0.5,"complete": true,"partial": false}
+    ]
+  },
+  "activeUnpriced": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": null,"calls": 12,"partial": true,"models": [{"model": "example/large","tokens": 9300,"costUSD": null,"partial": true}]},
+      {"period": "This Week","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": null,"calls": 12,"partial": true,"models": [{"model": "example/large","tokens": 9300,"costUSD": null,"partial": true}]},
+      {"period": "This Month","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": null,"calls": 12,"partial": true,"models": [{"model": "example/large","tokens": 9300,"costUSD": null,"partial": true}]}
+    ],
+    "daily": [
+      {"date": "2026-07-15","tokens": 9300,"costUSD": null,"complete": false,"partial": true}
+    ]
+  },
+  "nextDay": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []},
+      {"period": "This Week","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": 0.5,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false}]},
+      {"period": "This Month","tokens": 9300,"counts": [1000,200,8000,100,50],"costUSD": 0.5,"calls": 12,"partial": false,"models": [{"model": "example/large","tokens": 9300,"costUSD": 0.5,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-07-15","tokens": 9300,"costUSD": 0.5,"complete": true,"partial": false}
+    ]
+  },
+  "empty": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []},
+      {"period": "This Week","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []},
+      {"period": "This Month","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []}
+    ],
+    "daily": [
+    ]
+  },
+  "unreadable": {
+    "status": "credential_access"
+  },
+  "absent": {
+    "status": "not_logged_in"
+  },
+  "cancelled": {
+    "status": "cancelled"
+  },
+  "spring": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 50,"counts": [50,0,0,0,0],"costUSD": 0.75,"calls": 2,"partial": false,"models": [{"model": "example/clock","tokens": 50,"costUSD": 0.75,"partial": false}]},
+      {"period": "This Week","tokens": 60,"counts": [60,0,0,0,0],"costUSD": 0.875,"calls": 3,"partial": false,"models": [{"model": "example/clock","tokens": 60,"costUSD": 0.875,"partial": false}]},
+      {"period": "This Month","tokens": 60,"counts": [60,0,0,0,0],"costUSD": 0.875,"calls": 3,"partial": false,"models": [{"model": "example/clock","tokens": 60,"costUSD": 0.875,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-03-07","tokens": 10,"costUSD": 0.125,"complete": true,"partial": false},
+      {"date": "2026-03-08","tokens": 50,"costUSD": 0.75,"complete": true,"partial": false}
+    ]
+  },
+  "springNextDay": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []},
+      {"period": "This Week","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []},
+      {"period": "This Month","tokens": 60,"counts": [60,0,0,0,0],"costUSD": 0.875,"calls": 3,"partial": false,"models": [{"model": "example/clock","tokens": 60,"costUSD": 0.875,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-03-07","tokens": 10,"costUSD": 0.125,"complete": true,"partial": false},
+      {"date": "2026-03-08","tokens": 50,"costUSD": 0.75,"complete": true,"partial": false}
+    ]
+  },
+  "fall": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 50,"counts": [50,0,0,0,0],"costUSD": 0.75,"calls": 2,"partial": false,"models": [{"model": "example/clock","tokens": 50,"costUSD": 0.75,"partial": false}]},
+      {"period": "This Week","tokens": 60,"counts": [60,0,0,0,0],"costUSD": 0.875,"calls": 3,"partial": false,"models": [{"model": "example/clock","tokens": 60,"costUSD": 0.875,"partial": false}]},
+      {"period": "This Month","tokens": 50,"counts": [50,0,0,0,0],"costUSD": 0.75,"calls": 2,"partial": false,"models": [{"model": "example/clock","tokens": 50,"costUSD": 0.75,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-10-31","tokens": 10,"costUSD": 0.125,"complete": true,"partial": false},
+      {"date": "2026-11-01","tokens": 50,"costUSD": 0.75,"complete": true,"partial": false}
+    ]
+  },
+  "fallNextDay": {
+    "status": "ok",
+    "periods": [
+      {"period": "Today","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []},
+      {"period": "This Week","tokens": 0,"counts": [0,0,0,0,0],"costUSD": null,"calls": 0,"partial": false,"models": []},
+      {"period": "This Month","tokens": 50,"counts": [50,0,0,0,0],"costUSD": 0.75,"calls": 2,"partial": false,"models": [{"model": "example/clock","tokens": 50,"costUSD": 0.75,"partial": false}]}
+    ],
+    "daily": [
+      {"date": "2026-10-31","tokens": 10,"costUSD": 0.125,"complete": true,"partial": false},
+      {"date": "2026-11-01","tokens": 50,"costUSD": 0.75,"complete": true,"partial": false}
+    ]
+  }
+}

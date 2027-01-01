@@ -10,6 +10,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(test)]
+#[path = "auth_cache_tests.rs"]
+mod cache_tests;
+
 pub const ID: &str = "devin";
 pub const DEFAULT_API_SERVER_URL: &str = "https://server.codeium.com";
 
@@ -106,7 +110,7 @@ impl DevinAuthStore {
             .unwrap_or_else(|e| e.into_inner())
             .get(path)
         {
-            if *cached_signature == signature {
+            if signature.is_reusable() && *cached_signature == signature {
                 return Ok(auth.clone());
             }
         }
