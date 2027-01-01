@@ -1,0 +1,33 @@
+{
+  "name": "plan-without-measurements",
+  "credits": {
+    "status": 200,
+    "bodyText": "{\"data\":{}}"
+  },
+  "key": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"is_free_tier\":true}}"
+  },
+  "expected": {
+    "plan": null,
+    "errorCategory": "decoding",
+    "lines": [
+      {
+        "type": "badge",
+        "label": "Error",
+        "text": "OpenRouter usage data unavailable. Try again later.",
+        "colorHex": "#EF4444"
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "badge",
+        "label": "Error",
+        "text": "OpenRouter usage data unavailable. Try again later.",
+        "color": "#ef4444"
+      }
+    ]
+  }
+}

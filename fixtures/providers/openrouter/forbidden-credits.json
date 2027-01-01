@@ -1,0 +1,38 @@
+{
+  "name": "forbidden-credits",
+  "credits": {
+    "status": 403,
+    "bodyText": "{\"data\":{\"error\":\"fixture-response-secret\"}}"
+  },
+  "key": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"is_free_tier\":true,\"usage_daily\":0.5}}"
+  },
+  "expected": {
+    "plan": "Free tier",
+    "errorCategory": null,
+    "lines": [
+      {
+        "type": "values",
+        "label": "Today",
+        "values": [
+          {
+            "number": 0.5,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "text",
+        "label": "Today",
+        "value": "$0.5"
+      }
+    ],
+    "plan": "Free tier"
+  }
+}

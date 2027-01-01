@@ -1,0 +1,48 @@
+{
+  "name": "numeric-plan",
+  "credits": {
+    "status": 200,
+    "bodyText": "{\"data\":{}}"
+  },
+  "key": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"is_free_tier\":1,\"usage_daily\":1}}"
+  },
+  "expected": {
+    "plan": "Free tier",
+    "errorCategory": null,
+    "lines": [
+      {
+        "type": "values",
+        "label": "Today",
+        "values": [
+          {
+            "number": 1.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "text",
+        "label": "Today",
+        "value": "$1"
+      }
+    ],
+    "plan": "Free tier"
+  },
+  "legacyPresentation": {
+    "lines": [
+      {
+        "type": "text",
+        "label": "Today",
+        "value": "$1"
+      }
+    ]
+  },
+  "legacyDifference": "The engine preserves the existing macOS Foundation-compatible boolean mapping for numeric 0/1; the retained plugin recognizes only JSON booleans. Keep the engine mapping."
+}

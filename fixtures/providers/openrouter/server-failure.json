@@ -1,0 +1,44 @@
+{
+  "name": "server-failure",
+  "credits": {
+    "status": 503,
+    "bodyText": "{\"data\":{\"error\":\"fixture-response-secret\"}}"
+  },
+  "key": {
+    "status": 502,
+    "bodyText": "{\"data\":{}}"
+  },
+  "expected": {
+    "plan": null,
+    "errorCategory": "http_5xx",
+    "lines": [
+      {
+        "type": "badge",
+        "label": "Error",
+        "text": "OpenRouter request failed (HTTP 503).",
+        "colorHex": "#EF4444"
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "badge",
+        "label": "Error",
+        "text": "OpenRouter request failed (HTTP 503).",
+        "color": "#ef4444"
+      }
+    ]
+  },
+  "legacyPresentation": {
+    "lines": [
+      {
+        "type": "badge",
+        "label": "Error",
+        "text": "OpenRouter usage data unavailable. Try again later.",
+        "color": "#ef4444"
+      }
+    ]
+  },
+  "legacyDifference": "The engine preserves the first HTTP failure and its status category; the retained plugin reports a generic no-data error. Keep the engine classification."
+}

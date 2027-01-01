@@ -1,0 +1,33 @@
+{
+  "name": "invalid-key",
+  "credits": {
+    "status": 401,
+    "bodyText": "{\"data\":{\"error\":\"fixture-response-secret\"}}"
+  },
+  "key": {
+    "status": 403,
+    "bodyText": "{\"data\":{}}"
+  },
+  "expected": {
+    "plan": null,
+    "errorCategory": "auth_invalid",
+    "lines": [
+      {
+        "type": "badge",
+        "label": "Error",
+        "text": "OpenRouter API key invalid. Check your key at openrouter.ai/keys.",
+        "colorHex": "#EF4444"
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "badge",
+        "label": "Error",
+        "text": "OpenRouter API key invalid. Check your key at openrouter.ai/keys.",
+        "color": "#ef4444"
+      }
+    ]
+  }
+}

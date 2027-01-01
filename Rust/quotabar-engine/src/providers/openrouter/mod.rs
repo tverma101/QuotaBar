@@ -3,6 +3,9 @@
 pub mod auth;
 pub mod mapper;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture_support;
+
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]

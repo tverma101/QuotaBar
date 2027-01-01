@@ -1,0 +1,55 @@
+{
+  "name": "failed-key",
+  "credits": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"total_credits\":10,\"total_usage\":2}}"
+  },
+  "key": {
+    "status": 503,
+    "bodyText": "{\"data\":{}}"
+  },
+  "expected": {
+    "plan": null,
+    "errorCategory": null,
+    "lines": [
+      {
+        "type": "progress",
+        "label": "Credits",
+        "used": 2.0,
+        "limit": 10.0,
+        "format": {
+          "kind": "dollars"
+        }
+      },
+      {
+        "type": "values",
+        "label": "Balance",
+        "values": [
+          {
+            "number": 8.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "progress",
+        "label": "Credits",
+        "used": 2.0,
+        "limit": 10.0,
+        "format": {
+          "kind": "dollars"
+        }
+      },
+      {
+        "type": "text",
+        "label": "Balance",
+        "value": "$8"
+      }
+    ]
+  }
+}

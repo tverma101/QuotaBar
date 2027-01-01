@@ -1,0 +1,37 @@
+{
+  "name": "missing-amounts",
+  "credits": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"total_usage\":1}}"
+  },
+  "key": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"usage_daily\":0,\"limit\":20}}"
+  },
+  "expected": {
+    "plan": null,
+    "errorCategory": null,
+    "lines": [
+      {
+        "type": "values",
+        "label": "Today",
+        "values": [
+          {
+            "number": 0.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "text",
+        "label": "Today",
+        "value": "$0"
+      }
+    ]
+  }
+}

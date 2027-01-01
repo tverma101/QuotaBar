@@ -1,0 +1,104 @@
+{
+  "name": "reported-zeroes",
+  "credits": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"total_credits\":0,\"total_usage\":0}}"
+  },
+  "key": {
+    "status": 200,
+    "bodyText": "{\"data\":{\"is_free_tier\":true,\"usage_daily\":0,\"usage_weekly\":0,\"usage_monthly\":0,\"limit\":10,\"limit_remaining\":10}}"
+  },
+  "expected": {
+    "plan": "Free tier",
+    "errorCategory": null,
+    "lines": [
+      {
+        "type": "values",
+        "label": "Balance",
+        "values": [
+          {
+            "number": 0.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      },
+      {
+        "type": "values",
+        "label": "Today",
+        "values": [
+          {
+            "number": 0.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      },
+      {
+        "type": "values",
+        "label": "This Week",
+        "values": [
+          {
+            "number": 0.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      },
+      {
+        "type": "values",
+        "label": "This Month",
+        "values": [
+          {
+            "number": 0.0,
+            "kind": "dollars",
+            "estimated": false
+          }
+        ]
+      },
+      {
+        "type": "progress",
+        "label": "Key Limit",
+        "used": 0.0,
+        "limit": 10.0,
+        "format": {
+          "kind": "dollars"
+        }
+      }
+    ]
+  },
+  "presentation": {
+    "lines": [
+      {
+        "type": "text",
+        "label": "Balance",
+        "value": "$0"
+      },
+      {
+        "type": "text",
+        "label": "Today",
+        "value": "$0"
+      },
+      {
+        "type": "text",
+        "label": "This Week",
+        "value": "$0"
+      },
+      {
+        "type": "text",
+        "label": "This Month",
+        "value": "$0"
+      },
+      {
+        "type": "progress",
+        "label": "Key Limit",
+        "used": 0.0,
+        "limit": 10.0,
+        "format": {
+          "kind": "dollars"
+        }
+      }
+    ],
+    "plan": "Free tier"
+  }
+}
