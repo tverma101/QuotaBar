@@ -4,9 +4,9 @@ pub mod auth;
 pub mod mapper;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod account_tests;
+#[cfg(test)]
+mod tests;
 
 use super::api_key::ApiKeySpec;
 use super::{cancelled_snapshot, ProviderRuntime};
