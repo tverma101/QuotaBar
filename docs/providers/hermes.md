@@ -55,5 +55,8 @@ QuotaBar does not reuse old totals for that refresh.
 ## Under the hood
 
 QuotaBar queries the `sessions` table (period totals, daily series) and `session_model_usage` (the
-per-model breakdown) with the same read-only sqlite access every other local provider uses. Days are
-grouped in your Mac's local time zone, so they line up with your own calendar.
+per-model breakdown) in one read-only SQLite snapshot per refresh. If Hermes saves new usage during
+a refresh, all totals and breakdowns still describe the same snapshot; the next refresh picks up
+the new usage. SQLite may maintain its standard WAL/SHM coordination files to protect these reads,
+but QuotaBar does not change session data. Days are grouped in your local time zone, so they line
+up with your own calendar.

@@ -12,7 +12,7 @@ the test. It selects only the today session from state.sql, recorded at 2026-07-
 Its 1,000 input, 200 output, 8,000 cache-read, and 100 cache-write tokens total 9,300 tokens and
 $0.50. The 50 reasoning tokens are already included in output and must not be added again.
 The expected dates cover UTC, both sides of the date boundary, and half-hour offsets.
-Each case runs twice to cover a fresh scan and its cached result. Live scanners continue using
+Each case runs twice to cover a fresh scan and a repeated read. Live scanners continue using
 the user's local calendar, including its daylight-saving rules; fixed offsets do not model DST.
 
 Run the shared cases from the repository root:
@@ -79,4 +79,10 @@ share one filesystem timestamp tick. Eligibility is captured with the stamp, so 
 result cannot become reusable merely as time passes. A newly eligible stamp forces a fresh read.
 Pure clock-controlled tests cover this rule; one credential-cache integration test waits for
 settled metadata to check a real cache hit before a new write invalidates it.
-Concurrent-writer consistency and native Windows DST remain separate fixture work in issue 343.
+Concurrent-writer tests commit between the first period total and its model query. All period,
+model and daily facts must still use the original snapshot; the next scan must show the new facts.
+Rollback-mode tests check that the writer cannot commit until the scan releases its read lock,
+including when the scan is cancelled. An initially sidecarless WAL test also checks that a writer
+cannot checkpoint newer pages over an active read snapshot. These tests use explicit query
+boundaries and SQLite lock results, with no timing sleeps. Native Windows DST remains separate
+fixture work in issue 343.

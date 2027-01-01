@@ -1,18 +1,17 @@
 //! Hermes Agent local SQLite database scanner (`~/.hermes/state.db` or `$HERMES_HOME/state.db`).
 
-use super::mapper::{
-    HermesModelUsage, HermesPeriod, HermesPeriodUsage, HermesTokenCounts, HermesUsageScan,
-};
+use super::calendar::{next_midnight, period_starts, start_of_day};
+use super::mapper::{HermesModelUsage, HermesPeriodUsage, HermesTokenCounts, HermesUsageScan};
 pub use super::paths::{default_state_db_path, state_db_path_for};
 use crate::accounting::{DayZone, UsageHistoryWindow};
 use crate::context::CancelToken;
 use crate::model::{DailyUsageEntry, DailyUsageSeries, Timestamp};
 use crate::scan::incremental::FUTURE_TOLERANCE_SECONDS;
 use crate::sqlite::{self, SourceSignature};
-use chrono::{Datelike, Days, Local, LocalResult, NaiveDate, TimeZone, Utc};
+use chrono::{Days, NaiveDate};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +66,16 @@ impl HermesUsageScanner {
         now: Timestamp,
         cancel: &CancelToken,
     ) -> Result<Option<HermesUsageScan>, HermesScanError> {
+        self.scan_observing(now, cancel, |_| {})
+    }
+
+    // Allows deterministic test interleavings at completed query boundaries.
+    pub(super) fn scan_observing(
+        &self,
+        now: Timestamp,
+        cancel: &CancelToken,
+        mut observed: impl FnMut(&str),
+    ) -> Result<Option<HermesUsageScan>, HermesScanError> {
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
@@ -89,8 +98,18 @@ impl HermesUsageScanner {
             }
         }
 
+        let Some(snapshot) =
+            database_result(sqlite::ReadSnapshot::open(&path, true, cancel), cancel)?
+        else {
+            return Ok(None);
+        };
+        let mut query = |sql: &str| {
+            let result = snapshot.query_text(sql);
+            observed(sql);
+            database_result(result, cancel)
+        };
         let max_ts = now + FUTURE_TOLERANCE_SECONDS;
-        let has_model_table = query(&path, model_table_probe_sql(), cancel)?.is_some();
+        let has_model_table = query(model_table_probe_sql())?.is_some();
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
@@ -102,10 +121,9 @@ impl HermesUsageScanner {
             if cancel.is_cancelled() {
                 return Err(HermesScanError::Cancelled);
             }
-            let sum_json =
-                query(&path, &period_sql(start, Some(max_ts)), cancel)?.ok_or_else(|| {
-                    HermesScanError::DatabaseUnreadable("period query returned no result".into())
-                })?;
+            let sum_json = query(&period_sql(start, Some(max_ts)))?.ok_or_else(|| {
+                HermesScanError::DatabaseUnreadable("period query returned no result".into())
+            })?;
             let parsed_period = parse_period(&sum_json).ok_or_else(|| {
                 HermesScanError::DatabaseUnreadable(
                     "period query returned malformed accounting data".into(),
@@ -121,14 +139,10 @@ impl HermesUsageScanner {
             if cancel.is_cancelled() {
                 return Err(HermesScanError::Cancelled);
             }
-            let models_json = query(
-                &path,
-                &models_sql(start, has_model_table, Some(max_ts)),
-                cancel,
-            )?
-            .ok_or_else(|| {
-                HermesScanError::DatabaseUnreadable("model query returned no result".into())
-            })?;
+            let models_json = query(&models_sql(start, has_model_table, Some(max_ts)))?
+                .ok_or_else(|| {
+                    HermesScanError::DatabaseUnreadable("model query returned no result".into())
+                })?;
             let parsed_models = parse_models(&models_json).ok_or_else(|| {
                 HermesScanError::DatabaseUnreadable(
                     "model query returned malformed accounting data".into(),
@@ -150,14 +164,10 @@ impl HermesUsageScanner {
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
-        let daily_json = query(
-            &path,
-            &daily_sql_in_zone(cutoff, Some(max_ts), self.zone),
-            cancel,
-        )?
-        .ok_or_else(|| {
-            HermesScanError::DatabaseUnreadable("daily query returned no result".into())
-        })?;
+        let daily_json =
+            query(&daily_sql_in_zone(cutoff, Some(max_ts), self.zone))?.ok_or_else(|| {
+                HermesScanError::DatabaseUnreadable("daily query returned no result".into())
+            })?;
         let (series, partial_days) = parse_daily(&daily_json).ok_or_else(|| {
             HermesScanError::DatabaseUnreadable(
                 "daily query returned malformed accounting data".into(),
@@ -173,7 +183,12 @@ impl HermesUsageScanner {
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
-        if let Some(valid_until) = next_midnight(today_date, self.zone) {
+        drop(snapshot);
+        // The read transaction can legitimately finish on an older WAL revision. Never label
+        // that result with a newer signature, or cache it if the source changed during the scan.
+        if let Some(valid_until) = next_midnight(today_date, self.zone)
+            .filter(|_| signature.is_reusable() && signature == sqlite::source_signature(&path))
+        {
             *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedScan {
                 path,
                 signature,
@@ -186,56 +201,14 @@ impl HermesUsageScanner {
     }
 }
 
-fn query(path: &Path, sql: &str, cancel: &CancelToken) -> Result<Option<String>, HermesScanError> {
-    let result = sqlite::query_text_cancellable(path, sql, true, cancel);
+fn database_result<T>(
+    result: Result<T, sqlite::SqliteError>,
+    cancel: &CancelToken,
+) -> Result<T, HermesScanError> {
     if cancel.is_cancelled() {
         return Err(HermesScanError::Cancelled);
     }
     result.map_err(|err| HermesScanError::DatabaseUnreadable(err.to_string()))
-}
-
-fn period_starts(now: Timestamp, zone: DayZone) -> [(HermesPeriod, Timestamp); 3] {
-    let today = zone
-        .local_date(now)
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
-    let days_since_monday = today.weekday().num_days_from_monday() as u64;
-    let week_date = today
-        .checked_sub_days(Days::new(days_since_monday))
-        .unwrap_or(today);
-    let month_date = today.with_day(1).unwrap_or(today);
-    [
-        (HermesPeriod::Today, start_of_day(today, zone)),
-        (HermesPeriod::ThisWeek, start_of_day(week_date, zone)),
-        (HermesPeriod::ThisMonth, start_of_day(month_date, zone)),
-    ]
-}
-
-fn start_of_day(date: NaiveDate, zone: DayZone) -> Timestamp {
-    for hour in 0..4 {
-        let Some(naive) = date.and_hms_opt(hour, 0, 0) else {
-            continue;
-        };
-        let resolved = match zone {
-            DayZone::Local => match Local.from_local_datetime(&naive) {
-                LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Some(t.timestamp() as f64),
-                LocalResult::None => None,
-            },
-            DayZone::Fixed(offset) => offset
-                .from_local_datetime(&naive)
-                .single()
-                .map(|t| t.timestamp() as f64),
-        };
-        if let Some(ts) = resolved {
-            return ts;
-        }
-    }
-    Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-        .timestamp() as f64
-}
-
-fn next_midnight(today: NaiveDate, zone: DayZone) -> Option<Timestamp> {
-    let tomorrow = today.checked_add_days(Days::new(1))?;
-    Some(start_of_day(tomorrow, zone))
 }
 
 fn literal(ts: Timestamp) -> String {

@@ -162,7 +162,7 @@ fn facts(scan: &HermesUsageScan) -> Value {
     json!({"status": "ok", "periods": periods, "daily": daily})
 }
 
-/// Run each step twice: a changed database, then its unchanged cached state. The callback may
+/// Run each step twice: a changed database, then another read of its unchanged state. The callback may
 /// check a shell adapter, but receives only a synthetic provider and its snapshot.
 pub fn replay(case: &Case, mut check: impl FnMut(&Step, &ProviderSnapshot)) {
     let expected = expected();
