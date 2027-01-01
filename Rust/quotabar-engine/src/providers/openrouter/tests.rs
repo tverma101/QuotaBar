@@ -159,6 +159,7 @@ fn missing_key_never_hits_network() {
         ApiKeySpec {
             provider_id: "openrouter",
             config_paths: vec![cfg],
+            additional_delete_paths: Vec::new(),
             env_names: &[],
             missing_key_error: auth::MISSING_KEY_ERROR,
             save_failed_error: auth::SAVE_FAILED_ERROR,

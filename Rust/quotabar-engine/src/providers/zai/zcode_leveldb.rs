@@ -1,6 +1,6 @@
 //! Reads ZCode's Chromium/Electron LevelDB entitlement snapshots (`ZCodeUsageScanner.swift`).
 //!
-//! Scans `.log` and `.ldb` files under `~/Library/Application Support/ZCode/session/Local Storage/leveldb`
+//! Scans `.log` and `.ldb` files under the platform's `ZCode/session/Local Storage/leveldb` App Support
 //! for `zcode:usage-entitlement:subscription-v2:account:` JSON values and keeps the entry with the
 //! highest `cachedAt` timestamp.
 

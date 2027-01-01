@@ -1,0 +1,68 @@
+# Shared provider paths
+
+The engine receives the user's home from the app. On Windows, the host also supplies the actual
+Roaming and Local AppData known folders, including redirected profiles. Provider overrides come
+through the host: a process value wins over a supported directory setting saved in the registry.
+Secrets are not read from persisted environment settings.
+
+This matrix records the shared engine and the existing Windows implementation. It is a migration
+checklist; only Hermes can currently opt into engine refresh on Windows. Other providers keep their
+existing Windows implementations until their credential, history, and fixture work is complete.
+
+## Root names
+
+- **Home:** the configured user home.
+- **Roaming:** the actual Windows Roaming AppData known folder. Without a host adapter, use
+  nonblank APPDATA, then Home/AppData/Roaming.
+- **Local:** nonblank LOCALAPPDATA, then the host's Local AppData known folder, then Home/AppData/Local.
+- **App Support search:** for one relative filename, first existing of Roaming, Home/AppData/Roaming,
+  Home/.config, Home/Library/Application Support. Duplicate paths are skipped.
+- **XDG data:** XDG_DATA_HOME, otherwise Home/.local/share. Windows asks the host for persisted
+  overrides. macOS keeps its process environment, matching its history change detector.
+
+The primary Electron support root remains Home/Library/Application Support on macOS and the XDG
+config root on Linux. Windows uses Roaming. A provider's compatibility search order is separate from
+this primary root.
+
+## Provider matrix
+
+| Provider | macOS shared roots and overrides | Windows contract and migration status |
+| --- | --- | --- |
+| Antigravity | Home/.gemini/antigravity*/conversations, Home/.config/antigravity/conversations, and T3 provider conversation directories. | The same local history families already match. Official agy command lookup remains separate migration work; a path fix must not enable a new Windows command or login path. |
+| Claude | CLAUDE_CONFIG_DIR selects CLI credentials and history; otherwise Home/.claude credentials and XDG config Claude/Home/.claude history. Cowork history is under the macOS Claude support directory. | CLI roots match. Cowork still needs a Windows Claude support root. Windows Desktop authentication is unsupported: the macOS Safe Storage reader cannot provide it. |
+| Codex | Registered account homes first; otherwise CODEX_HOME, then Home/.config/codex and Home/.codex for auth. Logs use configured homes, CODEX_HOME, or Home/.codex. | Preserve these same account-scoped homes and sessions/archived_sessions. An explicit home must not borrow another profile's login. No AppData substitution. |
+| Copilot | Home/.config/github-copilot/apps.json, hosts.json, then Home/.config/gh/hosts.yml and the GitHub CLI secure-store item. | Shared discovery now checks Local/github-copilot first, then the Unix editor root; apps.json precedes hosts.json within each root. GH_CONFIG_DIR selects one CLI root. Otherwise APPDATA/GitHub CLI (with Roaming fallback), then Home/.config/gh. The first existing CLI file owns the secure-store account. |
+| Cursor | Primary platform support root/Cursor/User/globalStorage/state.vscdb. Grok Bot secrets use the same support root. | Primary known-folder lookup is shared. Full DB fallback parity remains: Stable-only CURSOR_STATE_DB, then Roaming, Unix config, macOS compatibility, home Roaming. Stable CLI auth and Nightly isolation remain separate credential work. |
+| Devin | XDG data devin/credentials.toml, then cognition/credentials.toml; Devin, Devin - Next, Windsurf state DBs under platform support. | Still pending: App Support search for devin credentials first, then Local devin/cognition and legacy Unix/home-Local files. Each desktop variant needs its own App Support search. History needs the existing shared Windows locator. |
+| Grok | Home/.grok/auth.json; GROK_HOME/sessions or Home/.grok/sessions. | Same roots; no AppData change needed. |
+| Hermes | HERMES_HOME/state.db, otherwise Home/.hermes/state.db. | Shared discovery matches: explicit HERMES_HOME, then existing LOCALAPPDATA/hermes/state.db (Home/AppData/Local if unset), then Home/.hermes/state.db. A missing explicit override stays missing. |
+| OpenCode | OPENCODE_DATA_DIR, XDG_DATA_HOME/opencode, or Home/.local/share/opencode for the primary auth/history folder. | Credential primary matches. Shared provider history still needs Local/opencode fallback, QUOTABAR_OPENCODE_HISTORY_DIRS and OPENCODE_DB integration from the existing Windows locator. History-only roots must not supply credentials. |
+| OpenRouter | Home/.config/quotabar/openrouter.json, legacy openusage/openrouter.json, openrouter/key.json; then OPENROUTER_API_KEY/OPENROUTER_KEY. | Shared discovery now checks each filename through App Support search, then its original Unix path, before the next filename. |
+| Z.ai | The OpenRouter config order with zai.json and zai/key.json; then ZAI_API_KEY/GLM_API_KEY. ZCode CLI SQLite stays under Home/.zcode; entitlement LevelDB uses the platform support root. | Shared API-key discovery now uses the same per-filename search as OpenRouter. ZCode's primary LevelDB root uses the Roaming known folder; home SQLite stays unchanged. |
+
+## Configuration precedence and writes
+
+OpenRouter and Z.ai preserve filename priority. For example, an existing Unix quotabar/openrouter.json
+still wins over a native legacy openusage/openrouter.json. Within one filename, only the first
+existing App Support file and the original Unix file are read, matching the Windows plugin.
+
+Saving a key updates the first selected primary file. A fresh profile keeps the existing Unix save
+location; this change does not move files. Removing a saved key also removes shadowed compatibility
+copies at the supported filenames, so an older key cannot return on the next refresh. Environment
+keys remain environment-owned. macOS read, save, and delete paths keep their original order.
+
+Copilot's explicit GH_CONFIG_DIR does not fall through to other CLI files. An inline token can be
+used directly; secure-store lookup requires the selected file's username for an explicit profile.
+Editor credentials retain their usual precedence. Normal CLI lookup keeps its existing service-only
+secure-store fallback when no account is available.
+
+## Verification and remaining work
+
+Path tests use temporary homes and fake redirected known folders. They run Windows search branches
+on macOS and Linux as well as Windows, including conflicting editor/config files, missing explicit
+CLI profiles, filename priority, and key save/delete. Windows also checks that its engine host and
+plugin host use the same known-folder adapter.
+
+Issue #341 remains open for the pending rows and full per-provider Windows fixture coverage. The
+remaining credential capabilities are tracked in #342; history integration and provider cutover are
+tracked separately. Root discovery alone does not establish that a provider is ready to switch.

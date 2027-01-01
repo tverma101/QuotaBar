@@ -62,18 +62,23 @@ impl CopilotAuthError {
 
 #[derive(Clone, Debug)]
 pub struct CopilotAuthStore {
-    pub editor_apps_path: PathBuf,
-    pub editor_hosts_path: PathBuf,
-    pub gh_hosts_path: PathBuf,
+    pub editor_paths: Vec<PathBuf>,
+    pub gh_hosts_paths: Vec<PathBuf>,
+    pub require_gh_account: bool,
 }
 
 impl CopilotAuthStore {
     pub fn live() -> Self {
-        CopilotAuthStore {
-            editor_apps_path: paths::expand_home("~/.config/github-copilot/apps.json"),
-            editor_hosts_path: paths::expand_home("~/.config/github-copilot/hosts.json"),
-            gh_hosts_path: paths::expand_home("~/.config/gh/hosts.yml"),
-        }
+        super::paths::auth_paths_for(
+            &paths::home(),
+            cfg!(windows),
+            &paths::local_app_data(),
+            &host::env_var("APPDATA")
+                .filter(|value| !value.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(paths::roaming_app_data),
+            host::env_var("GH_CONFIG_DIR").as_deref(),
+        )
     }
 
     pub fn load_token(
@@ -83,20 +88,14 @@ impl CopilotAuthStore {
         let mut saw_unreadable = false;
         let mut saw_invalid = false;
 
-        match load_editor_token(&self.editor_apps_path) {
-            Ok(Some(tok)) => return Ok(Some(tok)),
-            Ok(None) => {}
-            Err(CopilotAuthError::CredentialsUnreadable) => saw_unreadable = true,
-            Err(CopilotAuthError::InvalidCredentials) => saw_invalid = true,
-            Err(other) => return Err(other),
-        }
-
-        match load_editor_token(&self.editor_hosts_path) {
-            Ok(Some(tok)) => return Ok(Some(tok)),
-            Ok(None) => {}
-            Err(CopilotAuthError::CredentialsUnreadable) => saw_unreadable = true,
-            Err(CopilotAuthError::InvalidCredentials) => saw_invalid = true,
-            Err(other) => return Err(other),
+        for path in &self.editor_paths {
+            match load_editor_token(path) {
+                Ok(Some(tok)) => return Ok(Some(tok)),
+                Ok(None) => {}
+                Err(CopilotAuthError::CredentialsUnreadable) => saw_unreadable = true,
+                Err(CopilotAuthError::InvalidCredentials) => saw_invalid = true,
+                Err(other) => return Err(other),
+            }
         }
 
         match self.load_gh_token(ctx) {
@@ -119,7 +118,15 @@ impl CopilotAuthStore {
         &self,
         ctx: Option<&RefreshContext>,
     ) -> Result<Option<String>, CopilotAuthError> {
-        let yaml = match read_optional_file(&self.gh_hosts_path) {
+        // One selected CLI profile owns the account used for the secure-store read. Do not fall
+        // through an unreadable or token-less file to another profile.
+        let yaml = match self
+            .gh_hosts_paths
+            .iter()
+            .find(|path| path.exists())
+            .map(|path| read_optional_file(path))
+            .unwrap_or(FileState::Missing)
+        {
             FileState::Missing => None,
             FileState::Unreadable => {
                 // Without a readable username, a service-only Keychain lookup could select a different account.
@@ -135,6 +142,9 @@ impl CopilotAuthStore {
         let account = yaml
             .as_deref()
             .and_then(|t| yaml_value(t, "user", "github.com"));
+        if self.require_gh_account && account.is_none() {
+            return Ok(None);
+        }
         let req = match account {
             Some(user) => match ctx {
                 Some(ctx) => SecureReadRequest::for_refresh(

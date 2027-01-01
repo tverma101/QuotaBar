@@ -3,8 +3,8 @@
 use crate::google_terms;
 use crate::log_redaction::redact_absolute_paths;
 use crate::plugin_engine::host_api::{
-    KeyringError, current_platform_keychain_account, delete_platform_keyring_password,
-    read_platform_keyring_password, write_platform_keyring_password,
+    current_platform_keychain_account, delete_platform_keyring_password,
+    read_platform_keyring_password, write_platform_keyring_password, KeyringError,
 };
 use log::LevelFilter;
 use quotabar_engine::host::{
@@ -79,6 +79,16 @@ impl Host for EngineHost {
             #[cfg(not(windows))]
             None
         })
+    }
+
+    #[cfg(windows)]
+    fn roaming_app_data(&self) -> Option<std::path::PathBuf> {
+        dirs::data_dir()
+    }
+
+    #[cfg(windows)]
+    fn local_app_data(&self) -> Option<std::path::PathBuf> {
+        dirs::data_local_dir()
     }
 }
 
@@ -227,6 +237,14 @@ mod tests {
         ] {
             assert_eq!(engine_level(filter), level, "{filter}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn engine_uses_the_same_known_folders_as_the_plugin_host() {
+        assert_eq!(EngineHost.roaming_app_data(), dirs::data_dir());
+        assert_eq!(EngineHost.local_app_data(), dirs::data_local_dir());
+        assert!(EngineHost.roaming_app_data().unwrap().is_absolute());
     }
 
     #[cfg(windows)]
