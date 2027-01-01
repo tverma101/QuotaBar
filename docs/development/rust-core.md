@@ -68,8 +68,9 @@ collects Hermes daily history in its bounded deferred queue. It saves accepted s
 only when Save History is enabled and the account's probe generation is still current, preserving
 cost coverage, active-session partial days, and token saturation. The engine probe itself never
 writes the history database. CLI batch probes save daily rows only after their timeout receiver
-accepts the result; the TUI waits for the dashboard to accept it. Failed, discarded, and timed-out
-workers cannot save daily rows. These writes follow the desktop Save History preference, separate
+accepts the result; the TUI admits a separate background save after its timeout check, keeping SQLite
+off the dashboard input loop. Failed probes and results rejected before acceptance cannot save daily
+rows. These writes follow the desktop Save History preference, separate
 from the TUI's optional JSONL snapshots. Both paths count Hermes reasoning
 once, within output tokens. The checked input
 and output for each such provider is in `fixtures/providers/<id>/`.

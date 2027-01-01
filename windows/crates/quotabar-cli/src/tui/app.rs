@@ -34,7 +34,6 @@ use super::state::AppState;
 use super::theme::{Theme, ThemePreset};
 use super::view_model::NormalizedMetricsMapper;
 use crate::config::CliConfig;
-use crate::probe_history::PendingProbe;
 use crate::reset_display::format_resets_at_for_display;
 
 /// Poll interval so the main loop never blocks long enough to miss input (ms).
@@ -42,7 +41,7 @@ const EVENT_POLL_MS: u64 = 75;
 
 enum ProbeMsg {
     Progress { current: usize, total: usize },
-    Done(usize, PendingProbe),
+    Done(usize, PluginOutput),
     /// Sent only after every `Done` in the current batch was queued.
     BatchComplete,
 }
@@ -427,10 +426,8 @@ fn run_inner(
                 ProbeMsg::Progress { current, total } => {
                     state.probe_progress = Some((current, total));
                 }
-                ProbeMsg::Done(i, pending) => {
+                ProbeMsg::Done(i, out) => {
                     if i < state.outputs.len() {
-                        let expected_id = &plugins[selected_indices[i]].manifest.id;
-                        let out = pending.accept(app_data, expected_id);
                         // Failed probes keep the error card on screen, but must not
                         // add a fake 0% point to the sparkline or history file.
                         if quotabar_core::limits_export::probe_error_message(&out).is_none() {
@@ -1155,7 +1152,7 @@ mod tests {
             match rx.recv_timeout(Duration::from_secs(30)).expect("probe batch message") {
                 ProbeMsg::Progress { total: t, .. } => assert_eq!(t, total),
                 ProbeMsg::Done(pos, out) => {
-                    assert_eq!(out.output.provider_id, "mock");
+                    assert_eq!(out.provider_id, "mock");
                     done_positions.push(pos);
                 }
                 ProbeMsg::BatchComplete => {

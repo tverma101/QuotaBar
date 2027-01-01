@@ -30,3 +30,7 @@ toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# Hold a real history-database lock to verify accepted saves leave the executor responsive.
+rusqlite = { version = "0.32", features = ["bundled"] }

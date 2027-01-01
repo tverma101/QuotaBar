@@ -1,4 +1,4 @@
-//! Dashboard workers collect history; the UI receiver publishes accepted results.
+//! Dashboard probes collect history; the timeout receiver admits a separate persistence task.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use crate::probe_history::PendingProbe;
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
 use quotabar_core::plugin_engine::runtime::{MetricLine, PluginOutput};
 
-/// Collects in `spawn_blocking`; the dashboard receiver owns history publication.
+/// Collects in `spawn_blocking`; only the timeout receiver may admit history persistence.
 pub(super) async fn run_probe_with_timeout(
     plugins: Arc<Vec<LoadedPlugin>>,
     idx: usize,
@@ -16,23 +16,36 @@ pub(super) async fn run_probe_with_timeout(
     version: String,
     plugin_for_err: LoadedPlugin,
     explicit_combined: bool,
-) -> PendingProbe {
+) -> PluginOutput {
     let plugin_id = plugin_for_err.manifest.id.clone();
     if !quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(
         &app_data,
         &plugin_id,
         explicit_combined,
     ) {
-        return PendingProbe::without_history(probe_error_output(
+        return probe_error_output(
             &plugin_for_err,
             "Antigravity history is disabled in Settings.".into(),
-        ));
+        );
     }
     let timeout_sec = crate::batch_probe::probe_timeout_secs();
+    let worker_data = app_data.clone();
     let task = tokio::task::spawn_blocking(move || {
-        PendingProbe::collect(&plugins[idx], &app_data, &version, None)
+        PendingProbe::collect(&plugins[idx], &worker_data, &version, None)
     });
-    receive_probe(task, &plugin_for_err, Duration::from_secs(timeout_sec)).await
+    let pending = receive_probe(task, &plugin_for_err, Duration::from_secs(timeout_sec)).await;
+    if quotabar_core::limits_export::probe_error_message(&pending.output).is_some() {
+        return pending.output;
+    }
+    // Admission has completed. A slow SQLite commit must not block the input loop or be
+    // reported as a timed-out probe after it was already allowed to write.
+    match tokio::task::spawn_blocking(move || pending.accept(&app_data, &plugin_id)).await {
+        Ok(output) => output,
+        Err(error) => probe_error_output(
+            &plugin_for_err,
+            format!("history task panicked or cancelled: {error}"),
+        ),
+    }
 }
 
 async fn receive_probe(
@@ -94,11 +107,11 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
-    fn a_successful_dashboard_probe_waits_for_ui_acceptance() {
+    fn a_successful_dashboard_probe_saves_accepted_history() {
         let data = TestData::new();
         let plugin = history_plugin();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let pending = rt.block_on(run_probe_with_timeout(
+        let output = rt.block_on(run_probe_with_timeout(
             Arc::new(vec![plugin.clone()]),
             0,
             data.0.clone(),
@@ -106,14 +119,54 @@ mod tests {
             plugin,
             false,
         ));
-        assert!(probe_error_message(&pending.output).is_none());
-        assert!(!data.exists());
-        pending.accept(&data.0, "mock");
+        assert!(probe_error_message(&output).is_none());
         assert_eq!(
             quotabar_core::usage_daily::list_all(&data.0).unwrap().len(),
             1
         );
         rt.shutdown_background();
+    }
+
+    #[test]
+    fn a_busy_history_database_does_not_block_the_async_receiver() {
+        let data = TestData::new();
+        let plugin = history_plugin();
+        let database = rusqlite::Connection::open(
+            quotabar_core::usage_history::usage_history_db_path(&data.0),
+        )
+        .unwrap();
+        database.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let task = tokio::spawn(run_probe_with_timeout(
+                Arc::new(vec![plugin.clone()]),
+                0,
+                data.0.clone(),
+                "test".into(),
+                plugin,
+                false,
+            ));
+            let started = Instant::now();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "SQLite blocked the async receiver"
+            );
+            assert!(
+                !task.is_finished(),
+                "the history writer should still be waiting for its lock"
+            );
+            database.execute_batch("COMMIT").unwrap();
+            let output = task.await.unwrap();
+            assert!(probe_error_message(&output).is_none());
+            assert_eq!(
+                quotabar_core::usage_daily::list_all(&data.0).unwrap().len(),
+                1
+            );
+        });
     }
 
     #[test]
