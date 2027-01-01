@@ -14,6 +14,8 @@ pub const ENV_NAMES: [&str; 2] = ["ZAI_API_KEY", "GLM_API_KEY"];
 
 pub const MISSING_KEY_ERROR: &str =
     "No Z.ai API key. Set ZAI_API_KEY or add it to ~/.config/quotabar/zai.json.";
+pub const MISSING_ACCOUNT_KEY_ERROR: &str =
+    "No Z.ai API key for this account. Add its key in account settings, then refresh again.";
 pub const CREDENTIALS_UNREADABLE_ERROR: &str =
     "Couldn't read the saved Z.ai API key. Check the config file permissions, then refresh again.";
 pub const INVALID_KEY_ERROR: &str =

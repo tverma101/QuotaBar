@@ -6,13 +6,15 @@ pub mod zcode;
 pub mod zcode_leveldb;
 
 #[cfg(test)]
+mod account_tests;
+#[cfg(test)]
 mod tests;
 
 use super::api_key::{ApiKeySpec, ApiKeyStatus};
 use super::error_text;
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::accounting::{append_token_usage, TokenUsageOptions};
-use crate::context::RefreshContext;
+use crate::context::{AccountCredentials, RefreshContext, ACCOUNT_SETUP_CHANGED_ERROR};
 use crate::host::{auth_tag, diagnostic_gate};
 use crate::http::{self, HttpClient, HttpError, Request};
 use crate::model::{
@@ -88,9 +90,12 @@ impl ZAIProvider {
         self.spec.clone().unwrap_or_else(auth::live_spec)
     }
 
-    fn refresh_quota(&self, ctx: &RefreshContext) -> ProviderSnapshot {
-        let spec = self.effective_spec();
-        let api_key = match auth::load_for_refresh(&spec) {
+    fn refresh_quota(&self, ctx: &RefreshContext, explicit_key: Option<&str>) -> ProviderSnapshot {
+        let loaded = match explicit_key {
+            Some(key) => Ok(Some(key.to_owned())),
+            None => auth::load_for_refresh(&self.effective_spec()),
+        };
+        let api_key = match loaded {
             Ok(Some(key)) => key,
             Ok(None) => {
                 return ProviderSnapshot::error(
@@ -236,16 +241,45 @@ impl ProviderRuntime for ZAIProvider {
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+        if ctx.is_cancelled() {
+            return cancelled_snapshot(&self.info, ctx);
+        }
+        let (explicit_key, include_machine_history) = match &ctx.account_credentials {
+            Some(AccountCredentials::ZaiApiKey {
+                key,
+                include_machine_history,
+            }) => {
+                let key = key.trim();
+                if key.is_empty() {
+                    return ProviderSnapshot::error(
+                        &self.info,
+                        auth::MISSING_ACCOUNT_KEY_ERROR,
+                        ErrorCategory::NotLoggedIn,
+                        ctx.now,
+                    );
+                }
+                (Some(key), *include_machine_history)
+            }
+            Some(_) => {
+                return ProviderSnapshot::error(
+                    &self.info,
+                    ACCOUNT_SETUP_CHANGED_ERROR,
+                    ErrorCategory::NotLoggedIn,
+                    ctx.now,
+                )
+            }
+            None => (None, true),
+        };
         let folds_history_only = ctx.scope.suppresses_live_quota();
         let quota = if folds_history_only {
             ProviderSnapshot::new(&self.info, None, Vec::new(), ctx.now)
         } else {
-            self.refresh_quota(ctx)
+            self.refresh_quota(ctx, explicit_key)
         };
         if quota.error_category == Some(ErrorCategory::Cancelled) || ctx.is_cancelled() {
             return quota;
         }
-        if ctx.scope.skips_local_accounting() {
+        if !include_machine_history || ctx.scope.skips_local_accounting() {
             return quota;
         }
 
@@ -281,8 +315,9 @@ impl ProviderRuntime for ZAIProvider {
         }) {
             let _ = label;
             quota_failed = true;
-            let key_status = self.effective_spec().key_status();
-            let is_pure_local = key_status == ApiKeyStatus::NotSet && quota.error_category == Some(ErrorCategory::NotLoggedIn);
+            let is_pure_local = explicit_key.is_none()
+                && self.effective_spec().key_status() == ApiKeyStatus::NotSet
+                && quota.error_category == Some(ErrorCategory::NotLoggedIn);
             let warning = (!is_pure_local).then(|| text.clone());
             if let Some(ref msg) = warning {
                 diagnostic_gate::log_once(ZCODE_FAILURE_GATE_KEY, || {

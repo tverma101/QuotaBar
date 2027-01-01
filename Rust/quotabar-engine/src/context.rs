@@ -162,7 +162,15 @@ impl RefreshContext {
 #[derive(Clone)]
 pub enum AccountCredentials {
     OpenRouterApiKey(String),
+    ZaiApiKey {
+        key: String,
+        /// Only the base card may attach this machine's ZCode history and entitlements.
+        include_machine_history: bool,
+    },
 }
+
+pub const ACCOUNT_SETUP_CHANGED_ERROR: &str =
+    "Account setup changed. Select the account and refresh again.";
 
 impl std::fmt::Debug for AccountCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -170,6 +178,14 @@ impl std::fmt::Debug for AccountCredentials {
             Self::OpenRouterApiKey(_) => f
                 .debug_tuple("OpenRouterApiKey")
                 .field(&"[REDACTED]")
+                .finish(),
+            Self::ZaiApiKey {
+                include_machine_history,
+                ..
+            } => f
+                .debug_struct("ZaiApiKey")
+                .field("key", &"[REDACTED]")
+                .field("include_machine_history", include_machine_history)
                 .finish(),
         }
     }

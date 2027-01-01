@@ -13,7 +13,7 @@ mod tests;
 
 use super::api_key::ApiKeySpec;
 use super::{cancelled_snapshot, ProviderRuntime};
-use crate::context::{AccountCredentials, RefreshContext};
+use crate::context::{AccountCredentials, RefreshContext, ACCOUNT_SETUP_CHANGED_ERROR};
 use crate::http::{self, HttpClient, HttpError, Request};
 use crate::model::{ErrorCategory, ProviderInfo, ProviderSnapshot};
 use serde_json::{Map, Value};
@@ -192,8 +192,19 @@ impl ProviderRuntime for OpenRouterProvider {
         if ctx.is_cancelled() {
             return cancelled_snapshot(&self.info, ctx);
         }
-        if let Some(AccountCredentials::OpenRouterApiKey(key)) = &ctx.account_credentials {
-            return self.refresh_with_api_key(key, ctx);
+        match &ctx.account_credentials {
+            Some(AccountCredentials::OpenRouterApiKey(key)) => {
+                return self.refresh_with_api_key(key, ctx);
+            }
+            Some(_) => {
+                return ProviderSnapshot::error(
+                    &self.info,
+                    ACCOUNT_SETUP_CHANGED_ERROR,
+                    ErrorCategory::NotLoggedIn,
+                    ctx.now,
+                )
+            }
+            None => {}
         }
         match auth::load_for_refresh(&self.effective_spec()) {
             Ok(key) => self.refresh_with_api_key(&key, ctx),
