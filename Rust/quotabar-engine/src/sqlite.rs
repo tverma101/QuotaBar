@@ -75,6 +75,16 @@ fn open_for_query(
     deadline: Instant,
     cancel: Option<&CancelToken>,
 ) -> Result<Option<Connection>, SqliteError> {
+    open_for_query_mode(path, allow_wal_retry, deadline, cancel, true)
+}
+
+fn open_for_query_mode(
+    path: &Path,
+    allow_wal_retry: bool,
+    deadline: Instant,
+    cancel: Option<&CancelToken>,
+    allow_immutable: bool,
+) -> Result<Option<Connection>, SqliteError> {
     match path.metadata() {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
@@ -85,7 +95,7 @@ fn open_for_query(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(SqliteError::Unreadable(error.to_string())),
     }
-    let immutable = is_closed_wal(path)?;
+    let immutable = allow_immutable && is_closed_wal(path)?;
     let open = |name: &Path, access| -> rusqlite::Result<Connection> {
         let conn = Connection::open_with_flags(name, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         bound_query(&conn, deadline, cancel)?;
@@ -190,8 +200,10 @@ fn bound_query(
 }
 
 mod query;
+mod snapshot;
 pub(crate) use query::query_text_with_options;
 pub use query::{query_text, query_text_cancellable, query_text_within};
+pub(crate) use snapshot::ReadSnapshot;
 
 /// Visit each result row without materializing the query as one text blob. Usage scanners use
 /// this for their wide history queries: it avoids SQLite's `json_group_array` encoding and the

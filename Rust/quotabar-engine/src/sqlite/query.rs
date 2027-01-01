@@ -2,6 +2,7 @@
 
 use super::{deadline_in, open_for_query, SqliteError, MAX_QUERY_TIMEOUT, QUERY_TIMEOUT};
 use crate::context::CancelToken;
+use rusqlite::Connection;
 use std::fmt::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -65,14 +66,7 @@ fn query_text_with_options_and_cancel(
     memory_map_bytes: Option<u64>,
     cancel: Option<&CancelToken>,
 ) -> Result<Option<String>, SqliteError> {
-    let check_cancelled = || {
-        if cancel.is_some_and(CancelToken::is_stopped) {
-            Err(SqliteError::Unreadable("SQLite query cancelled.".into()))
-        } else {
-            Ok(())
-        }
-    };
-    check_cancelled()?;
+    check_cancelled(cancel)?;
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
     let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout), cancel)? else {
         return Ok(None);
@@ -80,6 +74,15 @@ fn query_text_with_options_and_cancel(
     if let Some(bytes) = memory_map_bytes {
         conn.pragma_update(None, "mmap_size", bytes.min(2 * 1024 * 1024 * 1024) as i64)?;
     }
+    query_text_on_connection(&conn, sql, cancel)
+}
+
+pub(super) fn query_text_on_connection(
+    conn: &Connection,
+    sql: &str,
+    cancel: Option<&CancelToken>,
+) -> Result<Option<String>, SqliteError> {
+    check_cancelled(cancel)?;
     let mut statement = conn.prepare(sql)?;
     if !statement.readonly() {
         return Err(SqliteError::Unreadable(
@@ -90,7 +93,7 @@ fn query_text_with_options_and_cancel(
     let mut rows = statement.query([])?;
     let mut output = String::new();
     while let Some(row) = rows.next()? {
-        check_cancelled()?;
+        check_cancelled(cancel)?;
         for index in 0..columns {
             if index > 0 {
                 output.push('|');
@@ -111,7 +114,7 @@ fn query_text_with_options_and_cancel(
         }
         output.push('\n');
     }
-    check_cancelled()?;
+    check_cancelled(cancel)?;
     let start = output.len() - output.trim_start().len();
     let end = output.trim_end().len();
     if start >= end {
@@ -123,5 +126,13 @@ fn query_text_with_options_and_cancel(
         Ok(Some(output))
     } else {
         Ok(Some(output[start..end].to_owned()))
+    }
+}
+
+pub(super) fn check_cancelled(cancel: Option<&CancelToken>) -> Result<(), SqliteError> {
+    if cancel.is_some_and(CancelToken::is_stopped) {
+        Err(SqliteError::Unreadable("SQLite query cancelled.".into()))
+    } else {
+        Ok(())
     }
 }

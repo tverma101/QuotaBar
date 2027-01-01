@@ -1,5 +1,6 @@
 //! Hermes Agent local usage provider (`Providers/Hermes`).
 
+mod calendar;
 pub mod gateway;
 pub mod mapper;
 mod paths;
@@ -13,6 +14,9 @@ mod tests;
 
 #[cfg(test)]
 mod day_zone_tests;
+
+#[cfg(test)]
+mod snapshot_tests;
 
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::context::RefreshContext;
