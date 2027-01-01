@@ -119,3 +119,83 @@ fn relative_additional_roots_are_reported_as_errors() {
     )
     .is_err());
 }
+
+#[test]
+fn custom_database_hardlink_keeps_one_physical_file_and_prefers_its_wal_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = temp.path().join("primary");
+    let ordinary = database(&primary, "opencode.db");
+    let custom = primary.join("custom.sqlite");
+    std::fs::hard_link(&ordinary, &custom).unwrap();
+    // Discovery must retain the spelling that lets SQLite see uncheckpointed transactions.
+    std::fs::write(primary.join("custom.sqlite-wal"), b"live").unwrap();
+    let config = Config {
+        data_directory: Some(primary.clone()),
+        ..Config::default()
+    };
+    let env = |name: &str| (name == "OPENCODE_DB").then(|| "custom.sqlite".into());
+    let found = windows_databases(&config, temp.path(), &primary, temp.path(), &env).unwrap();
+    assert_eq!(found, vec![custom.canonicalize().unwrap()]);
+}
+
+fn usage_database(root: &Path, name: &str, provider: &str) -> PathBuf {
+    std::fs::create_dir_all(root).unwrap();
+    let path = root.join(name);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT);").unwrap();
+    let data =
+        serde_json::json!({ "model": { "providerID": provider }, "tokens": { "total": 100 } });
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m1', 'assistant', 1780000000000, ?1)",
+        [data.to_string()],
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn setup_probe_uses_local_additional_and_custom_history_with_hosted_filters() {
+    for source in ["local", "additional", "custom"] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let primary = home.join(".local/share/opencode");
+        let local = temp.path().join("local");
+        let extra = temp.path().join("additional");
+        let root = match source {
+            "local" => local.join("opencode"),
+            "additional" => extra.clone(),
+            _ => primary.clone(),
+        };
+        let name = if source == "custom" {
+            "custom.sqlite"
+        } else {
+            "opencode.db"
+        };
+        let path = usage_database(&root, name, "anthropic");
+        let env = |key: &str| match (source, key) {
+            ("additional", "QUOTABAR_OPENCODE_HISTORY_DIRS") => {
+                Some(extra.to_string_lossy().into_owned())
+            }
+            ("custom", "OPENCODE_DB") => Some("custom.sqlite".into()),
+            _ => None,
+        };
+        let probe = || {
+            has_setup(&primary, temp.path(), &home, || {
+                windows_databases(&Config::default(), &home, &primary, &local, &env)
+            })
+        };
+        assert!(
+            !probe(),
+            "BYOK history alone is not a hosted setup: {source}"
+        );
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute(
+            "UPDATE session_message SET data = json_set(data, '$.model.providerID', 'opencode')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(probe(), "refreshable hosted history marks setup: {source}");
+        assert!(auth::load_auth_file_keys(&primary).unwrap().is_empty());
+    }
+}

@@ -86,9 +86,9 @@ impl FoldCheckpoint {
             revisions.push(database_revision(path)?);
         }
         Some(Self {
-            // v2 records the future bound the fold was checked against; v1 payloads carry
-            // no bound and must never load, so the key changes with the shape.
-            key: format!("opencode-native-v2:{:x}", key.finalize()),
+            // v3 reconciles migrated message IDs across databases. Older folds may contain
+            // duplicate totals; v2 also introduced the checked future bound.
+            key: format!("opencode-native-v3:{:x}", key.finalize()),
             fingerprint: serde_json::to_vec(&(
                 since,
                 tile_since,

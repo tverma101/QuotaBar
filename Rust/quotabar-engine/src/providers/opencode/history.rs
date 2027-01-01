@@ -78,13 +78,38 @@ fn windows_databases(
         let canonical = database
             .canonicalize()
             .map_err(|error| invalid(&error.to_string()))?;
-        if !files.iter().any(|file| {
-            file == &database || file.canonicalize().is_ok_and(|path| path == canonical)
-        }) {
-            files.push(canonical);
-        }
+        files.push(canonical);
     }
-    Ok(files)
+    auth::unique_databases(files)
+}
+
+/// Probe the same credential sources and hosted-usage filter as refresh, without network access.
+pub(super) fn has_setup(
+    primary: &Path,
+    app_data: &Path,
+    home: &Path,
+    databases: impl FnOnce() -> Result<Vec<PathBuf>, auth::AuthError>,
+) -> bool {
+    if auth::load_auth_file_keys(primary)
+        .map(|keys| !keys.is_empty())
+        .unwrap_or(true)
+        || auth::load_saved_keys(app_data)
+            .map(|keys| !keys.is_empty())
+            .unwrap_or(true)
+    {
+        return true;
+    }
+    let extra_providers = match super::sources::extra_provider_ids(home) {
+        Ok(providers) => providers,
+        Err(_) => return true,
+    };
+    databases()
+        .map(|files| {
+            files.iter().any(|path| {
+                auth::database_has_hosted_usage(path, &extra_providers).unwrap_or(false)
+            })
+        })
+        .unwrap_or(true)
 }
 
 #[cfg(test)]

@@ -65,6 +65,8 @@ pub enum ScanError {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Row {
+    /// Present on exact database reads; used to reconcile migrated copies across profiles.
+    pub(super) id: Option<RowIdKey>,
     pub ms: f64,
     /// Local calendar day of `ms`; computed once when the row is parsed so an unchanged cached
     /// database does not reformat a day key for every row on every refresh.
@@ -439,7 +441,9 @@ fn fold_native_with_store(
                 continue;
             }
         };
-        if schema.reads_v2() && store.is_some() {
+        // Aggregated per-database checkpoints cannot reconcile IDs across migrated copies.
+        // Keep that fast path for a single source; multiple databases use exact rows below.
+        if schema.reads_v2() && store.is_some() && database_paths.len() == 1 {
             match fold_database_incremental(
                 path,
                 schema,
@@ -557,35 +561,49 @@ fn fold_native_with_store(
         );
         return Err(ScanError::DatabaseUnreadable);
     }
-    for row in row_sets.iter().flat_map(|rows| rows.iter()) {
-        accumulate_rate_total(&mut combined_rate_totals, row, tile_since);
-        if row.ms / 1000.0 < since {
-            continue;
-        }
-        let at = row.ms / 1000.0;
-        combined_accumulator.place_in_hour(
-            &row.day,
-            at,
-            DayZone::Local,
-            row.tokens,
-            row.cost,
-            true,
-        );
-        combined_accumulator.add_with(
-            &row.day,
-            row.tokens,
-            row.cost,
-            &row.model,
-            RowOptions {
-                token_count_saturated: row.saturated,
-                ..RowOptions::default()
-            },
-        );
-        if row.provider.as_ref() == GO_PROVIDER_ID {
-            if let Some(cost) = row.cost {
-                combined_go_costs.push((row.ms, cost));
+    let mut prior_ids = HashSet::new();
+    for rows in &row_sets {
+        for row in rows.iter() {
+            if let Some(id) = row.id.as_ref().filter(|id| **id != RowIdKey::Null) {
+                if prior_ids.contains(id) {
+                    continue;
+                }
+            }
+            accumulate_rate_total(&mut combined_rate_totals, row, tile_since);
+            if row.ms / 1000.0 < since {
+                continue;
+            }
+            let at = row.ms / 1000.0;
+            combined_accumulator.place_in_hour(
+                &row.day,
+                at,
+                DayZone::Local,
+                row.tokens,
+                row.cost,
+                true,
+            );
+            combined_accumulator.add_with(
+                &row.day,
+                row.tokens,
+                row.cost,
+                &row.model,
+                RowOptions {
+                    token_count_saturated: row.saturated,
+                    ..RowOptions::default()
+                },
+            );
+            if row.provider.as_ref() == GO_PROVIDER_ID {
+                if let Some(cost) = row.cost {
+                    combined_go_costs.push((row.ms, cost));
+                }
             }
         }
+        // Preserve non-unique IDs within one legacy database; reconcile only earlier copies.
+        prior_ids.extend(
+            rows.iter()
+                .filter_map(|row| row.id.as_ref())
+                .filter(|id| **id != RowIdKey::Null),
+        );
     }
     let rates = finalize_rates(combined_rate_totals);
     Ok((
@@ -802,7 +820,7 @@ fn fused_raw_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> 
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum RowIdKey {
+pub(super) enum RowIdKey {
     Null,
     Integer(i64),
     Real(u64),
@@ -882,7 +900,7 @@ fn query_rows_raw(
             // arrives once. A repeat (schema without a unique id, NULL ids, ...) trips to the
             // legacy query, which counts rows exactly as before.
             let id = row_id_key(row.get_ref(1).map_err(|error| error.to_string())?);
-            if !seen_ids.insert(id) {
+            if !seen_ids.insert(id.clone()) {
                 return fail("duplicate row id");
             }
             let timestamp = row.get_ref(2).map_err(|error| error.to_string())?;
@@ -901,7 +919,8 @@ fn query_rows_raw(
                                 Some(anchor_ms.map_or(value, |existing| existing.min(value)));
                         }
                     }
-                    if let Some(parsed) = parsed {
+                    if let Some(mut parsed) = parsed {
+                        parsed.id = Some(id);
                         rows.push(parsed);
                     }
                 }
@@ -1112,6 +1131,7 @@ pub(super) fn decode_raw_row_with_anchor(
     };
     Ok((
         Some(Row {
+            id: None,
             ms,
             day: strings.day(ms / 1000.0),
             cost,
@@ -1131,7 +1151,19 @@ fn query_rows(
     extra_providers: &[String],
 ) -> Result<Vec<Row>, String> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
-    let sql = data_sql(schema.effective(), cutoff_ms, extra_providers);
+    let id_column = |table: &str| -> Result<&str, String> {
+        let sql = format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'id' LIMIT 1;");
+        sqlite::query_value(path, &sql)
+            .map(|value| if value.is_some() { "id" } else { "NULL AS id" })
+            .map_err(|error| error.to_string())
+    };
+    let sql = data_sql(
+        schema.effective(),
+        cutoff_ms,
+        extra_providers,
+        id_column("session_message")?,
+        id_column("message")?,
+    );
     let mut rows = Vec::new();
     let mut strings = RowStrings::default();
     sqlite::for_each_row_within(
@@ -1196,6 +1228,9 @@ fn parse_row(
         _ => return Err("usage row has an invalid provider".into()),
     };
     rows.push(Row {
+        id: Some(row_id_key(
+            row.get_ref(5).map_err(|error| error.to_string())?,
+        )),
         ms,
         day: strings.day(ms / 1000.0),
         cost,
@@ -1254,6 +1289,7 @@ fn parse_rows(text: &str) -> Result<Vec<Row>, String> {
             _ => return Err("usage row has an invalid model".into()),
         };
         rows.push(Row {
+            id: None,
             ms,
             day: strings.day(ms / 1000.0),
             cost,
@@ -1308,7 +1344,13 @@ fn query_anchor(path: &Path, schema: Schema) -> Result<Option<f64>, String> {
     Ok(value.and_then(|text| text.trim().parse::<f64>().ok()))
 }
 
-fn data_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> String {
+fn data_sql(
+    schema: Schema,
+    cutoff_ms: i64,
+    extra_providers: &[String],
+    v2_id: &str,
+    legacy_id: &str,
+) -> String {
     let providers = super::sources::provider_list_sql(extra_providers);
     let token_total = r#"
         CASE
@@ -1332,7 +1374,7 @@ fn data_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> Strin
     if schema.reads_v2() {
         branches.push(format!(
             r#"
-            SELECT time_created,
+            SELECT {v2_id}, time_created,
                    json_type(data,'$.cost') AS cost_type,
                    json_extract(data,'$.cost') AS cost,
                    json_type(data,'$.tokens') AS tokens_type,
@@ -1366,7 +1408,7 @@ fn data_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> Strin
         };
         branches.push(format!(
             r#"
-            SELECT time_created,
+            SELECT {legacy_id}, time_created,
                    json_type(data,'$.cost') AS cost_type,
                    json_extract(data,'$.cost') AS cost,
                    json_type(data,'$.tokens') AS tokens_type,
@@ -1399,7 +1441,7 @@ fn data_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> Strin
                    AND (cost_type IS NULL OR cost_type = 'null') THEN 0 \
               WHEN cost_type IS NULL OR cost_type = 'null' THEN NULL \
               WHEN cost_type IN ('integer','real') AND cost >= 0 THEN cost ELSE -1 END, \
-         {token_total}, model_id, provider_id FROM source;",
+         {token_total}, model_id, provider_id, id FROM source;",
         branches.join(" UNION ALL ")
     )
 }
@@ -2924,3 +2966,7 @@ mod tests {
         assert!(matches!(fold().err(), Some(ScanError::DatabaseUnreadable)));
     }
 }
+
+#[cfg(test)]
+#[path = "reconciliation_tests.rs"]
+mod reconciliation_tests;

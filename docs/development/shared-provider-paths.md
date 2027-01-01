@@ -65,7 +65,11 @@ authoritative even if it contains no usable key; another compatibility copy cann
 OpenCode's provider and local-accounting paths use the same Windows history root resolver. Configured
 additional directories contribute history only; the selected primary directory still owns auth.json.
 A custom relative OPENCODE_DB filename resolves against that primary directory, never a fallback
-profile. The existing macOS discovery path remains unchanged.
+profile. Setup detection checks those same history sources and the same hosted-provider filter.
+Migrated message IDs count once across database copies; hardlinked aliases count as one physical
+file, using the filename with a live SQLite WAL. Multiple databases use exact rows for reconciliation;
+single-database scans retain their incremental aggregates. Old native totals are invalidated so
+previously duplicated totals cannot survive a restart. macOS keeps its existing discovery roots.
 
 ## Verification and remaining work
 
