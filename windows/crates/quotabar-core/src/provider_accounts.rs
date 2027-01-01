@@ -16,6 +16,8 @@ pub use crate::provider_accounts_crypto::set_test_master_key;
 const STORE_FILE: &str = "provider_accounts.json";
 static STORE_MUTATION: Mutex<()> = Mutex::new(());
 
+mod probe;
+pub use probe::AccountProbe;
 
 #[derive(Default)]
 struct HistoryIdentity {
@@ -418,7 +420,16 @@ pub fn update_credential_at_path(
         .map_err(|_| io::Error::other("provider account store unavailable"))?;
     let _lock = lock_store(store_path)?;
     let mut store = load_store_locked(store_path)?;
+    update_credential_locked(store_path, &mut store, instance_id, expected, update)
+}
 
+fn update_credential_locked(
+    store_path: &Path,
+    store: &mut ProviderAccountsStore,
+    instance_id: &str,
+    expected: &ProviderCredential,
+    update: ProviderCredential,
+) -> io::Result<Option<ProviderCredential>> {
     let Some(account) = store.accounts.get_mut(instance_id) else {
         return Ok(None);
     };
@@ -427,7 +438,7 @@ pub fn update_credential_at_path(
     }
     account.credential.merge_update(update);
     let credential = account.credential.clone();
-    save_store_locked(store_path, &store)?;
+    save_store_locked(store_path, store)?;
 
     Ok(Some(credential))
 }

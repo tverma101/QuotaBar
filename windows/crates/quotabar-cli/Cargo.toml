@@ -32,5 +32,7 @@ toml = "0.8"
 libc = "0.2"
 
 [dev-dependencies]
+# Account acceptance fixtures must never read the native credential store.
+quotabar-core = { path = "../quotabar-core", features = ["test-support"] }
 # Hold a real history-database lock to verify accepted saves leave the executor responsive.
 rusqlite = { version = "0.32", features = ["bundled"] }

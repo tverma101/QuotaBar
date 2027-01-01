@@ -2,6 +2,7 @@ pub(crate) mod history_memo;
 pub mod host_api;
 mod local_scan;
 pub mod manifest;
+mod probe_result;
 pub mod runtime;
 
 use manifest::LoadedPlugin;

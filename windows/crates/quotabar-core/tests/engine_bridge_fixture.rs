@@ -6,7 +6,7 @@ use quotabar_core::plugin_engine::manifest::{
     LoadedPlugin, load_plugins_from_dir, load_single_plugin,
 };
 use quotabar_core::plugin_engine::runtime::{
-    MetricLine, PluginOutput, run_probe, run_probe_with_account, run_probe_with_deferred_usage,
+    CollectedProbe, MetricLine, PluginOutput, run_probe, run_probe_with_account,
 };
 use quotabar_core::provider_accounts::ProviderAccountContext;
 use quotabar_engine::context::{RefreshContext, Scope};
@@ -150,7 +150,8 @@ fn shared_and_legacy_hermes_report_the_same_daily_tokens_and_costs() {
         codex_home: None,
         store_path: None,
     };
-    let (output, payloads) = run_probe_with_deferred_usage(&legacy, &app_data, "test", account);
+    let (output, payloads) = CollectedProbe::collect(&legacy, &app_data, "test", Some(account), false, None)
+        .accept(|output, payloads| (output, payloads)).unwrap();
     assert!(
         quotabar_core::limits_export::probe_error_message(&output).is_none(),
         "{output:?}"
@@ -275,7 +276,8 @@ fn engine_history_is_deferred_until_the_caller_accepts_the_probe() {
     };
     for _ in 0..2 {
         let (output, payloads) =
-            run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account.clone());
+            CollectedProbe::collect(&plugin("hermes"), &data, "test", Some(account.clone()), false, None)
+                .accept(|output, payloads| (output, payloads)).unwrap();
         assert!(quotabar_core::limits_export::probe_error_message(&output).is_none());
         assert_eq!(payloads.len(), 1);
         assert!(!quotabar_core::usage_history::usage_history_db_path(&data).exists());
@@ -285,9 +287,11 @@ fn engine_history_is_deferred_until_the_caller_accepts_the_probe() {
         assert_eq!(payload["daily"][0]["isPartial"], true);
         // The gateway session is excluded, and collecting or discarding either result writes nothing.
     }
-    let (_, payloads) = run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account);
-    assert!(quotabar_core::usage_daily::ingest_json(&data, "hermes", &payloads[0]).unwrap());
-    assert!(!quotabar_core::usage_daily::ingest_json(&data, "hermes", &payloads[0]).unwrap());
+    CollectedProbe::collect(&plugin("hermes"), &data, "test", Some(account), false, None)
+        .accept(|_, payloads| {
+            assert!(quotabar_core::usage_daily::ingest_json(&data, "hermes", &payloads[0]).unwrap());
+            assert!(!quotabar_core::usage_daily::ingest_json(&data, "hermes", &payloads[0]).unwrap());
+        }).unwrap();
     let rows = quotabar_core::usage_daily::list_all(&data).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].total_tokens, Some(9_900));
@@ -314,14 +318,16 @@ fn failed_engine_probes_never_return_history() {
             std::fs::write(home.path().join("state.db"), "not a database".repeat(100)).unwrap();
         }
         let (output, payloads) =
-            run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account.clone());
+            CollectedProbe::collect(&plugin("hermes"), &data, "test", Some(account.clone()), false, None)
+                .accept(|output, payloads| (output, payloads)).unwrap();
         assert!(!error(&output).is_empty());
         assert!(payloads.is_empty());
     }
     account.instance_id = "hermes:work".into();
     account.label = "Work".into();
     let (output, payloads) =
-        run_probe_with_deferred_usage(&plugin("hermes"), &data, "test", account);
+        CollectedProbe::collect(&plugin("hermes"), &data, "test", Some(account), false, None)
+            .accept(|output, payloads| (output, payloads)).unwrap();
     assert!(error(&output).starts_with("Extra Hermes accounts"));
     assert!(payloads.is_empty());
 }

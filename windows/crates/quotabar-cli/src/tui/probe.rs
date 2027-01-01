@@ -34,9 +34,6 @@ pub(super) async fn run_probe_with_timeout(
         PendingProbe::collect(&plugins[idx], &worker_data, &version, None)
     });
     let pending = receive_probe(task, &plugin_for_err, Duration::from_secs(timeout_sec)).await;
-    if quotabar_core::limits_export::probe_error_message(&pending.output).is_some() {
-        return pending.output;
-    }
     // Admission has completed. A slow SQLite commit must not block the input loop or be
     // reported as a timed-out probe after it was already allowed to write.
     match tokio::task::spawn_blocking(move || pending.accept(&app_data, &plugin_id)).await {
@@ -185,8 +182,7 @@ mod tests {
             pending
         });
         let timeout = rt.block_on(receive_probe(task, &plugin, Duration::ZERO));
-        assert!(probe_error_message(&timeout.output).is_some());
-        timeout.accept(&data.0, "mock");
+        assert!(probe_error_message(&timeout.accept(&data.0, "mock")).is_some());
         release.send(()).unwrap();
         completion.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(!data.exists());

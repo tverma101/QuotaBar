@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use crate::probe_history::PendingProbe;
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
 use quotabar_core::plugin_engine::runtime::{self, MetricLine, PluginOutput};
-use quotabar_core::provider_accounts::ProviderAccountContext;
+use quotabar_core::provider_accounts::{AccountProbe, ProviderAccountContext};
 
 /// Same as the dashboard: `QUOTABAR_PROBE_TIMEOUT_SEC` or **120** seconds.
 pub fn probe_timeout_secs() -> u64 {
@@ -71,6 +71,7 @@ pub fn run_probe_with_timeout(
 pub struct ProbeAttempt {
     pub output: PluginOutput,
     pub timed_out: bool,
+    pub account_probe: AccountProbe,
 }
 
 /// Same concurrency cap as the desktop probe coordinator: never run more than
@@ -212,6 +213,7 @@ fn receive_probe(
                     ),
                 ),
                 timed_out: true,
+                account_probe: AccountProbe::new(None),
             };
         }
 
@@ -225,9 +227,11 @@ fn receive_probe(
                 if Instant::now() >= deadline {
                     continue;
                 }
+                let account_probe = pending.account_probe();
                 return ProbeAttempt {
                     output: pending.accept(app_data, plugin_id),
                     timed_out: false,
+                    account_probe,
                 };
             }
             Err(RecvTimeoutError::Timeout) => continue,
@@ -240,6 +244,7 @@ fn receive_probe(
                         "Probe thread ended without returning a result (panic?).".into(),
                     ),
                     timed_out: false,
+                    account_probe: AccountProbe::new(None),
                 };
             }
         }
