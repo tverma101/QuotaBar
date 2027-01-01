@@ -44,6 +44,10 @@ a fixed clock, and hand-checked output. The Windows core integration suite also 
 Hermes plugin on that database and compares daily tokens and costs, including reasoning already
 included in output. Run it with `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --test engine_bridge_fixture`
 from the repository root. It uses temporary data folders and does not read a real Hermes account.
+The engine suite also reads shared day-zone cases that check daily dates against period totals
+under UTC, date-boundary offsets, and half-hour offsets. See the
+[Hermes fixture guide](../../fixtures/providers/hermes/README.md) for inputs, expected values,
+commands, and the review process for changing a golden result.
 
 Run `bun scripts/benchmark-reports.ts` in `windows/` to measure six History range changes,
 30 selections of one day's model details, and the first Token Speed chart. It measures the
