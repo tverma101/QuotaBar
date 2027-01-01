@@ -3,10 +3,10 @@
 
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
-    DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, since_from_compact,
-    warn_unreadable_usage_file, usage_file_fingerprint, usage_scan_file_token_with_fingerprint,
-    usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    DailyUsageRow, DiscoveredFile, LogScanStatus, ModelDayUsage, ScanResultCache, TokenBreakdown,
+    USAGE_FILE_CACHE_MAX_FILES, UsageFileCache, UsageScanFiles, cap_log_files_by_mtime,
+    expand_tilde, file_mtime_in_window, host_query_response, local_day_key_from_offset,
+    since_from_compact, warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, Utc};
@@ -46,12 +46,6 @@ struct Entry {
     model: String,
     tokens: TokenBreakdown,
     carried_cost: Option<f64>,
-}
-
-struct DiscoveredFile {
-    path: PathBuf,
-    size: u64,
-    mtime: SystemTime,
 }
 
 pub fn query_daily_since(
@@ -100,18 +94,8 @@ fn scan_since(
     if files.is_empty() {
         return None;
     }
-    let fingerprinted: Vec<_> = files
-        .iter()
-        .filter(|file| !file_mtime_before(&file.mtime, since))
-        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
-        .collect();
-    let result_key = usage_scan_result_key(
-        since,
-        pricing.revision(),
-        fingerprinted.iter().map(|(file, fingerprint)| {
-            usage_scan_file_token_with_fingerprint(&file.path, file.size, file.mtime, *fingerprint)
-        }),
-    );
+    let scan_files = UsageScanFiles::new(&files, since);
+    let result_key = scan_files.result_key(pricing.revision());
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
         return Some(rows);
     }
@@ -124,20 +108,21 @@ fn scan_since(
             })
         });
         let mut scanned_paths = HashSet::new();
-        for (file, fingerprint) in &fingerprinted {
+        for entry in scan_files.files() {
+            let file = entry.file;
             scanned_paths.insert(file.path.to_string_lossy().to_string());
             let file_entries = cache.get_or_parse_with_fingerprint(
                 &file.path,
                 file.size,
                 file.mtime,
-                *fingerprint,
+                entry.fingerprint,
                 || parse_file(&file.path),
             );
             cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
             &scanned_paths,
-            |mtime| !file_mtime_before(mtime, since),
+            |mtime| file_mtime_in_window(mtime, since),
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
@@ -165,7 +150,7 @@ fn grok_home(home_path: Option<&str>) -> PathBuf {
 fn session_files(home: &Path, since: DateTime<Utc>) -> Vec<DiscoveredFile> {
     let mut files = Vec::new();
     collect_updates(&home.join("sessions"), &mut files);
-    files.retain(|file| !file_mtime_before(&file.mtime, since) && is_coordinator_session(&file.path));
+    files.retain(|file| file.in_window(since) && is_coordinator_session(&file.path));
     cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files
@@ -264,16 +249,6 @@ fn parse_summary_body(summary: &Path, body: &str) -> bool {
     }
     warn_unreadable_usage_file(&summary);
     false
-}
-
-fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
-    let Ok(duration) = mtime.duration_since(SystemTime::UNIX_EPOCH) else {
-        return false;
-    };
-    let Some(file_dt) = DateTime::<Utc>::from_timestamp(duration.as_secs() as i64, 0) else {
-        return false;
-    };
-    file_dt < since
 }
 
 fn parse_file(path: &Path) -> Vec<Entry> {

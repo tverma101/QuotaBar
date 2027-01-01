@@ -6,10 +6,11 @@
 
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
-    DailyUsageRow, LogScanStatus, ModelDayUsage, ScanResultCache, TokenBreakdown, UsageFileCache,
-    USAGE_FILE_CACHE_MAX_FILES, bounded_token_count, cap_log_files_by_mtime, contains_bytes,
-    expand_tilde, for_each_line, since_local_midnight, usage_file_fingerprint,
-    usage_scan_file_token_with_fingerprint, usage_scan_result_key, warn_unreadable_usage_file,
+    DailyUsageRow, DiscoveredFile, LogScanStatus, ModelDayUsage, ScanResultCache, TokenBreakdown,
+    USAGE_FILE_CACHE_MAX_FILES, UsageFileCache, UsageScanFiles, bounded_token_count,
+    cap_log_files_by_mtime, contains_bytes, expand_tilde, file_mtime_in_window, for_each_line,
+    since_local_midnight, usage_scan_file_token_with_fingerprint, usage_scan_result_key,
+    warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -19,7 +20,9 @@ use std::fs;
 use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
+#[cfg(test)]
+use std::time::SystemTime;
 
 const DEFAULT_LOOKBACK_DAYS: i32 = 31;
 const KIMI_DEFAULT_MODEL: &str = "kimi-for-coding";
@@ -185,28 +188,11 @@ impl UsageEntry {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct DiscoveredFile {
-    path: PathBuf,
-    size: u64,
-    mtime: SystemTime,
-}
-
 fn assign_entry_source(entries: &mut [UsageEntry], path: &Path) {
     let source: std::sync::Arc<str> = path.to_string_lossy().into();
     for entry in entries {
         entry.source_id = Some(source.clone());
     }
-}
-
-fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
-    let Ok(dur) = mtime.duration_since(UNIX_EPOCH) else {
-        return false;
-    };
-    let Some(dt) = DateTime::<Utc>::from_timestamp(dur.as_secs() as i64, dur.subsec_nanos()) else {
-        return false;
-    };
-    dt < since
 }
 
 fn file_modified_utc(path: &Path) -> DateTime<Utc> {
@@ -795,11 +781,11 @@ fn opencode_result_key(
             tokens.push(opencode_db_token(db_path)?);
         }
         for file in &source.json_files {
-            if !file_mtime_before(&file.mtime, since) {
+            if file.in_window(since) {
                 let fingerprint = fingerprints
                     .get(&file.path)
                     .copied()
-                    .unwrap_or_else(|| usage_file_fingerprint(&file.path, file.size));
+                    .unwrap_or_else(|| file.fingerprint());
                 tokens.push(format!(
                     "json:{}",
                     usage_scan_file_token_with_fingerprint(
@@ -823,8 +809,8 @@ fn opencode_json_fingerprints(
     sources
         .iter()
         .flat_map(|source| source.json_files.iter())
-        .filter(|file| !file_mtime_before(&file.mtime, since))
-        .map(|file| (file.path.clone(), usage_file_fingerprint(&file.path, file.size)))
+        .filter(|file| file.in_window(since))
+        .map(|file| (file.path.clone(), file.fingerprint()))
         .collect()
 }
 
@@ -906,7 +892,7 @@ fn scan_opencode_with_cache_and_override(
             });
         }
         cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
-        json_files.extend(files.into_iter().filter(|file| !file_mtime_before(&file.mtime, since)));
+        json_files.extend(files.into_iter().filter(|file| file.in_window(since)));
     }
 
     let mut guard = OPENCODE_JSON_CACHE
@@ -918,7 +904,7 @@ fn scan_opencode_with_cache_and_override(
         let fingerprint = json_fingerprints
             .get(&file.path)
             .copied()
-            .unwrap_or_else(|| usage_file_fingerprint(&file.path, file.size));
+            .unwrap_or_else(|| file.fingerprint());
         scanned_paths.insert(file.path.to_string_lossy().to_string());
         let cached = cache.get_or_parse_with_fingerprint(
             &file.path,
@@ -931,7 +917,7 @@ fn scan_opencode_with_cache_and_override(
     }
     cache.finish_scan(
         &scanned_paths,
-        |mtime| !file_mtime_before(mtime, since),
+        |mtime| file_mtime_in_window(mtime, since),
         USAGE_FILE_CACHE_MAX_FILES,
     );
     drop(guard);
@@ -1109,18 +1095,8 @@ pub(crate) fn scan_amp(
     }
     cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
 
-    let fingerprinted: Vec<_> = files
-        .iter()
-        .filter(|file| !file_mtime_before(&file.mtime, since))
-        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
-        .collect();
-    let result_key = scan_result_key(
-        since,
-        pricing,
-        fingerprinted.iter().map(|(file, fingerprint)| {
-            usage_scan_file_token_with_fingerprint(&file.path, file.size, file.mtime, *fingerprint)
-        }),
-    );
+    let scan_files = UsageScanFiles::new(&files, since);
+    let result_key = scan_files.result_key(pricing.revision());
     if let Some(rows) = ScanResultCache::lookup(&AMP_SCAN_RESULT_CACHE, &result_key) {
         return rows;
     }
@@ -1131,20 +1107,21 @@ pub(crate) fn scan_amp(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
     let mut scanned_paths = HashSet::new();
-    for (file, fingerprint) in &fingerprinted {
+    for entry in scan_files.files() {
+        let file = entry.file;
         scanned_paths.insert(file.path.to_string_lossy().to_string());
         let cached = cache.get_or_parse_with_fingerprint(
             &file.path,
             file.size,
             file.mtime,
-            *fingerprint,
+            entry.fingerprint,
             || parse_amp_thread_file(&file.path),
         );
         cached_entry_files.push(cached);
     }
     cache.finish_scan(
         &scanned_paths,
-        |mtime| !file_mtime_before(mtime, since),
+        |mtime| file_mtime_in_window(mtime, since),
         USAGE_FILE_CACHE_MAX_FILES,
     );
     drop(guard);
@@ -1318,26 +1295,15 @@ pub(crate) fn scan_kimi(
 
     let fingerprinted: Vec<_> = files_with_model
         .iter()
-        .filter(|(file, _)| !file_mtime_before(&file.mtime, since))
-        .map(|(file, default_model)| {
-            (file, default_model, usage_file_fingerprint(&file.path, file.size))
-        })
+        .filter(|(file, _)| file.in_window(since))
+        .map(|(file, default_model)| (file.fingerprinted(), default_model))
         .collect();
     let result_key = scan_result_key(
         since,
         pricing,
         fingerprinted
             .iter()
-            .map(|(file, default_model, fingerprint)| format!(
-                "{}=>{}",
-                usage_scan_file_token_with_fingerprint(
-                    &file.path,
-                    file.size,
-                    file.mtime,
-                    *fingerprint
-                ),
-                default_model
-            )),
+            .map(|(entry, default_model)| format!("{}=>{}", entry.token(), default_model)),
     );
     if let Some(rows) = ScanResultCache::lookup(&KIMI_SCAN_RESULT_CACHE, &result_key) {
         return rows;
@@ -1349,7 +1315,8 @@ pub(crate) fn scan_kimi(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
     let mut scanned_keys = HashSet::new();
-    for (file, default_model, fingerprint) in &fingerprinted {
+    for (entry, default_model) in &fingerprinted {
+        let file = entry.file;
         let key = format!("{}\u{1f}{}", file.path.to_string_lossy(), default_model);
         scanned_keys.insert(key.clone());
         let cached = cache.get_or_parse_with_key_and_fingerprint(
@@ -1357,14 +1324,14 @@ pub(crate) fn scan_kimi(
             &file.path,
             file.size,
             file.mtime,
-            *fingerprint,
+            entry.fingerprint,
             || parse_kimi_wire_file(&file.path, default_model),
         );
         cached_entry_files.push(cached);
     }
     cache.finish_scan(
         &scanned_keys,
-        |mtime| !file_mtime_before(mtime, since),
+        |mtime| file_mtime_in_window(mtime, since),
         USAGE_FILE_CACHE_MAX_FILES,
     );
     drop(guard);
@@ -1726,45 +1693,16 @@ pub(crate) fn scan_copilot(
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let session_files: Vec<_> = sources
-        .session_files
-        .iter()
-        .filter(|file| !file_mtime_before(&file.mtime, since))
-        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
-        .collect();
-    let otel_files: Vec<_> = sources
-        .otel_files
-        .iter()
-        .filter(|file| !file_mtime_before(&file.mtime, since))
-        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
-        .collect();
+    let session_files = UsageScanFiles::new(&sources.session_files, since);
+    let otel_files = UsageScanFiles::new(&sources.otel_files, since);
     let result_key = scan_result_key(
         since,
         pricing,
         session_files
+            .files()
             .iter()
-            .map(|(file, fingerprint)| {
-                format!(
-                    "s:{}",
-                    usage_scan_file_token_with_fingerprint(
-                        &file.path,
-                        file.size,
-                        file.mtime,
-                        *fingerprint
-                    )
-                )
-            })
-            .chain(otel_files.iter().map(|(file, fingerprint)| {
-                format!(
-                    "o:{}",
-                    usage_scan_file_token_with_fingerprint(
-                        &file.path,
-                        file.size,
-                        file.mtime,
-                        *fingerprint
-                    )
-                )
-            })),
+            .map(|entry| format!("s:{}", entry.token()))
+            .chain(otel_files.files().iter().map(|entry| format!("o:{}", entry.token()))),
     );
     if let Some(rows) = ScanResultCache::lookup(&COPILOT_SCAN_RESULT_CACHE, &result_key) {
         return rows;
@@ -1780,13 +1718,14 @@ pub(crate) fn scan_copilot(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let session_cache = session_guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(CopilotSessionParsed::heap_bytes));
     let mut scanned_sessions = HashSet::new();
-    for (file, fingerprint) in &session_files {
+    for entry in session_files.files() {
+        let file = entry.file;
         scanned_sessions.insert(file.path.to_string_lossy().to_string());
         let parsed_file = session_cache.get_or_parse_with_fingerprint(
             &file.path,
             file.size,
             file.mtime,
-            *fingerprint,
+            entry.fingerprint,
             || vec![parse_copilot_session_file(&file.path)],
         );
         let parsed = &parsed_file[0];
@@ -1809,7 +1748,7 @@ pub(crate) fn scan_copilot(
     }
     session_cache.finish_scan(
         &scanned_sessions,
-        |mtime| !file_mtime_before(mtime, since),
+        |mtime| file_mtime_in_window(mtime, since),
         USAGE_FILE_CACHE_MAX_FILES,
     );
     drop(session_guard);
@@ -1820,20 +1759,21 @@ pub(crate) fn scan_copilot(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let otel_cache = otel_guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(CopilotOtelCandidate::heap_bytes));
     let mut scanned_otel = HashSet::new();
-    for (file, fingerprint) in &otel_files {
+    for entry in otel_files.files() {
+        let file = entry.file;
         scanned_otel.insert(file.path.to_string_lossy().to_string());
         let candidates = otel_cache.get_or_parse_with_fingerprint(
             &file.path,
             file.size,
             file.mtime,
-            *fingerprint,
+            entry.fingerprint,
             || parse_copilot_otel_file(&file.path),
         );
         otel_entry_files.push(candidates);
     }
     otel_cache.finish_scan(
         &scanned_otel,
-        |mtime| !file_mtime_before(mtime, since),
+        |mtime| file_mtime_in_window(mtime, since),
         USAGE_FILE_CACHE_MAX_FILES,
     );
     drop(otel_guard);

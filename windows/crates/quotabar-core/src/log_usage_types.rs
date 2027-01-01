@@ -228,6 +228,104 @@ pub fn usage_scan_file_token_with_fingerprint(
     )
 }
 
+/// A usage log file discovered by a scanner, before window filtering and fingerprinting.
+#[derive(Debug, Clone)]
+pub(crate) struct DiscoveredFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
+    pub(crate) mtime: SystemTime,
+}
+
+impl DiscoveredFile {
+    /// Whether this file can still contain usage at or after `since`.
+    pub(crate) fn in_window(&self, since: chrono::DateTime<chrono::Utc>) -> bool {
+        file_mtime_in_window(&self.mtime, since)
+    }
+
+    pub(crate) fn fingerprint(&self) -> u64 {
+        usage_file_fingerprint(&self.path, self.size)
+    }
+
+    pub(crate) fn fingerprinted(&self) -> FingerprintedFile<'_> {
+        FingerprintedFile {
+            file: self,
+            fingerprint: self.fingerprint(),
+        }
+    }
+}
+
+/// Whether a file's modification time can still contain usage at or after `since`. The comparison
+/// truncates mtime to whole seconds, matching the former Claude, Codex, Grok and Pi helpers; every
+/// scan passes a whole-second local midnight as `since`. Times before the Unix epoch or outside
+/// chrono's valid range stay in the window, as the scanners have always done.
+pub(crate) fn file_mtime_in_window(
+    mtime: &SystemTime,
+    since: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let Ok(duration) = mtime.duration_since(SystemTime::UNIX_EPOCH) else {
+        return true;
+    };
+    let Some(file_dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(
+        duration.as_secs() as i64,
+        0,
+    ) else {
+        return true;
+    };
+    file_dt >= since
+}
+
+/// An in-window file with the fingerprint computed once for both the scan-result key and the
+/// per-file parse cache.
+#[derive(Clone, Copy)]
+pub(crate) struct FingerprintedFile<'a> {
+    pub(crate) file: &'a DiscoveredFile,
+    pub(crate) fingerprint: u64,
+}
+
+impl FingerprintedFile<'_> {
+    pub(crate) fn token(&self) -> String {
+        usage_scan_file_token_with_fingerprint(
+            &self.file.path,
+            self.file.size,
+            self.file.mtime,
+            self.fingerprint,
+        )
+    }
+}
+
+/// The shared scan input helper: keep files in the window, fingerprint each one once, and build the
+/// whole-scan cache key from those same fingerprints.
+pub(crate) struct UsageScanFiles<'a> {
+    since: chrono::DateTime<chrono::Utc>,
+    files: Vec<FingerprintedFile<'a>>,
+}
+
+impl<'a> UsageScanFiles<'a> {
+    pub(crate) fn new(
+        files: &'a [DiscoveredFile],
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        let files = files
+            .iter()
+            .filter(|file| file.in_window(since))
+            .map(DiscoveredFile::fingerprinted)
+            .collect();
+        Self { since, files }
+    }
+
+    pub(crate) fn files(&self) -> &[FingerprintedFile<'a>] {
+        &self.files
+    }
+
+    pub(crate) fn result_key(&self, pricing_revision: u64) -> String {
+        usage_scan_result_key(
+            self.since,
+            pricing_revision,
+            self.files.iter().map(FingerprintedFile::token),
+        )
+    }
+}
+
 const USAGE_FILE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct UsageFileCache<T> {
@@ -513,6 +611,73 @@ mod tests {
         let changed = usage_file_fingerprint(&path, 10);
         let reparsed = cache.get_or_parse_with_fingerprint(&path, 10, mtime, changed, || vec![2u8]);
         assert_eq!(reparsed.as_slice(), &[2]);
+    }
+
+    #[test]
+    fn usage_scan_files_filters_fingerprints_and_builds_the_existing_key() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ["old.jsonl", "edge.jsonl", "new.jsonl"]
+            .map(|name| root.path().join(name));
+        let contents = [b"old".as_slice(), b"edge", b"new-content"];
+        for (path, content) in paths.iter().zip(contents) {
+            std::fs::write(path, content).unwrap();
+        }
+        let time = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let since = chrono::DateTime::<chrono::Utc>::from_timestamp(150, 0).unwrap();
+        let discovered = [
+            DiscoveredFile {
+                path: paths[0].clone(),
+                size: 3,
+                mtime: time(100),
+            },
+            DiscoveredFile {
+                path: paths[1].clone(),
+                size: 4,
+                mtime: time(150),
+            },
+            DiscoveredFile {
+                path: paths[2].clone(),
+                size: 11,
+                mtime: time(200),
+            },
+        ];
+        assert!(!discovered[0].in_window(since));
+        assert!(discovered[1].in_window(since));
+        assert!(discovered[2].in_window(since));
+        assert!(file_mtime_in_window(&time(150), since));
+        assert!(file_mtime_in_window(
+            &(SystemTime::UNIX_EPOCH - Duration::from_secs(5)),
+            since
+        ));
+        assert!(file_mtime_in_window(&time(10_000_000_000_000), since));
+        let fractional_since =
+            chrono::DateTime::<chrono::Utc>::from_timestamp(150, 200_000_000).unwrap();
+        let subsecond = DiscoveredFile {
+            path: paths[1].clone(),
+            size: 4,
+            mtime: SystemTime::UNIX_EPOCH + Duration::from_millis(150_500),
+        };
+        assert!(!subsecond.in_window(fractional_since));
+
+        let scan = UsageScanFiles::new(&discovered, since);
+        let files = scan.files();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].file.path, paths[1]);
+        assert_eq!(files[1].file.path, paths[2]);
+        assert_eq!(files[0].fingerprint, files[0].file.fingerprint());
+        let legacy_key = usage_scan_result_key(
+            since,
+            42,
+            files.iter().map(|entry| {
+                usage_scan_file_token_with_fingerprint(
+                    &entry.file.path,
+                    entry.file.size,
+                    entry.file.mtime,
+                    entry.fingerprint,
+                )
+            }),
+        );
+        assert_eq!(scan.result_key(42), legacy_key);
     }
 
     #[test]
