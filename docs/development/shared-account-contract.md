@@ -6,7 +6,8 @@ select the card and saved history. Do not reinterpret Windows IDs such as `openr
 engine's identity-checked Claude/Codex `@` card IDs.
 
 Every Windows provider still uses its plugin by default. Only Hermes can opt into engine refresh.
-The OpenRouter binding below is preparation; it does not enable OpenRouter engine refresh.
+The OpenRouter and Z.ai bindings below are preparation; they do not enable engine refresh for
+either provider.
 
 ## OpenRouter binding
 
@@ -26,10 +27,28 @@ This mapping uses the account context already loaded by the Windows caller. Exis
 storage and publication fences remain in Windows. Enabling another provider still needs fixture
 parity and the remaining lifecycle checks below; this mapping is not a new account-store reader.
 
+## Z.ai binding
+
+The bridge supplies a typed, per-refresh Z.ai key and a machine-history policy. Saved access tokens
+and the existing session-key alias take precedence over local config and environment keys. A saved
+key is exclusive; invalid or empty explicit keys never retry local discovery. An extra account
+requires a usable saved key. Only the base card without one may discover a local key. Credentials
+stay out of JSON configuration and debug output. Neither the engine nor this binding rotates or
+writes Z.ai keys.
+
+The base card keeps its existing ZCode history and local entitlements. Extra cards never scan,
+cache or display this machine's ZCode totals, plan or promotions, including in accounting-only
+passes and after a base-card scan has warmed the cache. Live subscription cache entries remain
+keyed by the selected API key. A credential for another provider family fails with an account-setup
+error instead of triggering machine discovery.
+
+This prepares account isolation. Fixture parity, complete probe dispatch tests, account-store
+acceptance fences and provider metadata still need qualification before Windows cutover.
+
 ## Provider matrix
 
 This table records the behavior that Windows engine refresh must preserve. Except for Hermes and
-the prepared OpenRouter binding, these are requirements for later work, not implemented mappings.
+the prepared OpenRouter and Z.ai bindings, these are requirements for later work, not implemented mappings.
 All saved-account rotations must use the existing expected-credential update operation. A late
 refresh must not recreate a removed account or overwrite a replacement credential.
 
@@ -45,7 +64,7 @@ refresh must not recreate a removed account or overwrite a replacement credentia
 | Hermes | Local state DB | Reject extras | None | Machine-local base only; deferred rows saved after accepted publication |
 | OpenCode | Saved key, otherwise local DB/auth file | Saved key required; map Windows `opencode-go` family deliberately | Preserve the owning key store | DB/gateway history base-only; extras get only their key's live data |
 | OpenRouter | Saved key, otherwise config then environment | Prepared typed key binding; extras require a saved key | No writes or rotation | Live key/account totals; no machine-history migration |
-| Z.ai | Saved key, otherwise config/environment | Saved key required | No token rotation | ZCode history base-only; subscription cache keyed by API key |
+| Z.ai | Saved key, otherwise config/environment | Prepared typed key binding; extras require a saved key | No writes or rotation | Prepared base-only ZCode history/entitlements; subscription cache keyed by API key |
 
 ## Configuration and host work still required
 
@@ -68,8 +87,9 @@ provide the full account-scoped lifecycle:
   the Windows identity registry. The bridge must not treat an unverified snapshot as proof of
   account ownership.
 - Explicit credentials alone cannot scope machine history. Devin's direct key refresh still reads
-  local history in accounting scopes and appends it during full refresh. Cursor, Grok, OpenCode and
-  Z.ai also need an explicit base/extra history policy before cutover.
+  local history in accounting scopes and appends it during full refresh. Cursor, Grok and OpenCode
+  also need an explicit base/extra history policy before cutover; Z.ai's typed binding excludes
+  machine history from extras.
 
 Tests must use synthetic credentials, fake HTTP and temporary stores. Cover saved-key precedence,
 missing and invalid extras without fallback, base discovery, two-account isolation, cancellation,

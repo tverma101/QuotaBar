@@ -21,7 +21,10 @@ fn account(instance: &str, key: Option<&str>) -> ProviderAccountContext {
 }
 
 fn key(binding: Option<AccountCredentials>) -> Option<String> {
-    binding.map(|AccountCredentials::OpenRouterApiKey(value)| value)
+    binding.map(|binding| match binding {
+        AccountCredentials::OpenRouterApiKey(value) => value,
+        _ => panic!("wrong provider binding"),
+    })
 }
 
 #[test]

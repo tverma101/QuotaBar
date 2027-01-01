@@ -126,6 +126,15 @@ fn empty_explicit_key_and_cancellation_never_discover_or_request() {
             provider.refresh(&unbound).error_category,
             Some(ErrorCategory::Cancelled)
         );
+        let mut wrong_family = bound_context("unused");
+        wrong_family.account_credentials = Some(AccountCredentials::ZaiApiKey {
+            key: "wrong-fixture-key".into(),
+            include_machine_history: false,
+        });
+        assert_eq!(
+            provider.refresh(&wrong_family).error_category,
+            Some(ErrorCategory::NotLoggedIn)
+        );
     });
 }
 
