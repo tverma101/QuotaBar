@@ -1,11 +1,10 @@
 //! Native Claude Code session log scanner (ports upstream ClaudeLogUsageScanner).
 
 use crate::log_usage_types::{
-    DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
-    warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
-    ScanResultCache, contains_bytes, usage_file_fingerprint, usage_scan_file_token_with_fingerprint,
-    usage_scan_result_key,
+    DailyUsageRow, DiscoveredFile, LogScanStatus, ModelDayUsage, ScanResultCache, TokenBreakdown,
+    USAGE_FILE_CACHE_MAX_FILES, UsageFileCache, UsageScanFiles, cap_log_files_by_mtime,
+    contains_bytes, expand_tilde, file_mtime_in_window, host_query_response,
+    local_day_key_from_offset, merge_daily_rows, warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, Utc};
@@ -15,7 +14,6 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<ClaudeEntry>>> = Mutex::new(None);
 static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
@@ -31,12 +29,6 @@ struct ClaudeEntry {
     has_speed: bool,
     cost_usd: Option<f64>,
     model: Option<String>,
-}
-
-struct DiscoveredFile {
-    path: PathBuf,
-    size: u64,
-    mtime: SystemTime,
 }
 
 pub fn query_daily_since(since_compact: &str, home_path: Option<&str>) -> (LogScanStatus, Vec<DailyUsageRow>) {
@@ -81,18 +73,8 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
     if files.is_empty() {
         return None;
     }
-    let fingerprinted: Vec<_> = files
-        .iter()
-        .filter(|file| !file_mtime_before(&file.mtime, since))
-        .map(|file| (file, usage_file_fingerprint(&file.path, file.size)))
-        .collect();
-    let result_key = usage_scan_result_key(
-        since,
-        pricing.revision(),
-        fingerprinted.iter().map(|(file, fingerprint)| {
-            usage_scan_file_token_with_fingerprint(&file.path, file.size, file.mtime, *fingerprint)
-        }),
-    );
+    let scan_files = UsageScanFiles::new(&files, since);
+    let result_key = scan_files.result_key(pricing.revision());
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
         return Some(rows);
     }
@@ -106,20 +88,21 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
             })
         });
         let mut scanned_paths = HashSet::new();
-        for (file, fingerprint) in &fingerprinted {
+        for entry in scan_files.files() {
+            let file = entry.file;
             scanned_paths.insert(file.path.to_string_lossy().to_string());
             let file_entries = cache.get_or_parse_with_fingerprint(
                 &file.path,
                 file.size,
                 file.mtime,
-                *fingerprint,
+                entry.fingerprint,
                 || parse_file(&file.path),
             );
             cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
             &scanned_paths,
-            |mtime| !file_mtime_before(mtime, since),
+            |mtime| file_mtime_in_window(mtime, since),
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
@@ -245,16 +228,6 @@ fn usage_files(roots: &[PathBuf]) -> Vec<DiscoveredFile> {
 
 fn walk_jsonl(dir: &Path, out: &mut Vec<DiscoveredFile>) {
     crate::log_usage_types::walk_jsonl(dir, |path, size, mtime| out.push(DiscoveredFile { path, size, mtime }));
-}
-
-fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
-    let Ok(duration) = mtime.duration_since(SystemTime::UNIX_EPOCH) else {
-        return false;
-    };
-    let Some(file_dt) = DateTime::<Utc>::from_timestamp(duration.as_secs() as i64, 0) else {
-        return false;
-    };
-    file_dt < since
 }
 
 fn parse_file(path: &Path) -> Vec<ClaudeEntry> {
