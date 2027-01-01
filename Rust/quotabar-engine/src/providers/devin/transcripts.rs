@@ -9,7 +9,6 @@ use crate::accounting::{day_key, DailyUsageAccumulator, DayZone, LogUsageScan, R
 use crate::context::CancelToken;
 use crate::host::diagnostic_gate;
 use crate::model::ModelUsageEntry;
-use crate::paths;
 use crate::pricing::{self, ModelPricing};
 use crate::providers::claude::util::since_date;
 use crate::qlog;
@@ -163,15 +162,7 @@ impl DevinTranscriptUsageScanner {
     fn locations(&self) -> io::Result<(PathBuf, Option<PathBuf>)> {
         match &self.fixed {
             Some((t, db)) => Ok((t.clone(), db.clone())),
-            None => {
-                let root = paths::xdg_data_home();
-                // Visit the normal root even when its sources disappeared. The scanner
-                // clears its session checkpoints on that path, so a later recreation
-                // cannot reuse a stale in-memory session fold.
-                let cli = super::history_source::locate_cli([root.clone()])?
-                    .unwrap_or_else(|| root.join("devin/cli"));
-                Ok((cli.join("transcripts"), Some(cli.join("sessions.db"))))
-            }
+            None => super::locations::live_history_locations(),
         }
     }
 

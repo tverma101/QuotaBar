@@ -120,22 +120,13 @@ impl DevinAuthStore {
 }
 
 fn live_locations() -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let xdg = paths::xdg_data_home();
-    let mut credentials = vec![xdg.join("devin/credentials.toml")];
-    #[cfg(windows)]
-    {
-        let local = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| paths::home().join("AppData/Local"));
-        credentials.push(local.join("devin/credentials.toml"));
-    }
-    credentials.push(xdg.join("cognition/credentials.toml"));
-    let support = paths::platform_app_support();
-    let state = ["Devin", "Devin - Next", "Windsurf"]
-        .iter()
-        .map(|app| support.join(app).join("User/globalStorage/state.vscdb"))
-        .collect();
-    (credentials, state)
+    super::locations::auth_locations_for(
+        &paths::home(),
+        cfg!(windows),
+        &paths::xdg_data_home(),
+        &paths::platform_app_support(),
+        &paths::local_app_data(),
+    )
 }
 
 fn read_app_auth(path: &Path) -> Result<Option<DevinAuth>, CredentialsUnreadable> {

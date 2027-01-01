@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 mod app_data;
-pub(crate) use app_data::{config_delete_paths_for, config_paths_for};
+pub(crate) use app_data::{app_support_candidates_for, config_delete_paths_for, config_paths_for};
 pub use app_data::{local_app_data, platform_app_support, roaming_app_data, xdg_data_home};
 
 #[derive(Clone, Debug)]
