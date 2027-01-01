@@ -78,8 +78,9 @@ Local spend does not require a Claude OAuth login. If Claude Code uses an API-ke
 
 ## Troubleshooting
 
-If a Cowork session folder cannot be listed, QuotaBar keeps the last complete history and shows a
-history warning. Missing folders are normal for an app or session that has not been created yet.
+If a Claude history folder cannot be checked or a Cowork session folder cannot be listed,
+QuotaBar keeps the last complete history and shows a history warning. Missing folders are normal
+for an app or session that has not been created yet.
 
 - **"Not logged in"** — run `claude` and sign in to enable live subscription limits, then refresh. If you use an API-key gateway, local spend still appears whenever Claude Code has written session logs.
 - **Claude Code Keychain access requires approval** — QuotaBar found the Claude Code login in macOS Keychain but could not read it silently. Use **Refresh Now** and choose **Always Allow** when macOS asks. First-run detection never opens this dialog. If a readable file token is rejected and Desktop has no login, QuotaBar keeps this permission error visible so you can grant access to the current login.

@@ -90,10 +90,28 @@ impl ClaudeLogScanner {
         if self.history_only {
             return Some(self.additional_history_directories.clone());
         }
-        fn add_if_valid(roots: &mut Vec<PathBuf>, dir: PathBuf) {
-            if dir.join("projects").exists() && !roots.contains(&dir) {
-                roots.push(dir);
+        fn add_if_valid(roots: &mut Vec<PathBuf>, dir: PathBuf) -> Option<()> {
+            let key = format!(
+                "claude.projects.unavailable.{}",
+                stable_fingerprint(&dir.to_string_lossy())
+            );
+            match std::fs::metadata(dir.join("projects")) {
+                Ok(_) => {
+                    if !roots.contains(&dir) {
+                        roots.push(dir);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    diagnostic_gate::log_once(&key, || {
+                        qlog!(Warn, host::plugin_tag("claude"),
+                            "could not inspect a Claude projects directory ({e}); preserving last-good history");
+                    });
+                    return None;
+                }
             }
+            diagnostic_gate::clear(&key);
+            Some(())
         }
         const INVALID_PREFIX: &str = "claude.config-dir.invalid.";
         let mut roots: Vec<PathBuf> = Vec::new();
@@ -108,7 +126,7 @@ impl ClaudeLogScanner {
                     if dir.file_name().is_some_and(|name| name == "projects") && dir.exists() {
                         dir.pop();
                     }
-                    add_if_valid(&mut roots, dir);
+                    add_if_valid(&mut roots, dir)?;
                 }
                 if roots.is_empty() {
                     diagnostic_gate::log_once(
@@ -131,19 +149,19 @@ impl ClaudeLogScanner {
                     .filter(|v| !v.is_empty())
                     .map(|v| expand_home(&self.home, &v))
                     .unwrap_or_else(|| self.home.join(".config"));
-                add_if_valid(&mut roots, xdg.join("claude"));
-                add_if_valid(&mut roots, self.home.join(".claude"));
+                add_if_valid(&mut roots, xdg.join("claude"))?;
+                add_if_valid(&mut roots, self.home.join(".claude"))?;
             }
         }
         for directory in &self.additional_history_directories {
-            add_if_valid(&mut roots, directory.clone());
+            add_if_valid(&mut roots, directory.clone())?;
         }
         for sandbox in cowork_claude_dirs(
             &self.desktop_data_directories,
             self.organization_id.as_deref(),
             self.account_id.as_deref(),
         )? {
-            add_if_valid(&mut roots, sandbox);
+            add_if_valid(&mut roots, sandbox)?;
         }
         Some(roots)
     }
@@ -314,6 +332,9 @@ pub fn usage_files_if_complete(
     files.dedup_by(|a, b| a.path == b.path);
     Some(files)
 }
+
+#[cfg(all(test, unix))]
+mod access_tests;
 
 #[cfg(test)]
 mod tests {
