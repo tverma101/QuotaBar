@@ -46,8 +46,15 @@ passes and after a base-card scan has warmed the cache. Live subscription cache 
 keyed by the selected API key. A credential for another provider family fails with an account-setup
 error instead of triggering machine discovery.
 
-This prepares account isolation. Canonical metadata is prepared without activating the provider;
-fixture parity and complete probe dispatch tests still need qualification before Windows cutover.
+Synthetic tests cover saved Z.ai accounts through runtime dispatch, the real provider and result
+acceptance. A temporary ZCode database and entitlement prove that the base card emits local history
+while extras exclude it even after caches warm. Cancellation, account edits and a JavaScript trap
+cover rejected results and fallback. Invalid quota data cannot seed the subscription cache.
+
+Canonical metadata is prepared without activating the provider. Full fixture parity still gates
+Windows cutover, including quota-row ordering/deduplication and legacy response/window shapes. The
+current deferred history adapter carries daily totals and coverage flags; model detail and input/
+output preservation still need qualification before moving Z.ai history persistence.
 
 ## Windows result acceptance
 

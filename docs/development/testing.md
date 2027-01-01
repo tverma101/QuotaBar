@@ -64,6 +64,13 @@ Run the focused comparisons with `cargo test --locked --manifest-path Rust/Cargo
 and `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib openrouter_fixtures_tests`.
 No live requests or provider cutover happen in these tests.
 
+Z.ai account dispatch tests run the real provider through the ordinary runtime and acceptance path
+with encrypted temporary accounts, a fixed clock, fake HTTP, isolated pricing and synthetic ZCode
+history. They cover saved-key aliases, base-only history and grants, cache isolation, cancellation,
+account edits and a JavaScript fallback trap. Run them with
+`cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib zai_dispatch_tests`.
+They do not enable engine refresh for Z.ai or replace the remaining fixture-parity gate.
+
 Run `bun scripts/benchmark-reports.ts` in `windows/` to measure six History range changes,
 30 selections of one day's model details, and the first Token Speed chart. It measures the
 effect of reusing the History index, looking up the selected days directly, and building only

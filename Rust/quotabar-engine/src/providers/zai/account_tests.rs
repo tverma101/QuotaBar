@@ -343,3 +343,35 @@ fn cancellation_after_quota_never_fetches_plan_or_local_history() {
         assert!(!dir.path().join("scanner-cache").exists());
     });
 }
+
+#[test]
+fn malformed_quota_never_requests_subscription_or_populates_local_caches() {
+    host::with_test_host(Arc::new(NoDiscovery), || {
+        for body in [
+            "malformed",
+            "[]",
+            r#"{"data":{"limits":true}}"#,
+            r#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":false}]}}"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let http = Arc::new(FnClient::new(move |request| {
+                assert_eq!(
+                    request.url, QUOTA_URL,
+                    "unusable quota requested a subscription"
+                );
+                Ok(Response {
+                    status: 200,
+                    headers: vec![],
+                    body: body.as_bytes().to_vec(),
+                })
+            }));
+            let provider = provider(dir.path(), http.clone());
+            let snapshot = provider.refresh(&context("saved-fixture-key", false, Scope::Full));
+            assert_eq!(snapshot.error_category, Some(ErrorCategory::Decoding));
+            assert_eq!(http.requests.lock().unwrap().len(), 1);
+            assert_no_machine_data(&snapshot);
+            assert!(!dir.path().join("scanner-cache").exists());
+            assert!(!dir.path().join("pricing").exists());
+        }
+    });
+}
