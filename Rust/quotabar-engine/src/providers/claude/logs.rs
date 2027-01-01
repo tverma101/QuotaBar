@@ -279,7 +279,9 @@ impl ClaudeLogScanner {
     ) -> ClaudeScanResult {
         let since = since_date(days_back, now);
         let identity = self.parse_cache_identity();
-        let roots = self.claude_roots();
+        let Some(roots) = self.claude_roots() else {
+            return ClaudeScanResult::Incomplete;
+        };
         let Some(files) = self.source_files(&roots, cancel) else {
             return ClaudeScanResult::Incomplete;
         };
@@ -417,7 +419,7 @@ impl ClaudeLogScanner {
                     .unwrap_or_else(|| super::roots::roots_identity(&roots));
                 (roots, identity)
             }
-            None => (self.claude_roots(), self.parse_cache_identity()),
+            None => (self.claude_roots()?, self.parse_cache_identity()),
         };
         let files = self.source_files(&roots, cancel)?;
         if files.is_empty() {
