@@ -177,17 +177,7 @@ fn claude_roots_for(
 }
 
 #[cfg(any(windows, test))]
-fn windows_desktop_roots(roaming: Option<&Path>, local: Option<&Path>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(local) = local {
-        roots.push(local.join("Claude-Data/claude_pzs8sxrjxfjjc"));
-        roots.push(local.join("Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude"));
-    }
-    if let Some(roaming) = roaming {
-        roots.push(roaming.join("Claude"));
-    }
-    roots
-}
+use quotabar_engine::providers::claude::desktop_paths::windows_desktop_roots;
 
 fn cowork_claude_dirs(base: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
