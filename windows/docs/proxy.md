@@ -40,7 +40,7 @@ You can also use an authenticated proxy URL:
 
 ## Behavior
 
-- Config is loaded once when the app starts (first HTTP request from a plugin).
+- Config is loaded once when the app or CLI starts, and shared with engine HTTP requests.
 - Restart QuotaBar after changing the file.
 - `localhost`, `127.0.0.1`, and `::1` always bypass the proxy.
 - Missing, disabled, invalid, or unreadable proxy settings leave proxying off.

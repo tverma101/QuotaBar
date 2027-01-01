@@ -45,6 +45,11 @@ pub fn configure_once(app_data: &Path) -> bool {
         first = true;
         quotabar_engine::host::set_host(Arc::new(EngineHost));
         paths::configure(Paths { home: paths::home(), app_data: app_data.to_path_buf() });
+        let proxy = crate::proxy_config::get_resolved_proxy().map(|resolved| resolved.proxy.clone());
+        if !quotabar_engine::http::configure_plugin_host(proxy) {
+            log::error!("[engine] HTTP was initialized before desktop host configuration");
+            panic!("shared engine HTTP must be configured before first use");
+        }
         for id in requested(&std::env::var(PROVIDERS_ENV).unwrap_or_default()) {
             if PROVIDERS.contains(&id) {
                 log::info!("[engine] {id} refreshes in the shared engine");

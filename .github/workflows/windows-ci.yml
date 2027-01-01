@@ -133,7 +133,7 @@ jobs:
         run: cargo test --locked --release -p quotabar-core -p quotabar-cli
 
       - name: Test Shared Engine on Windows
-        run: cargo test --locked --release -p quotabar-engine --lib
+        run: cargo test --locked --release -p quotabar-engine --lib --test http_host_configuration
 
   installer:
     name: Test and Build Windows Installer

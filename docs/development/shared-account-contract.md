@@ -26,8 +26,9 @@ rotation or local daily history to attach to an extra account.
 This mapping uses the account context already loaded by the Windows caller. Existing encrypted
 storage and publication fences remain in Windows. Synthetic tests now cover OpenRouter's complete
 saved-account dispatch and acceptance path, including both account keys, errors, cancellation and
-the absence of local history. Real transport and provider metadata still need qualification before
-cutover. The mapping is not a new account-store reader.
+the absence of local history. [Local transport tests](http-transport.md) cover the host's routing
+policy; live endpoint behavior and provider metadata still need qualification before cutover.
+The mapping is not a new account-store reader.
 
 ## Z.ai binding
 

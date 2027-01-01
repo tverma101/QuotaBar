@@ -56,6 +56,7 @@ and the remaining Windows discovery work. The [shared account contract](shared-a
 records credential precedence, history ownership and the remaining account lifecycle work.
 The [OpenRouter response fixtures](../../fixtures/providers/openrouter/README.md) compare the
 engine and retained Windows plugin on saved data before any OpenRouter cutover.
+The [HTTP transport contract](http-transport.md) describes host-selected routing and proxy policy.
 
 `windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values
 and saved credentials. `engine_bridge.rs` runs a refresh and converts the snapshot to plugin output,

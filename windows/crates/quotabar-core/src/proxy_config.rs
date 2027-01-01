@@ -92,12 +92,16 @@ fn load_and_resolve_proxy() -> Option<ResolvedProxy> {
         return None;
     }
 
+    resolve_proxy_paths(&paths)
+}
+
+fn resolve_proxy_paths(paths: &[PathBuf]) -> Option<ResolvedProxy> {
     for path in paths {
-        let contents = match std::fs::read_to_string(&path) {
+        let contents = match std::fs::read_to_string(path) {
             Ok(c) => c,
             Err(_) => continue,
         };
-        if let Some(resolved) = resolve_proxy_from_config_contents(&contents, &path) {
+        if let Some(resolved) = resolve_proxy_from_config_contents(&contents, path) {
             return Some(resolved);
         }
     }
@@ -105,6 +109,10 @@ fn load_and_resolve_proxy() -> Option<ResolvedProxy> {
     log::debug!("[config] no enabled proxy in user config files");
     None
 }
+
+#[cfg(test)]
+#[path = "proxy_config_tests.rs"]
+mod resolution_tests;
 
 pub fn redact_proxy_url(url: &str) -> String {
     let (scheme, rest) = match url.find("://") {
