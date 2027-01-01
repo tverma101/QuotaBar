@@ -3,6 +3,7 @@
 use crate::log_usage_types::TokenBreakdown;
 use crate::model_pricing::{ModelPricing, ModelRates, pricing_tokens};
 use chrono::{DateTime, Utc};
+use quotabar_engine::providers::codex::service_tier::codex_service_tier_multiplier;
 
 pub struct CodexCostInput<'a> {
     pub model: &'a str,
@@ -10,8 +11,8 @@ pub struct CodexCostInput<'a> {
     pub cached: i32,
     pub output: i32,
     pub is_fast: bool,
-    /// Codex Ultrafast service tier, priced above the 2x fast tier on the models that offer it.
-    pub is_ultrafast: bool,
+    /// Normalized service tier from the rollout; absent for older and Pi records.
+    pub service_tier: Option<&'a str>,
 }
 
 fn all_ascii_digits(bytes: &[u8]) -> bool {
@@ -49,27 +50,8 @@ fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
     }
 }
 
-/// GPT-6.2's promotional Ultrafast price ends when March 1, 2027 starts in Pacific time.
-const GPT62_ULTRAFAST_PROMOTION_END: i64 = 1_803_888_000;
-
-/// Ultrafast multipliers from https://developers.openai.com/api/docs/pricing. Rows without a
-/// timestamp use the price in force today.
-fn codex_ultrafast_multiplier(model: &str, timestamp: Option<DateTime<Utc>>) -> Option<f64> {
-    match strip_dated_suffix(model) {
-        "gpt-6.1-sol" | "gpt-6-astra" => Some(6.0),
-        "gpt-6.2-sol" | "gpt-6.2-astra" => {
-            let at = timestamp.unwrap_or_else(Utc::now).timestamp();
-            Some(if at < GPT62_ULTRAFAST_PROMOTION_END { 3.0 } else { 6.0 })
-        }
-        _ => None,
-    }
-}
-
 fn codex_model_has_no_cache_discount(model: &str) -> bool {
-    matches!(
-        strip_dated_suffix(model),
-        "gpt-5.4-pro" | "gpt-5.5-pro"
-    )
+    matches!(strip_dated_suffix(model), "gpt-5.4-pro" | "gpt-5.5-pro")
 }
 
 fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
@@ -118,7 +100,7 @@ pub fn estimated_cost_dollars_at(
     let applies_codex_fast = if is_fast_alias {
         base_rates.is_some()
     } else {
-        event.is_fast || event.is_ultrafast
+        event.is_fast
     };
     let mut rates = (*base_rates.or_else(|| pricing.resolve(trimmed))?).clone();
 
@@ -132,12 +114,13 @@ pub fn estimated_cost_dollars_at(
         rates.cache_read_per_million = rates.input_per_million;
         rates.cache_read_above_200k_per_million = rates.input_above_200k_per_million;
     }
-    let ultrafast = if event.is_ultrafast {
-        codex_ultrafast_multiplier(&rate_model, timestamp)
-    } else {
-        None
-    };
-    rates.fast_multiplier = ultrafast.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
+    let service_multiplier = codex_service_tier_multiplier(
+        &rate_model,
+        event.service_tier,
+        timestamp.unwrap_or_else(Utc::now).timestamp() as f64,
+    );
+    rates.fast_multiplier =
+        service_multiplier.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
 
     let non_cached = event.input.saturating_sub(event.cached).max(0);
     let tokens = pricing_tokens(&TokenBreakdown {
@@ -146,13 +129,9 @@ pub fn estimated_cost_dollars_at(
         cache_write1h: 0,
         cache_read: event.cached.max(0),
         output: event.output,
-        is_fast: applies_codex_fast,
+        is_fast: service_multiplier.is_some() || applies_codex_fast,
     });
-    Some(rates.cost_dollars(
-        &tokens,
-        timestamp.map(|at| at.timestamp() as f64),
-        true,
-    ))
+    Some(rates.cost_dollars(&tokens, timestamp.map(|at| at.timestamp() as f64), true))
 }
 
 #[cfg(test)]
@@ -183,7 +162,7 @@ mod tests {
                 cached: 0,
                 output: 100,
                 is_fast: false,
-                is_ultrafast: false,
+                service_tier: None,
             },
         );
         assert!(cost.is_some());
@@ -200,7 +179,7 @@ mod tests {
                 cached: i32::MAX,
                 output: i32::MAX,
                 is_fast: false,
-                is_ultrafast: false,
+                service_tier: None,
             },
         );
         assert!(cost.is_some());
@@ -217,7 +196,7 @@ mod tests {
                 cached: 0,
                 output: 0,
                 is_fast: false,
-                is_ultrafast: false,
+                service_tier: None,
             },
         )
         .expect("base");
@@ -229,21 +208,25 @@ mod tests {
                 cached: 0,
                 output: 0,
                 is_fast: false,
-                is_ultrafast: true,
+                service_tier: Some("ultrafast"),
             },
         )
         .expect("ultra");
-        assert!((ultra / base - 6.0).abs() < 0.01, "ultra {ultra} base {base}");
+        assert!(
+            (ultra / base - 6.0).abs() < 0.01,
+            "ultra {ultra} base {base}"
+        );
     }
 
     #[test]
     fn ultrafast_multipliers_follow_the_published_schedule() {
-        let at = |seconds| DateTime::from_timestamp(seconds, 0);
-        let end = GPT62_ULTRAFAST_PROMOTION_END;
-        assert_eq!(codex_ultrafast_multiplier("gpt-6.1-sol", at(end - 1)), Some(6.0));
-        assert_eq!(codex_ultrafast_multiplier("gpt-6.2-astra", at(end - 1)), Some(3.0));
-        assert_eq!(codex_ultrafast_multiplier("gpt-6.2-sol", at(end)), Some(6.0));
-        assert_eq!(codex_ultrafast_multiplier("gpt-6.1-terra", at(end)), None);
+        let at = |seconds| seconds as f64;
+        let end = 1_803_888_000_i64;
+        let multiplier = |model, at| codex_service_tier_multiplier(model, Some("ultrafast"), at);
+        assert_eq!(multiplier("gpt-6.1-sol", at(end - 1)), Some(6.0));
+        assert_eq!(multiplier("gpt-6.2-astra", at(end - 1)), Some(3.0));
+        assert_eq!(multiplier("gpt-6.2-sol", at(end)), Some(6.0));
+        assert_eq!(multiplier("gpt-6.1-terra", at(end)), None);
     }
 
     #[test]
@@ -257,7 +240,7 @@ mod tests {
                 cached: 0,
                 output: 100_000,
                 is_fast: false,
-                is_ultrafast: false,
+                service_tier: None,
             },
         )
         .expect("short");
@@ -272,12 +255,15 @@ mod tests {
                 cached: 0,
                 output: 273_000,
                 is_fast: false,
-                is_ultrafast: false,
+                service_tier: None,
             },
         )
         .expect("long");
         // Above 272k: 2x input (10) and 1.5x output (45)
         let expected = 273_000.0 * (10.0 + 45.0) / 1_000_000.0;
-        assert!((long - expected).abs() < 0.01, "long {long} expected {expected}");
+        assert!(
+            (long - expected).abs() < 0.01,
+            "long {long} expected {expected}"
+        );
     }
 }

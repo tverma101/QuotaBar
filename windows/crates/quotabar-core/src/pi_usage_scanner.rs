@@ -277,7 +277,7 @@ fn aggregate<'a>(
                         cached: entry.tokens.cache_read.min(total_input),
                         output: entry.tokens.output,
                         is_fast: entry.tokens.is_fast,
-                        is_ultrafast: false,
+                        service_tier: None,
                     },
                     Some(entry.timestamp),
                 )
