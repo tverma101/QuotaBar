@@ -5,6 +5,22 @@ Local skills bundle ported from OpenAI's Codex plugin
 Packages macOS-first development workflows (Xcode, Swift, SwiftPM, SwiftUI,
 AppKit, signing, telemetry) as agent skills.
 
+## Repository skills
+
+Three local skills live beside the imported bundle and are listed in
+`AGENTS.md`:
+
+- `skills/code-review/SKILL.md` — review a diff or PR against QuotaBar's
+  conventions, tests, and verification rules.
+- `skills/simplify-code/SKILL.md` — simplify changed code without changing
+  behaviour.
+- `skills/verify-change/SKILL.md` — run the verification ladder and report the
+  evidence for the PR Validation section.
+
+They are maintained in this repository; the skills tracked in
+`skills-lock.json` come from `robinebers/skills` and the OpenAI
+`build-macos-apps` bundle.
+
 ## Layout
 
 ```text

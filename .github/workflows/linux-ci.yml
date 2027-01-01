@@ -69,6 +69,8 @@ jobs:
             build-essential cmake pkg-config libdbus-1-dev
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -87,6 +89,9 @@ jobs:
       # The shared engine and the macOS C ABI crate also compile on Linux; keep them green there.
       - name: Test Rust Workspace on Linux
         run: cargo test --locked --release --workspace --manifest-path Rust/Cargo.toml
+
+      - name: Lint Rust
+        run: bash script/lint_rust.sh
 
       - name: Smoke-test Linux CLI
         working-directory: windows

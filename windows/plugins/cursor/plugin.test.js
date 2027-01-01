@@ -1282,7 +1282,7 @@ describe("cursor plugin", () => {
     })
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
-    
+
     // Credits should be first in the lines array
     expect(result.lines[0].label).toBe("Credits")
     expect(result.lines[1].label).toBe("Total usage")
@@ -1446,7 +1446,7 @@ describe("cursor plugin", () => {
     })
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
-    
+
     // Total usage should be first when Credits not available
     expect(result.lines[0].label).toBe("Total usage")
   })

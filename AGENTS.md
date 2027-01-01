@@ -3,6 +3,7 @@
 QuotaBar is a SwiftPM-based SwiftUI menu-bar app for macOS that shows AI provider usage widgets (Claude, Codex, Cursor, Grok, Devin, and more).
 
 This file documents the engineering conventions for the project. Read it before contributing.
+Read `docs/development/code-conventions.md` before changing code.
 
 ## Agent Instructions
 
@@ -118,11 +119,20 @@ than a crash; `rm -rf .build/out/Intermediates.noindex/XCBuildData .build/.lock`
 
 ## Pull Requests
 
+Write for someone who has not read the code. The title and first paragraph must say what the user sees and what should happen instead, in everyday words. Leave function names, file names, config keys and log lines out of the title and summary; put them in Validation only when they help, and explain any product term the first time (for example "pace, the projected end-of-window usage").
+
 Before publishing or merging into this public repository, run `python3 script/check_public_history.py origin/main <incoming-ref>` on the exact incoming range. Do not import raw assistant WIP checkpoints, private session links, or generated attribution. Preserve credit for substantive contributions; review flagged authorship instead of silently relabeling it.
 
 Keep private coding-session links, signed private attachment URLs, credentials, and personal paths out of PR descriptions, reviews, and comments. Use anonymized screenshots attached directly to GitHub for visual changes.
 
-Every PR description must follow `.github/PULL_REQUEST_TEMPLATE.md` so reviewers can skim it quickly: summary, validation, optional assumptions and limits, and the review checklist. Screenshots are optional evidence in general, but visual changes require before/after screenshots attached directly to GitHub.
+Every PR description must follow `.github/PULL_REQUEST_TEMPLATE.md` so reviewers can skim it quickly: summary, validation, manual check, optional assumptions and limits, and the review checklist. Fill every section; write `none` or `Not needed` when one does not apply instead of deleting it. Screenshots are optional evidence in general, but visual changes require before/after screenshots attached directly to GitHub.
+
+- One behaviour per PR. The `PR size` check labels each PR by changed lines outside tests, the way T3 Code does: `size:XS` under 10, `size:S` under 30, `size:M` under 100, `size:L` under 500, `size:XL` under 1,000 and `size:XXL` past that. Aim for `size:L` or smaller. Split a `size:XXL` PR, or say in the PR why it can't be split.
+- Split big work into packs that each pass CI alone, branch each from main, and merge them in the order the tracker issue gives. If two packs edit the same file, merge one before building the next on top of it.
+- A review fix that would push a PR past `size:L` goes in a new PR. Review is one full pass and one follow-up, then it stops. Audit packs for correctness, scope, performance and wasted work before merging.
+- Label each PR `needs-manual-check` if it changes what a user sees, taps or reads in the menu-bar panel, dashboard, settings, history, share card, or the Windows tray/UI; label it `no-manual-check` otherwise. A `needs-manual-check` PR lists its steps under Manual check and stays a draft until the agent or a person has tried them. The label means the check still needs doing: remove it once tried and write what was seen under Manual check. Use the headless panel for macOS UI checks; never open or screenshot the real menu-bar panel.
+- Keep the open-PR tracker issue current when the project uses one: each PR, its labels, what it waits on and its merge order. If main already does what an old draft does, say so so the owner can close it.
+- Never include credentials, session tokens, account emails, real usage screenshots, personal paths or private session links. Say which platform (macOS, Windows, Linux) the checks targeted.
 
 ## Documentation
 
@@ -131,7 +141,13 @@ Every PR description must follow `.github/PULL_REQUEST_TEMPLATE.md` so reviewers
 
 ## Code Conventions
 
-- Add a regression test when fixing a bug, where it fits.
+Read `docs/development/code-conventions.md` before changing code; it holds the full house style, language rules and verification ladder.
+
+- Smallest change that fixes the cause. Keep the diff the size of the ask, one behaviour per PR, and never mix a refactor or reformat with behaviour.
+- Put new logic in a focused module or helper and call it from the existing wiring instead of growing a monolith. Match the surrounding file: 4 spaces in Swift, no new force unwraps or `try!` in app paths, `AppLog` with the right subsystem tag; Rust propagates errors and keeps the shared engine and Windows crate boundaries explicit; TypeScript matches strict `tsc` and the Biome ratchet.
+- Prove a bug with a focused regression test that fails before the fix and passes after; extend existing coverage at the right layer. Tests are offline, use temporary state and never read real credentials or usage history. Use `waitUntil`/`TestLimit` for Swift waits and `Command::env` for Rust environment tests.
+- When a review comment repeats, add a check (a `.swift-format` or Biome rule, an audit check or a test) instead of another prose rule. Rules that pass today are a ratchet: do not remove one to land a change, and fix violations in code you touch. Rules with many existing violations stay off until a dedicated cleanup makes the tree clean.
+- Verify with `bash script/test_suites.sh --scripts`, the matching lint (`bash script/lint_swift.sh`, `bash script/lint_rust.sh`, `(cd windows && bun run lint)`) and the focused tests; write the exact commands and result lines in the PR Validation section, ending with `Not checked:` or `none`.
 - Keep files under ~500 LOC; split or refactor as needed.
 - Put new files in the folder for their area: views under the matching `Sources/QuotaBar/Views/<Area>/`
   folder (Dashboard, Accounts, Details, Customize, Settings, History, ShareCard, Popover, Components),
@@ -143,6 +159,12 @@ Every PR description must follow `.github/PULL_REQUEST_TEMPLATE.md` so reviewers
 - User docs live in `docs/` (providers in `docs/providers/`); developer docs live in `docs/development/`.
 - No new dependencies without justification.
 - When adding a provider, follow the conventions in "## Providers".
+
+Repository skills installed for this repo live in `.agents/skills/`:
+
+- `code-review` — review a diff or PR against these conventions and the repo's test and verification rules.
+- `simplify-code` — simplify changed code without changing behaviour.
+- `verify-change` — run the verification ladder and report the evidence.
 
 ## Error Handling
 

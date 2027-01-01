@@ -12,6 +12,9 @@ fi
 
 # These read the scripts and workflows, not the app, so CI runs them on Linux for every change.
 run_script_checks() {
+    printf '\n==> Repository audit (syntax, JSON, whitespace, links, skills)\n'
+    python3 script/audit_repo.py
+
     printf '\n==> CI workflow and coverage contracts\n'
     bash script/test_ci_workflow.sh
 

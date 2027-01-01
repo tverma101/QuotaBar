@@ -1,5 +1,6 @@
 """Regression tests for CI workflow, routing, and public-history guards (Python stdlib only)."""
 
+import os
 import subprocess
 import tempfile
 import unittest
@@ -245,10 +246,20 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertIn("installer must upload only a bounded staging artifact", result.stderr)
 
 class TemporaryGitRepoMixin:
+    @staticmethod
+    def git_env():
+        # Local agent git shims may add a Co-authored-by trailer with --trailer;
+        # git's trailer pass rewrites URLs such as https://host/path in commit
+        # bodies, which would alter the fixtures these tests inspect.
+        env = os.environ.copy()
+        env.pop("CAPY_GIT_CO_AUTHOR", None)
+        return env
+
     def run_git(self, repo, *args):
         return subprocess.run(
             ["git", *args],
             cwd=repo,
+            env=self.git_env(),
             capture_output=True,
             text=True,
             check=True,
@@ -287,7 +298,9 @@ class TemporaryGitRepoMixin:
         ]
         if body is not None:
             command.extend(["-m", body])
-        subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
+        subprocess.run(
+            command, cwd=repo, env=self.git_env(), capture_output=True, text=True, check=True
+        )
 
     def initialize_repo(self, repo):
         self.run_git(repo, "init", "-q", "--template=")

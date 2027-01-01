@@ -1,0 +1,98 @@
+name: PR size
+
+# Labels each PR by size, the way T3 Code does (pingdotgg/t3code,
+# .github/workflows/pr-size.yml): changed lines outside tests, ignoring
+# whitespace, sorted into size:XS to size:XXL. It never fails a PR.
+#
+# It runs on pull_request with the gh CLI that the runner already has, so it
+# needs no extra action. Forks get a read-only token, so their PRs are skipped.
+# Draft PRs wait until they are marked ready for review.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+# Run-level, so a newer push always replaces an older run's label.
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Label PR size
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Sync PR size label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+            || git fetch --no-tags --filter=blob:none origin "$BASE_SHA"
+          count() {
+            git diff --numstat --ignore-all-space --ignore-blank-lines \
+              "$BASE_SHA...$HEAD_SHA" "$@" \
+              | awk '{ a = ($1 == "-") ? 0 : $1; d = ($2 == "-") ? 0 : $2; s += a + d } END { print s + 0 }'
+          }
+          total=$(count)
+          nontest=$(count -- . \
+            ':(glob,exclude)Tests/**' \
+            ':(glob,exclude)**/tests/**' \
+            ':(glob,exclude)**/test/**' \
+            ':(glob,exclude)**/*Tests.py' \
+            ':(glob,exclude)**/*.test.ts' \
+            ':(glob,exclude)**/*.test.tsx' \
+            ':(glob,exclude)**/*.test.js' \
+            ':(glob,exclude)**/*.test.mjs' \
+            ':(glob,exclude)**/__tests__/**')
+          # A tests-only PR is sized by its test lines.
+          lines=$nontest
+          if [ "$nontest" -eq 0 ]; then lines=$total; fi
+          # T3 Code's thresholds, in changed lines.
+          if   [ "$lines" -lt 10 ];   then next=size:XS
+          elif [ "$lines" -lt 30 ];   then next=size:S
+          elif [ "$lines" -lt 100 ];  then next=size:M
+          elif [ "$lines" -lt 500 ];  then next=size:L
+          elif [ "$lines" -lt 1000 ]; then next=size:XL
+          else                             next=size:XXL
+          fi
+          # Create the labels on first use so adding one never fails on a fresh repo.
+          for spec in \
+            "size:XS|#c5def5|PR size: under 10 changed lines" \
+            "size:S|#bfdadc|PR size: under 30 changed lines" \
+            "size:M|#d4c5f9|PR size: under 100 changed lines" \
+            "size:L|#f9d0c4|PR size: under 500 changed lines" \
+            "size:XL|#f7c6c7|PR size: under 1,000 changed lines" \
+            "size:XXL|#e11d48|PR size: 1,000 or more changed lines" \
+            "needs-manual-check|#fbca04|Needs a manual UI or panel check before merge" \
+            "no-manual-check|#0e8a16|No manual UI or panel check needed"; do
+            IFS='|' read -r label color description <<< "$spec"
+            gh label create "$label" --force --repo "$REPO" \
+              --color "$color" --description "$description" >/dev/null
+          done
+          for old in $(gh api "repos/$REPO/issues/$NUMBER/labels" --jq '.[].name | select(startswith("size:"))'); do
+            if [ "$old" != "$next" ]; then
+              gh api -X DELETE "repos/$REPO/issues/$NUMBER/labels/$old" --silent
+            fi
+          done
+          gh api "repos/$REPO/issues/$NUMBER/labels" -f "labels[]=$next" --silent
+          echo "PR #$NUMBER: $nontest non-test lines, $((total - nontest)) test lines -> $next" | tee -a "$GITHUB_STEP_SUMMARY"

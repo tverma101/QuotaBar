@@ -30,7 +30,9 @@ Maintainers **close** external pull requests that:
 - **Have no approved issue** — they don't link an open issue labeled `approved`.
 - **Aren't assigned to the author** — the PR author isn't one of the approved issue's assignees.
 
-Keep approved external PRs under 1,000 added lines where you can; larger ones are hard to review and are rarely merged. Deletions don't count. Visual changes still require before/after screenshots, which maintainers check during review.
+Keep approved external PRs `size:L` or smaller where you can; larger ones are hard to review and are rarely merged. The `PR size` check labels each PR by changed lines outside tests: `size:XS` under 10, `size:S` under 30, `size:M` under 100, `size:L` under 500, `size:XL` under 1,000, and `size:XXL` past that. Split a `size:XXL` PR, or say in the PR why it can't be split. Deletions don't count. Visual changes still require before/after screenshots, which maintainers check during review.
+
+Split big work into packs that each pass CI alone, branch each from main, and merge them in the order the tracker issue gives. A review fix that would push a PR past `size:L` goes in a new PR. Review is one full pass and one follow-up, then it stops.
 
 Closures aren't personal and are reversible: get the issue approved and assigned to you, then reopen or open a focused replacement. Maintainers, collaborators, and Dependabot may open PRs directly. Maintainers can add the `keep-open` label to stop an inactive PR from being closed.
 
@@ -47,8 +49,8 @@ By submitting a pull request, you agree that your contribution is licensed under
 3. Fork the repo
 4. Create a branch (`feat/my-change`, `fix/some-bug`, etc.)
 5. Make only the approved change
-6. Run `bash script/test_suites.sh` for the macOS changes. For Windows changes, follow the test and build commands in [QuotaBar for Windows](windows/README.md#build-from-source). See [testing](docs/development/testing.md) for focused macOS checks.
-7. Open a PR against `main` and link your assigned, approved issue with `Fixes #<issue>`
+6. Run `bash script/test_suites.sh` for the macOS changes. For Windows changes, follow the test and build commands in [QuotaBar for Windows](windows/README.md#build-from-source). See [testing](docs/development/testing.md) for focused macOS checks and [code conventions](docs/development/code-conventions.md#verification) for the verification ladder.
+7. Open a PR against `main` and link your assigned, approved issue with `Fixes #<issue>`. Write the title and first paragraph for someone who has not read the code: say what the user sees and what should happen instead, in everyday words. Leave function names, file names, and config keys out of the title and summary; put them in Validation only when they help.
 
 ### Add a provider
 
@@ -96,7 +98,8 @@ Don't open a PR for a feature without an approved issue assigned to you first. [
 ## Code Standards
 
 - Swift 6 with strict concurrency and SwiftPM on macOS. Tauri, Rust, and React on Windows.
-- Follow existing patterns in the codebase — [AGENTS.md](AGENTS.md) is the engineering contract
+- Follow existing patterns in the codebase — [AGENTS.md](AGENTS.md) is the engineering contract and [code conventions](docs/development/code-conventions.md) holds the house style
+- Run `bash script/test_suites.sh --scripts`, the matching lint (`bash script/lint_swift.sh`, `bash script/lint_rust.sh`, `(cd windows && bun run lint)`) and the focused tests for your change
 - User-visible behavior changes must update the matching `docs/` page(s) in the same PR
 - Use plain language and title case for UI titles
 - No new dependencies without justification

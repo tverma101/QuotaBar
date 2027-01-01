@@ -80,6 +80,8 @@ commands = steps.flat_map { |step| step.is_a?(Hash) ? step["run"].to_s.lines : [
                 .reject { |line| line.empty? || line.start_with?("#") }
 require_contract(commands.include?("bash script/test_suites.sh --build"),
                  "Swift package build and full test-suite driver")
+require_contract(commands.include?("bash script/lint_swift.sh"),
+                 "check job must run the Swift lint ratchet")
 suite = steps.index { |step| step["run"] == "bash script/test_suites.sh --build" }
 artifacts = steps.index { |step| step["run"] == "bash script/verify_rust_port.sh --public-artifacts" }
 require_contract(suite && artifacts && suite < artifacts,
@@ -156,6 +158,8 @@ require_contract(frontend_checkout && frontend_checkout.dig("with", "persist-cre
 frontend_runs = windows_frontend_job["steps"].map { |step| step["run"].to_s.strip }
 require_contract(frontend_runs.include?("bun run test"),
                  "Windows frontend job must run the frontend and provider tests")
+require_contract(frontend_runs.include?("bun run lint"),
+                 "Windows frontend job must run the frontend lint ratchet")
 require_contract(windows_job["needs"] == "route" && windows_job["if"] == windows_condition,
                  "installer must honor quick update preflight and ordinary change routing")
 require_contract(windows_job["timeout-minutes"] == "${{ (#{windows_distribution}) && 45 || 35 }}",
@@ -253,6 +257,8 @@ require_contract(cli_test && cli_test["working-directory"] == "windows",
                  "Linux CLI job must run the same native CLI and provider runtime tests as Windows CI in windows")
 require_contract(linux_runs.any? { |run| run.strip == "cargo test --locked --release --workspace --manifest-path Rust/Cargo.toml" },
                  "Linux CLI job must run the full Rust workspace suite")
+require_contract(linux_runs.any? { |run| run.strip == "bash script/lint_rust.sh" },
+                 "Linux CLI job must run the Rust lint ratchet")
 %w[push pull_request].each do |event|
   require_contract(linux_events.dig(event, "branches")&.include?("main"), "Linux #{event} must check main")
   %w[paths paths-ignore].each do |filter|

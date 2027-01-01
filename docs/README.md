@@ -44,6 +44,7 @@ How the app is built and how to extend it. Start with [Contributing](../CONTRIBU
 pull-request workflow.
 
 - [Architecture](development/architecture.md) — how the code is organized, the provider pipeline, the AppKit bridge
+- [Code conventions](development/code-conventions.md) — house style, lint ratchets, verification ladder, and repo skills
 - [Adding a provider](development/adding-a-provider.md) — the metric contract and the register/test/document steps
 - [Testing](development/testing.md) — run all CI suites locally, or a focused efficiency subset
 - [Debugging & capturing logs](development/debugging.md) — running a local build and streaming logs

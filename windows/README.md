@@ -40,6 +40,7 @@ Install [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites
 
 ```powershell
 bun install --frozen-lockfile
+bun run lint
 bun run test
 bun run tauri:build --bundles nsis -- --locked
 ```

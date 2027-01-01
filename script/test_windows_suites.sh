@@ -9,7 +9,7 @@ if [[ ! -d node_modules ]]; then
 fi
 
 logs="$(mktemp -d)"
-names=("Type check" "Frontend and provider tests" "Rust core and CLI tests")
+names=("Type check" "Frontend lint" "Frontend and provider tests" "Rust core and CLI tests")
 pids=()
 cleanup() {
     for pid in ${pids[@]+"${pids[@]}"}; do kill "$pid" 2>/dev/null; done
@@ -20,9 +20,11 @@ trap 'exit 130' INT TERM
 
 node_modules/.bin/tsc --noEmit > "$logs/0" 2>&1 &
 pids+=($!)
-node_modules/.bin/vitest run > "$logs/1" 2>&1 &
+node_modules/.bin/biome lint . > "$logs/1" 2>&1 &
 pids+=($!)
-cargo test --locked -p quotabar-core -p quotabar-cli > "$logs/2" 2>&1 &
+node_modules/.bin/vitest run > "$logs/2" 2>&1 &
+pids+=($!)
+cargo test --locked -p quotabar-core -p quotabar-cli > "$logs/3" 2>&1 &
 pids+=($!)
 
 failed=0
