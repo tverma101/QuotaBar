@@ -32,7 +32,7 @@ this primary root.
 | Claude | CLAUDE_CONFIG_DIR selects CLI credentials and history; otherwise Home/.claude credentials and XDG config Claude/Home/.claude history. Cowork history is under the macOS Claude support directory. | CLI roots match. Shared and native history use the same three desktop layouts: Local Claude-Data, the packaged LocalCache/Roaming/Claude directory, and Roaming/Claude. Actual Local and Roaming known folders take precedence over environment fallbacks. Cowork discovery and account-scoped Desktop session indexes cover all three. Windows Desktop authentication remains unsupported; history roots do not grant access to a login. |
 | Codex | Registered account homes first; otherwise CODEX_HOME, then Home/.config/codex and Home/.codex for auth. Logs use configured homes, CODEX_HOME, or Home/.codex. | Preserve these same account-scoped homes and sessions/archived_sessions. An explicit home must not borrow another profile's login. No AppData substitution. |
 | Copilot | Home/.config/github-copilot/apps.json, hosts.json, then Home/.config/gh/hosts.yml and the GitHub CLI secure-store item. | Shared discovery now checks Local/github-copilot first, then the Unix editor root; apps.json precedes hosts.json within each root. GH_CONFIG_DIR selects one CLI root. Otherwise APPDATA/GitHub CLI (with Roaming fallback), then Home/.config/gh. The first existing CLI file owns the secure-store account. |
-| Cursor | Primary platform support root/Cursor/User/globalStorage/state.vscdb. Grok Bot secrets use the same support root. | Stable DB discovery matches the native resolver: existing CURSOR_STATE_DB, then Roaming, Unix config, macOS compatibility, and home Roaming. Missing/blank overrides retain that fallback order. Nightly databases never supply Stable login. Plaintext CLI auth remains separate credential work. |
+| Cursor | Primary platform support root/Cursor/User/globalStorage/state.vscdb. Grok Bot secrets use the same support root. | Stable DB discovery matches the native resolver: existing CURSOR_STATE_DB, then Roaming, Unix config, macOS compatibility, and home Roaming. Missing/blank overrides retain that fallback order. Nightly databases never supply Stable login. The live Windows Stable engine store can also read the CLI login, as described below. |
 | Devin | XDG data devin/credentials.toml, then cognition/credentials.toml; Devin, Devin - Next, Windsurf state DBs under platform support. | Shared credentials follow the App Support search for devin first, then Local devin/cognition and the legacy Unix/home-Local files. Each desktop variant selects its first existing App Support state DB. History uses the same Windows locator as the existing native scanner. |
 | Grok | Home/.grok/auth.json; GROK_HOME/sessions or Home/.grok/sessions. | Same roots; no AppData change needed. |
 | Hermes | HERMES_HOME/state.db, otherwise Home/.hermes/state.db. | Shared discovery matches: explicit HERMES_HOME, then existing LOCALAPPDATA/hermes/state.db (Home/AppData/Local if unset), then Home/.hermes/state.db. A missing explicit override stays missing. |
@@ -72,6 +72,29 @@ single-database scans retain their incremental aggregates. Old native totals are
 previously duplicated totals cannot survive a restart. macOS keeps its existing discovery roots.
 
 ## Verification and remaining work
+
+### Cursor CLI credentials
+
+Only the live Windows Stable engine store enables CLI-file discovery. An explicit database store
+does not inherit this fallback, and macOS keeps its existing credential order. Usable database and
+Keychain credentials precede the CLI file. Encrypted Windows database fields are discarded
+individually, so a readable refresh token remains usable without borrowing another login.
+
+The CLI file follows the existing native Cursor resolver: Roaming, Home/.config,
+Home/Library/Application Support, then Home/AppData/Roaming. Each root checks Cursor/auth.json
+before cursor/auth.json. The first existing file owns the selection; an empty, malformed or
+unreadable copy cannot borrow a shadowed login. The retained plugin instead checks each filename
+through its App Support search. Conflicting compatibility copies therefore remain a documented
+parity difference to resolve before cutover.
+
+CLI credentials never inherit the database account's membership label. A refresh can renew its
+access token in memory, including repeated renewals in one probe, but never writes to the CLI file,
+database or Keychain. Each accepted renewal revalidates the original file selection and contents.
+Removal, replacement, or a newly preferred primary credential rejects the late result. Cancellation
+before acceptance also rejects it. Debug output omits tokens, credential fingerprints and file paths.
+
+This prepares credential discovery only. Saved-account binding, identity-safe history publication
+and complete provider fixtures still block Cursor cutover; Hermes remains the sole engine opt-in.
 
 Path tests use temporary homes and fake redirected known folders. They run Windows search branches
 on macOS and Linux as well as Windows, including conflicting editor/config files, missing explicit

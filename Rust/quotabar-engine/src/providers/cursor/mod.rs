@@ -1,6 +1,7 @@
 //! Cursor provider runtime (`Providers/Cursor`).
 
 pub mod auth;
+mod cli_auth;
 pub mod client;
 pub mod csv;
 pub mod grok_bot;
@@ -11,6 +12,8 @@ mod optional;
 mod safe_storage;
 pub mod summary;
 
+#[cfg(test)]
+mod cli_auth_tests;
 #[cfg(test)]
 mod csv_tests;
 #[cfg(test)]
@@ -759,6 +762,9 @@ impl CursorProvider {
                 ctx.now,
             ));
         };
+        if auth_state.source == CursorAuthSource::CliFile && ctx.is_cancelled() {
+            return Err(cancelled_snapshot(&self.info, ctx));
+        }
         match self
             .auth
             .save_access_token(&new_access, auth_state, ctx.now)
@@ -909,6 +915,7 @@ fn retry_source_id(state: &CursorAuthState) -> String {
         CursorAuthSource::Keychain => "keychain",
         CursorAuthSource::GrokBot => "grok-bot",
         CursorAuthSource::EncryptedSqlite => "encrypted-sqlite",
+        CursorAuthSource::CliFile => "cli-file",
     };
     let sub = token_subject(&state.access_token).unwrap_or_default();
     format!("{src}\n{sub}")

@@ -255,6 +255,7 @@ fn auth_store_priority_persistence_rotation_and_blocked_keychain() {
         refresh_token: None,
         membership_type: None,
         source: CursorAuthSource::Keychain,
+        cli_anchor: None,
     })
     .unwrap()
     .starts_with("cursor-"));

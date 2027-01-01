@@ -6,6 +6,31 @@ use std::path::PathBuf;
 
 const STATE_DB: &str = "Cursor/User/globalStorage/state.vscdb";
 
+#[cfg(windows)]
+pub(super) fn cli_auth_candidates() -> Vec<PathBuf> {
+    cli_auth_candidates_for(&crate::paths::home(), &crate::paths::roaming_app_data())
+}
+
+/// Match the native Stable CLI resolver: root priority precedes filename casing.
+#[cfg(any(windows, test))]
+pub(super) fn cli_auth_candidates_for(home: &Path, roaming: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for root in [
+        roaming.to_path_buf(),
+        home.join(".config"),
+        home.join("Library/Application Support"),
+        home.join("AppData/Roaming"),
+    ] {
+        for relative in ["Cursor/auth.json", "cursor/auth.json"] {
+            let candidate = root.join(relative);
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
+    paths
+}
+
 pub(super) fn state_database() -> PathBuf {
     #[cfg(windows)]
     {
