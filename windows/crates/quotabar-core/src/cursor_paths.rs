@@ -69,14 +69,31 @@ fn platform_roots() -> Vec<PathBuf> {
 /// `state.vscdb` for one install only (stable **or** nightly — never merged).
 /// The legacy global override is Stable-only; Nightly must resolve its own installation.
 pub fn resolve_cursor_state_db_for(install: CursorInstall) -> Option<PathBuf> {
-    let custom = if install == CursorInstall::Stable {
+    let custom = state_db_override_for(install);
+    resolve_cursor_state_db_in_roots(install, custom.as_deref(), &platform_roots())
+}
+
+fn state_db_override_for(install: CursorInstall) -> Option<PathBuf> {
+    if install == CursorInstall::Stable {
         std::env::var("CURSOR_STATE_DB").ok()
             .filter(|value| !value.trim().is_empty())
             .map(|value| expand_home(&value))
     } else {
         None
-    };
-    resolve_cursor_state_db_in_roots(install, custom.as_deref(), &platform_roots())
+    }
+}
+
+pub(crate) fn has_local_setup_for(install: CursorInstall) -> bool {
+    setup_in_roots(
+        install,
+        state_db_override_for(install).as_deref(),
+        &platform_roots(),
+    )
+}
+
+fn setup_in_roots(install: CursorInstall, stable_override: Option<&Path>, roots: &[PathBuf]) -> bool {
+    resolve_cursor_state_db_in_roots(install, stable_override, roots).is_some()
+        || (install == CursorInstall::Stable && resolve_cursor_cli_auth_file_in_roots(roots).is_some())
 }
 
 fn resolve_cursor_state_db_in_roots(
@@ -241,5 +258,25 @@ mod tests {
             .expect("find the Cursor CLI auth file");
         // NTFS and default APFS can resolve the same file through either spelling.
         assert_eq!(std::fs::read_to_string(found).expect("read auth.json"), fixture);
+    }
+
+    #[test]
+    fn setup_discovery_includes_cli_only_stable_without_borrowing_it_for_nightly() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = [root.path().to_path_buf()];
+        assert!(!setup_in_roots(CursorInstall::Stable, None, &roots));
+        assert!(!setup_in_roots(CursorInstall::Nightly, None, &roots));
+        let cli = root.path().join("Cursor/auth.json");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, r#"{"refreshToken":"synthetic-cli-token"}"#).unwrap();
+        assert!(setup_in_roots(CursorInstall::Stable, None, &roots));
+        assert!(!setup_in_roots(CursorInstall::Nightly, None, &roots));
+        let nightly = root.path().join("Cursor Nightly").join(STATE_DB_SUFFIX);
+        std::fs::create_dir_all(nightly.parent().unwrap()).unwrap();
+        std::fs::write(&nightly, []).unwrap();
+        assert!(setup_in_roots(CursorInstall::Nightly, None, &roots));
+        std::fs::remove_file(cli).unwrap();
+        assert!(!setup_in_roots(CursorInstall::Stable, None, &roots));
+        assert!(setup_in_roots(CursorInstall::Nightly, None, &roots));
     }
 }

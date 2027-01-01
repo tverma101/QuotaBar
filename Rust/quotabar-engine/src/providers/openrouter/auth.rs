@@ -3,7 +3,7 @@
 use super::super::api_key::{ApiKeySpec, ReadKeyError};
 use crate::model::ErrorCategory;
 use crate::paths;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const CONFIG_PATHS: [&str; 3] = [
     "~/.config/quotabar/openrouter.json",
@@ -23,18 +23,18 @@ pub const SAVE_FAILED_ERROR: &str = "Couldn't save the OpenRouter API key.";
 pub const DELETE_FAILED_ERROR: &str = "Couldn't remove the saved OpenRouter API key.";
 
 pub fn live_spec() -> ApiKeySpec {
+    spec_for_platform(&paths::home(), cfg!(windows), &paths::roaming_app_data())
+}
+
+/// The same source selection used by refresh, with explicit roots for setup checks and tests.
+pub fn spec_for_platform(home: &Path, windows: bool, roaming: &Path) -> ApiKeySpec {
     ApiKeySpec {
         provider_id: "openrouter",
-        config_paths: paths::config_paths_for(
-            &paths::home(),
-            cfg!(windows),
-            &paths::roaming_app_data(),
-            &CONFIG_PATHS,
-        ),
+        config_paths: paths::config_paths_for(home, windows, roaming, &CONFIG_PATHS),
         additional_delete_paths: paths::config_delete_paths_for(
-            &paths::home(),
-            cfg!(windows),
-            &paths::roaming_app_data(),
+            home,
+            windows,
+            roaming,
             &CONFIG_PATHS,
         ),
         env_names: &ENV_NAMES,
