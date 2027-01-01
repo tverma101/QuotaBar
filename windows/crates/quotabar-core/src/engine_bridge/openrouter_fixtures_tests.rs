@@ -66,7 +66,11 @@ fn isolated_plugin() -> LoadedPlugin {
 #[test]
 fn shared_openrouter_fixtures_match_bridge_and_retained_plugin_twice() {
     let plugin = isolated_plugin();
-    assert_eq!(PROVIDERS, ["hermes"], "fixtures must not enable a provider");
+    assert_eq!(
+        PROVIDERS,
+        ["hermes", "openrouter"],
+        "fixtures must preserve the explicit opt-in allowlist"
+    );
     for case in fixtures::cases() {
         let dir = tempfile::tempdir().unwrap();
         install_http_mock(
@@ -110,8 +114,15 @@ fn shared_openrouter_fixtures_match_bridge_and_retained_plugin_twice() {
                 store_path: None,
             };
             let (legacy, daily) = CollectedProbe::collect(
-                &plugin, &dir.path().to_path_buf(), "test", Some(account), false, None,
-            ).accept(|output, payloads| (output, payloads)).unwrap();
+                &plugin,
+                &dir.path().to_path_buf(),
+                "test",
+                Some(account),
+                false,
+                None,
+            )
+            .accept(|output, payloads| (output, payloads))
+            .unwrap();
             assert!(daily.is_empty(), "OpenRouter must not emit machine history");
             for output in [&shared, &legacy] {
                 assert_eq!(output.provider_id, instance);
