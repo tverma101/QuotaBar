@@ -56,9 +56,30 @@ fn host_known_roaming_and_explicit_local_and_xdg_values_are_preserved() {
     host::with_test_host(Arc::new(host), || {
         assert_eq!(roaming_app_data(), known);
         assert_eq!(local_app_data(), local);
+        assert_eq!(env_path("XDG_DATA_HOME"), Some(xdg.clone()));
+        #[cfg(windows)]
         assert_eq!(xdg_data_home(), xdg);
         #[cfg(windows)]
         assert_eq!(platform_app_support(), known);
+    });
+}
+
+#[cfg(not(windows))]
+#[test]
+fn shell_only_xdg_does_not_move_the_scanner_away_from_the_macos_change_detector() {
+    let root = tempfile::tempdir().unwrap();
+    let shell = root.path().join("shell-only data");
+    let host = DataHost {
+        env: HashMap::from([("XDG_DATA_HOME".into(), shell.display().to_string())]),
+        ..Default::default()
+    };
+    let expected = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::paths::home().join(".local/share"));
+    host::with_test_host(Arc::new(host), || {
+        assert_eq!(xdg_data_home(), expected);
+        assert_ne!(xdg_data_home(), shell);
     });
 }
 

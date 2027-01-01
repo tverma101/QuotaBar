@@ -24,9 +24,16 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// CLI data roots use XDG even on macOS and Windows. The host supplies persisted Windows overrides.
+/// CLI data roots use XDG even on macOS and Windows. Only Windows needs persisted host overrides;
+/// macOS keeps the process environment used by its history change detector.
 pub fn xdg_data_home() -> PathBuf {
-    env_path("XDG_DATA_HOME").unwrap_or_else(|| super::home().join(".local/share"))
+    #[cfg(windows)]
+    let configured = env_path("XDG_DATA_HOME");
+    #[cfg(not(windows))]
+    let configured = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    configured.unwrap_or_else(|| super::home().join(".local/share"))
 }
 
 /// Primary Electron/VS Code application root; compatibility search is provider-specific.
@@ -41,7 +48,9 @@ pub fn platform_app_support() -> PathBuf {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        env_path("XDG_CONFIG_HOME").unwrap_or_else(|| super::home().join(".config"))
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| super::home().join(".config"))
     }
 }
 

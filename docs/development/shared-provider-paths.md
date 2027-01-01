@@ -17,8 +17,8 @@ existing Windows implementations until their credential, history, and fixture wo
 - **Local:** nonblank LOCALAPPDATA, then the host's Local AppData known folder, then Home/AppData/Local.
 - **App Support search:** for one relative filename, first existing of Roaming, Home/AppData/Roaming,
   Home/.config, Home/Library/Application Support. Duplicate paths are skipped.
-- **XDG data:** the host's XDG_DATA_HOME value, otherwise Home/.local/share. This layout also applies
-  to CLIs on macOS and Windows.
+- **XDG data:** XDG_DATA_HOME, otherwise Home/.local/share. Windows asks the host for persisted
+  overrides. macOS keeps its process environment, matching its history change detector.
 
 The primary Electron support root remains Home/Library/Application Support on macOS and the XDG
 config root on Linux. Windows uses Roaming. A provider's compatibility search order is separate from
@@ -35,7 +35,7 @@ this primary root.
 | Cursor | Primary platform support root/Cursor/User/globalStorage/state.vscdb. Grok Bot secrets use the same support root. | Primary known-folder lookup is shared. Full DB fallback parity remains: Stable-only CURSOR_STATE_DB, then Roaming, Unix config, macOS compatibility, home Roaming. Stable CLI auth and Nightly isolation remain separate credential work. |
 | Devin | XDG data devin/credentials.toml, then cognition/credentials.toml; Devin, Devin - Next, Windsurf state DBs under platform support. | Still pending: App Support search for devin credentials first, then Local devin/cognition and legacy Unix/home-Local files. Each desktop variant needs its own App Support search. History needs the existing shared Windows locator. |
 | Grok | Home/.grok/auth.json; GROK_HOME/sessions or Home/.grok/sessions. | Same roots; no AppData change needed. |
-| Hermes | HERMES_HOME/state.db, otherwise Home/.hermes/state.db. | Shared discovery matches: explicit HERMES_HOME, then existing Local/hermes/state.db, then Home/.hermes/state.db. A missing explicit override stays missing. |
+| Hermes | HERMES_HOME/state.db, otherwise Home/.hermes/state.db. | Shared discovery matches: explicit HERMES_HOME, then existing LOCALAPPDATA/hermes/state.db (Home/AppData/Local if unset), then Home/.hermes/state.db. A missing explicit override stays missing. |
 | OpenCode | OPENCODE_DATA_DIR, XDG_DATA_HOME/opencode, or Home/.local/share/opencode for the primary auth/history folder. | Credential primary matches. Shared provider history still needs Local/opencode fallback, QUOTABAR_OPENCODE_HISTORY_DIRS and OPENCODE_DB integration from the existing Windows locator. History-only roots must not supply credentials. |
 | OpenRouter | Home/.config/quotabar/openrouter.json, legacy openusage/openrouter.json, openrouter/key.json; then OPENROUTER_API_KEY/OPENROUTER_KEY. | Shared discovery now checks each filename through App Support search, then its original Unix path, before the next filename. |
 | Z.ai | The OpenRouter config order with zai.json and zai/key.json; then ZAI_API_KEY/GLM_API_KEY. ZCode CLI SQLite stays under Home/.zcode; entitlement LevelDB uses the platform support root. | Shared API-key discovery now uses the same per-filename search as OpenRouter. ZCode's primary LevelDB root uses the Roaming known folder; home SQLite stays unchanged. |
