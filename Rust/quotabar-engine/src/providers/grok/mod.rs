@@ -6,9 +6,9 @@ pub mod logs;
 pub mod mapper;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod plan_cache_tests;
+#[cfg(test)]
+mod tests;
 
 use super::auth_retry::{fetch_with_retry, RetryOutcome};
 use super::{cancelled_snapshot, ProviderRuntime};
