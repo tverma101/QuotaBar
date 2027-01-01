@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod client;
+mod history;
 mod incremental_db;
 pub mod locations;
 pub mod mapper;
@@ -429,8 +430,15 @@ impl OpenCodeProvider {
     ) -> Result<Option<OpenCodeScan>, ScanError> {
         let data_directory = self.data_directory(config);
         let databases =
-            auth::history_databases(&data_directory, &config.additional_history_directories)
-                .map_err(|_| ScanError::DatabaseUnreadable)?;
+            history::databases(config, &self.home, &data_directory).map_err(|error| {
+                qlog!(
+                    Warn,
+                    host::plugin_tag(ID),
+                    "history discovery failed: {}",
+                    error.detail()
+                );
+                ScanError::DatabaseUnreadable
+            })?;
         let extra_providers = sources::extra_provider_ids(&self.home).map_err(|error| {
             qlog!(
                 Warn,
@@ -644,7 +652,7 @@ impl OpenCodeProvider {
         }
         if no_keys {
             let data_dir = self.data_directory(config);
-            match auth::history_databases(&data_dir, &config.additional_history_directories) {
+            match history::databases(config, &self.home, &data_dir) {
                 Ok(dbs) if dbs.is_empty() => {
                     let mut snapshot = ProviderSnapshot::error(
                         &self.info,
