@@ -2526,9 +2526,11 @@ final class WidgetDataStore {
         to values: [String: ProviderSnapshot]
     ) -> [String: ProviderSnapshot] {
         var visible = values
+        // `agy usage --json` never reports a plan, so limits saved with one came from an older or
+        // private build's Google sign-in. Hide them until the first reading replaces them.
         if !GoogleTermsPolicy.allowsPrivateGoogleAccess,
            providersByID["antigravity"] is RustAntigravityProvider,
-           let antigravity = visible["antigravity"] {
+           let antigravity = visible["antigravity"], antigravity.plan != nil {
             visible["antigravity"] = Self.snapshotByClearingQuotaState(antigravity)
         }
         if let runtime = providersByID["freebuff"] as? FreebuffProvider,
@@ -3000,16 +3002,18 @@ final class WidgetDataStore {
     }
 
     func dashboardData(
-        for descriptor: WidgetDescriptor, in projection: DashboardProviderSnapshot, history: ProviderSnapshot? = nil
+        for descriptor: WidgetDescriptor, in projection: DashboardProviderSnapshot, history: ProviderSnapshot? = nil,
+        cardPeriod: CardPeriod? = nil
     ) -> WidgetData {
         if let history, descriptor.isSpendTile || descriptor.historyResource != nil {
-            return data(for: descriptor, from: history)
+            return data(for: descriptor, from: history, cardPeriod: cardPeriod)
         }
         let snapshot = projection.value
         if case .sessionCountdowns = descriptor.sample.trayStyle {
             return data(for: descriptor, from: snapshot)
         }
-        let selection = descriptor.isSpendTile ? spendPeriods.selection(for: descriptor) : nil
+        let selection = cardPeriod?.selection
+            ?? (descriptor.isSpendTile ? spendPeriods.selection(for: descriptor) : nil)
         let window = selection.flatMap { spendHistoryWindow(selection: $0, snapshot: snapshot) }
         let key = DashboardMetricCache.Key(
             source: window == nil ? .line(selection?.legacyLineLabel ?? descriptor.metricLabel) : .history,
@@ -3020,13 +3024,17 @@ final class WidgetDataStore {
             alwaysShowPacing: alwaysShowPacing,
             isProviderEnabled: isProviderEnabled(descriptor.providerID)
         )
-        return projection.metrics.data(for: descriptor.id, key: key) {
-            data(for: descriptor, from: snapshot)
+        // A card's own period and the saved one are asked for side by side, so each keeps its own entry.
+        return projection.metrics.data(for: cardPeriod == nil ? descriptor.id : "\(descriptor.id)#card", key: key) {
+            data(for: descriptor, from: snapshot, cardPeriod: cardPeriod)
         }
     }
 
-    private func data(for descriptor: WidgetDescriptor, from snapshot: ProviderSnapshot?) -> WidgetData {
-        let selection = descriptor.isSpendTile ? spendPeriods.selection(for: descriptor) : nil
+    private func data(
+        for descriptor: WidgetDescriptor, from snapshot: ProviderSnapshot?, cardPeriod: CardPeriod? = nil
+    ) -> WidgetData {
+        let selection = cardPeriod?.selection
+            ?? (descriptor.isSpendTile ? spendPeriods.selection(for: descriptor) : nil)
         let line: MetricLine?
         if let selection {
             line = spendLine(for: descriptor, selection: selection, snapshot: snapshot)
@@ -3088,7 +3096,8 @@ final class WidgetDataStore {
         }
         guard let history = snapshot.usageHistory else { return nil }
         let days = selection.dayKeys(through: window.day, calendar: window.calendar)
-        if let cached = spendWindowCache[descriptor.id], cached.days == days, cached.history == history {
+        let cacheKey = "\(descriptor.id)#\(selection.title)"
+        if let cached = spendWindowCache[cacheKey], cached.days == days, cached.history == history {
             return cached.line
         }
         let metadata = historyDescriptorsByProvider[descriptor.providerID]
@@ -3105,7 +3114,7 @@ final class WidgetDataStore {
             partialDays: history.partialDays ?? [],
             estimatedCostDays: history.estimatedCostDays
         )
-        spendWindowCache[descriptor.id] = SpendWindowCacheEntry(history: history, days: days, line: line)
+        spendWindowCache[cacheKey] = SpendWindowCacheEntry(history: history, days: days, line: line)
         return line
     }
 
@@ -3124,6 +3133,23 @@ final class WidgetDataStore {
             return nil
         }
         return window
+    }
+
+    /// Why a card's period has no amount: nothing was used, or today's history has not been read in full.
+    /// Nil when the provider keeps no daily history, so the card can't offer the period at all.
+    func emptyPeriod(_ period: CardPeriod, in snapshot: ProviderSnapshot?) -> WidgetData.EmptyPeriod? {
+        guard let snapshot, let history = snapshot.usageHistory else { return nil }
+        let calendar = spendCalendar()
+        let date = now()
+        guard calendar.isDate(snapshot.historyRefreshedAt ?? snapshot.refreshedAt, inSameDayAs: date) else {
+            return .unread
+        }
+        let days = period.selection.dayKeys(through: date, calendar: calendar)
+        let isDoubtful = !days.isDisjoint(with: history.partialDays ?? []) || history.series.daily.contains { entry in
+            guard let day = SpendTileMapper.dayKey(fromUsageDate: entry.date), days.contains(day) else { return false }
+            return entry.totalTokens > 0 || !entry.costIsComplete
+        }
+        return isDoubtful ? .unread : .noUsage
     }
 
     /// Saved history for unavailable and turned-off providers, keyed by provider ID.

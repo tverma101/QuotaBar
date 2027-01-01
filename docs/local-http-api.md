@@ -114,7 +114,7 @@ For bounded progress resources, `unit` follows the provider's live metric format
 | Claude | `session`, `weekly`, `sonnet`, `fable`, `extraUsage` |
 | Codex | `session`, `weekly`, `spark`, `sparkWeekly`, `credits`, `creditValue`, `rateLimitResets` |
 | Cursor | `totalUsage`, `grokBot`, `autoUsage`, `apiUsage`, `onDemand`, `requests`, `credits` |
-| Antigravity | None: quota meters are currently hidden (Google's terms) |
+| Antigravity | `geminiSession`, `geminiWeekly`, `nonGeminiSession`, `nonGeminiWeekly` on macOS with the Antigravity CLI. Main account only |
 | Copilot | `premiumCredits`, `extraUsage`, `orgCredits`, `orgSpend`, `chat`, `completions` |
 | Devin | `daily`, `weekly`, `extraUsageBalance` |
 | Grok | `weekly` |

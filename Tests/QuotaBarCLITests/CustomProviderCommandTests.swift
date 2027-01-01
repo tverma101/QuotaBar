@@ -18,6 +18,20 @@ final class CustomProviderCommandTests: XCTestCase {
         XCTAssertThrowsError(try CustomProviderCommand.parse(["list", "--force"]))
         XCTAssertThrowsError(try CustomProviderCommand.parse(["add", "lab", "team", "--name"]))
     }
+
+    func testAntigravityAccountCommands() throws {
+        XCTAssertEqual(try CustomProviderCommand.parse(["account", "add", "antigravity", "Work"]),
+                       .addAntigravityAccount(name: "Work", folder: nil))
+        XCTAssertEqual(try CustomProviderCommand.parse(["account", "add", "Antigravity", "Work", "--home", "~/agy-work"]),
+                       .addAntigravityAccount(name: "Work", folder: "~/agy-work"))
+        XCTAssertEqual(try CustomProviderCommand.parse(["account", "list"]), .listAntigravityAccounts)
+        XCTAssertEqual(try CustomProviderCommand.parse(["account", "remove", "antigravity", "Work"]),
+                       .removeAntigravityAccount(name: "Work"))
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["account", "add", "codex", "Work"]))
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["account", "add", "antigravity"]))
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["account", "add", "antigravity", "Work", "--home"]))
+    }
+
     func testLiveQuotaCommandsAreIndependentOfTokenSpeed() throws {
         XCTAssertEqual(try CustomProviderCommand.parse(["quota", "set", "freebuff", "/example/quota.json"]),
                        .setQuota(provider: "freebuff", configuration: "/example/quota.json"))

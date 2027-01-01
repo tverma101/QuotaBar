@@ -7,7 +7,9 @@
 //! - `~/.t3/userdata/providers/antigravity/<instance>/antigravity-acp/conversations`: T3 Code runs
 //!   Antigravity through its ACP adapter with a private home per instance, so its usage never appears
 //!   under `~/.gemini`.
+//! - The same folders inside each extra account's home (see `super::super::accounts`).
 
+use super::super::accounts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,34 @@ pub struct ConversationRoots {
 }
 
 impl ConversationRoots {
+    /// Every root on this computer: the user's own home plus each registered account's home.
     pub fn discover(home: &Path) -> Self {
+        let mut roots = Self::discover_in(home);
+        let accounts = match accounts::load(home) {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                roots
+                    .failures
+                    .insert(home.join(accounts::REGISTRY_SUBPATH), error);
+                return roots;
+            }
+        };
+        if accounts.is_empty() {
+            return roots;
+        }
+        let mut directories: BTreeSet<_> = roots.directories.drain(..).collect();
+        for account in accounts {
+            let extra = Self::discover_in(&account.home);
+            directories.extend(extra.directories);
+            roots.acp_directories.extend(extra.acp_directories);
+            roots.failures.extend(extra.failures);
+        }
+        roots.directories = directories.into_iter().collect();
+        roots
+    }
+
+    /// The roots inside one home folder only.
+    pub fn discover_in(home: &Path) -> Self {
         let mut directories = BTreeSet::new();
         let mut acp_directories = BTreeSet::new();
         let mut failures = BTreeMap::new();

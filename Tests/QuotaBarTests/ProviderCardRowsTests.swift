@@ -60,8 +60,11 @@ final class ProviderCardRowsTests: XCTestCase {
         let tiles = WidgetDescriptor.spendTiles(provider: provider)
         let week = spend("7 Days", dollars: 40, tokens: 9_000)
         let today = spend("Today", dollars: 12.5, tokens: 2_000)
-        XCTAssertEqual(ProviderTokenLine.leadIndex(in: [week, today]), 1)
-        XCTAssertEqual(ProviderTokenLine.leadIndex(in: [spend("Today"), week]), 1, "An empty period can't lead")
+        let entries = [ProviderTokenLine.Entry(period: .week, data: week), .init(period: .today, data: today)]
+        XCTAssertEqual(ProviderTokenLine.lead(in: entries, period: .today)?.period, .today)
+        XCTAssertEqual(ProviderTokenLine.lead(in: entries, period: .week)?.period, .week)
+        XCTAssertEqual(ProviderTokenLine.lead(in: entries, period: .month)?.period, .week,
+                       "A period the card can't report falls back to one it can")
         XCTAssertEqual(ProviderTokenLine.reading(today, focus: .tokens)?.phrase, "Today 2K tokens")
         XCTAssertEqual(ProviderTokenLine.reading(today, focus: .cost)?.phrase, "Today $12.50 API cost")
         XCTAssertEqual(ProviderTokenLine.reading(spend("Today", tokens: 500), focus: .cost)?.metric, .tokens,
@@ -215,7 +218,8 @@ final class ProviderCardRowsTests: XCTestCase {
         defaults.set("claude", forKey: CostFocusedCards.key)
         var amount = spend("30 Days", dollars: 808.68, tokens: 9)
         amount.values[0].isLowerBound = true
-        let line = ProviderTokenLine(providerName: "Claude", spend: [amount], trend: chart)
+        let spend = CardPeriod.allCases.map { ProviderTokenLine.Entry(period: $0, data: amount) }
+        let line = ProviderTokenLine(providerName: "Claude", spend: spend, trend: chart)
             .environment(\.dashboardCardID, "claude")
             .environment(\.hoverTooltipsDisabled, true)
             .defaultAppStorage(defaults)

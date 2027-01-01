@@ -12,7 +12,27 @@ enum AntigravityConversationRoots {
     static let t3ProfilesRootSubpath = ".t3/userdata/providers/antigravity"
     static let xdgConversationsSubpath = ".config/antigravity/conversations"
 
+    /// The user's own home plus each registered account's home.
     static func discover(home: URL) -> AntigravityDbUsageScanner.ConversationDirectoryDiscovery {
+        let own = discoverOwn(home: home)
+        var directories = own.directories
+        var failures = own.failures
+        do {
+            for account in try AntigravityAccounts(userHome: home).list() {
+                let extra = discoverOwn(home: URL(fileURLWithPath: account.home, isDirectory: true))
+                directories.append(contentsOf: extra.directories)
+                failures.merge(extra.failures) { _, new in new }
+            }
+        } catch {
+            failures[home.appendingPathComponent(AntigravityAccounts.registrySubpath).path] = error.localizedDescription
+        }
+        return AntigravityDbUsageScanner.ConversationDirectoryDiscovery(
+            directories: Array(Set(directories)).sorted(),
+            failures: failures
+        )
+    }
+
+    private static func discoverOwn(home: URL) -> AntigravityDbUsageScanner.ConversationDirectoryDiscovery {
         var directories: [String] = []
         var failures: [String: String] = [:]
 

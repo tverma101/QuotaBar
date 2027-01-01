@@ -99,7 +99,7 @@ refresh must not recreate a removed account or overwrite a replacement credentia
 
 | Family | Base account discovery | Extra or saved account | Rotation or clearing target | History ownership |
 | --- | --- | --- | --- | --- |
-| Antigravity | Public local conversation history only | Reject extras; no Google credential binding | None | Machine-local base only; retain all public Google gates and hidden quota meters |
+| Antigravity | Local conversation history, plus `agy usage --json` on macOS | Extras are folders the user registered, shown on the one card; no Google credential binding | None | Machine-local base only; retain all public Google gates |
 | Claude | Existing CLI, Keychain, Desktop and environment sources | Saved access/session and optional refresh token; bind account/org identity before history | Saved account store, or the exact local source; Desktop/environment stay read-only | Verified account/org; disable unattributed machine sessions and Pi history for extras |
 | Codex | Registered home first, then saved token, then base discovery | Registered home must match its account; pasted extras must not borrow machine auth | Registered/local home or item, or saved account store | Registered-home ownership and verified identity; no unattributed shared rollouts for pasted extras |
 | Copilot | Selected editor/GitHub account and existing plugin caches | Saved access/session token is exclusive | Source-specific cache only; never clear an injected account key as a machine cache | No local daily history; keep org cache account scoped |

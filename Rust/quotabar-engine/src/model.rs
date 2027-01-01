@@ -546,10 +546,27 @@ pub struct ProviderSnapshot {
     pub error_category: Option<ErrorCategory>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub active_sessions: Option<Vec<ActiveSession>>,
+    /// `None` leaves the host's saved account rows alone; an empty list clears them.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub account_quotas: Option<Vec<ProviderAccountQuota>>,
     /// Usage saved across provider instances, independent of the active account's export. The
     /// host shows it beside saved account history and never stores it as that account's usage.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub local_fallback_history: Option<ProviderUsageHistory>,
+}
+
+/// Display-safe limits for one account on a provider card (Swift `ProviderAccountQuota`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAccountQuota {
+    /// 1-based position on the card.
+    pub id: u32,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub plan: Option<String>,
+    pub meters: Vec<MetricLine>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub notice: Option<String>,
 }
 
 /// Provider identity used to stamp snapshots (Swift `Provider.id` / `displayName`).
@@ -585,6 +602,7 @@ impl ProviderSnapshot {
             history_refreshed_at: None,
             error_category: None,
             active_sessions: None,
+            account_quotas: None,
             local_fallback_history: None,
         }
     }

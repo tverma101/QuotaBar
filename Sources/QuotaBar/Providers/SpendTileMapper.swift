@@ -301,7 +301,7 @@ enum SpendTileMapper {
         DailyUsageAccumulator.dayKey(from: date)
     }
 
-    private static func dayKey(fromUsageDate rawDate: String) -> String? {
+    static func dayKey(fromUsageDate rawDate: String) -> String? {
         let value = rawDate.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
 

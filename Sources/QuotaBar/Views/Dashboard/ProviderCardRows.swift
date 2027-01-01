@@ -7,11 +7,13 @@ struct ResolvedMetricRow: Identifiable {
     let descriptor: WidgetDescriptor
     let data: WidgetData
     var id: PlacedWidget.ID { widget.id }
+
+    var tokenLineEntry: ProviderTokenLine.Entry { .init(period: CardPeriod(descriptor: descriptor), data: data) }
 }
 
 /// One line, or one tile, of a provider's card.
 enum ProviderCardRow: Identifiable {
-    /// Today's amount beside the usage trend. Always first, wherever Customize places those metrics.
+    /// The card's chosen period beside the usage trend. Always first, wherever Customize places those metrics.
     case tokens(spend: [ResolvedMetricRow], trend: ResolvedMetricRow?)
     /// A limit sharing its line with up to `columns` limits, fewer when their names need the room.
     case limit(ResolvedMetricRow, columns: Int)
@@ -34,7 +36,7 @@ enum ProviderCardRow: Identifiable {
     /// The token line, or nil when no period has an amount to display.
     static func tokenLine(_ rows: [ResolvedMetricRow]) -> ProviderCardRow? {
         let spend = rows.filter(\.descriptor.isSpendTile)
-        guard ProviderTokenLine.leadIndex(in: spend.map(\.data)) != nil else { return nil }
+        guard spend.contains(where: { ProviderTokenLine.reading($0.data, focus: .tokens) != nil }) else { return nil }
         return .tokens(spend: spend, trend: rows.first { $0.data.isChart && $0.data.hasData })
     }
 

@@ -29,6 +29,7 @@ enum DefaultLayout {
         "devin.today", "devin.yesterday", "devin.last30",
 
         "factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium",
+        "factory.trend", "factory.today", "factory.yesterday", "factory.last30",
 
         "freebuff.session", "freebuff.daily", "freebuff.weekly", "freebuff.fiveDay",
         "freebuff.monthly", "freebuff.premiumSessions", "freebuff.freePremiumSessions", "freebuff.freebucksDaily",
@@ -40,7 +41,7 @@ enum DefaultLayout {
 
         "hermes.today", "hermes.thisweek", "hermes.thismonth", "hermes.trend",
 
-        "muse.session", "muse.weekly", "muse.today", "muse.last30",
+        "muse.session", "muse.weekly", "muse.today", "muse.yesterday", "muse.last30",
 
         "opencode.session", "opencode.weekly", "opencode.monthly", "opencode.trend",
         "opencode.today", "opencode.yesterday", "opencode.last30",
@@ -128,6 +129,7 @@ enum DefaultLayout {
         // Devin: Daily/Weekly quota and the Usage Trend stay above the fold;
         // Extra Balance and the spend tiles (local session usage) sit below the caret.
         "devin.extra", "devin.today", "devin.yesterday", "devin.last30",
+        "factory.today", "factory.yesterday", "factory.last30",
         "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30",
         // Hermes: the period token rows (Today / This Week / This Month) are the card's core and stay
         // above the fold; the Usage Trend chart sits below the caret.
