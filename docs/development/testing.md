@@ -18,7 +18,7 @@ Run only the script, workflow, and Python checks with `bash script/test_suites.s
 
 `test_suites.sh` splits Swift tests across parallel shards by default on multi-core Macs (up to four shards, or `QUOTABAR_TEST_SHARDS=1..4`). The final shard skips the exact union of earlier filters so every new test runs once, and a failure in any shard fails the run. Set `QUOTABAR_SPLIT_TESTS=0` to run in one process.
 
-For the Windows app, `bash script/test_windows_suites.sh` runs the type check, the frontend and provider tests, and the Rust core and CLI tests side by side on any computer with the frontend dependencies installed. Rust tests must not read the developer's own history or login shell: give scanners an empty home folder.
+For the Windows app, `bash script/test_windows_suites.sh` runs the type check, the frontend and provider tests, and the Rust core and CLI tests side by side on any computer with the frontend dependencies installed. Rust tests must not read the developer's own history or login shell: give scanners an empty home folder. Pass fixture roots directly to scanners. Tests that need process environment values run in isolated child test processes with `Command::env`; never change the shared test process environment, even with a restore guard.
 
 `verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the shell and Swift build-policy checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 

@@ -4267,6 +4267,10 @@ fn expand_path(path: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "host_api/env_tests.rs"]
+mod env_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn expand_path_handles_windows_separator() {
@@ -5232,113 +5236,6 @@ abc
             assert!(
                 js_blocked.is_none(),
                 "non-whitelisted vars must not be exposed from JS"
-            );
-        });
-    }
-
-    #[test]
-    fn env_api_prefers_process_env() {
-        struct RestoreEnvVar {
-            name: &'static str,
-            old: Option<String>,
-        }
-
-        impl Drop for RestoreEnvVar {
-            fn drop(&mut self) {
-                if let Some(value) = self.old.take() {
-                    // SAFETY: tests serialize env changes via this guard; value is restored on drop.
-                    unsafe { std::env::set_var(self.name, value) };
-                } else {
-                    // SAFETY: tests serialize env changes via this guard; var is restored/removed on drop.
-                    unsafe { std::env::remove_var(self.name) };
-                }
-            }
-        }
-
-        let name = "ZAI_API_KEY";
-        let old = std::env::var(name).ok();
-        let _restore = RestoreEnvVar { name, old };
-        // SAFETY: this test restores the previous value in `Drop`.
-        unsafe { std::env::set_var(name, "sk-process-env-test-1234567890") };
-
-        let rt = Runtime::new().expect("runtime");
-        let ctx = Context::full(&rt).expect("context");
-        ctx.with(|ctx| {
-            let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", "test", None, &app_data, "0.0.0")
-                .expect("inject host api");
-            let globals = ctx.globals();
-            let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
-            let host: Object = probe_ctx.get("host").expect("host");
-            let env: Object = host.get("env").expect("env");
-            let get: Function = env.get("get").expect("get");
-
-            let value: Option<String> = get.call((name.to_string(),)).expect("get");
-            assert_eq!(
-                value.as_deref(),
-                Some("sk-process-env-test-1234567890"),
-                "process env should be preferred over shell lookup"
-            );
-
-            let js_value: Option<String> = ctx
-                .eval(r#"__openusage_ctx.host.env.get("ZAI_API_KEY")"#)
-                .expect("js get");
-            assert_eq!(
-                js_value.as_deref(),
-                Some("sk-process-env-test-1234567890"),
-                "process env should be preferred from JS"
-            );
-        });
-    }
-
-    #[test]
-    fn env_api_exposes_fireworks_api_key() {
-        struct RestoreEnvVar {
-            name: &'static str,
-            old: Option<String>,
-        }
-
-        impl Drop for RestoreEnvVar {
-            fn drop(&mut self) {
-                if let Some(value) = self.old.take() {
-                    unsafe { std::env::set_var(self.name, value) };
-                } else {
-                    unsafe { std::env::remove_var(self.name) };
-                }
-            }
-        }
-
-        let name = "FIREWORKS_API_KEY";
-        let old = std::env::var(name).ok();
-        let _restore = RestoreEnvVar { name, old };
-        unsafe { std::env::set_var(name, "fw-process-env-test-1234567890") };
-
-        let rt = Runtime::new().expect("runtime");
-        let ctx = Context::full(&rt).expect("context");
-        ctx.with(|ctx| {
-            let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "fireworks", "fireworks", None, &app_data, "0.0.0")
-                .expect("inject host api");
-            let globals = ctx.globals();
-            let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
-            let host: Object = probe_ctx.get("host").expect("host");
-            let env: Object = host.get("env").expect("env");
-            let get: Function = env.get("get").expect("get");
-
-            let value: Option<String> = get.call((name.to_string(),)).expect("get");
-            assert_eq!(
-                value.as_deref(),
-                Some("fw-process-env-test-1234567890"),
-                "fireworks env should be exposed to plugins"
-            );
-
-            let js_value: Option<String> = ctx
-                .eval(r#"__openusage_ctx.host.env.get("FIREWORKS_API_KEY")"#)
-                .expect("js get");
-            assert_eq!(
-                js_value.as_deref(),
-                Some("fw-process-env-test-1234567890"),
-                "fireworks env should be exposed from JS"
             );
         });
     }

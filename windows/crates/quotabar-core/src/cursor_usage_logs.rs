@@ -186,10 +186,18 @@ impl TranscriptDays {
 
 /// Aggregate estimated tokens per calendar day from transcript files modified on/after `since` (YYYYMMDD or YYYY-MM-DD).
 pub fn query_daily_since(since: &str, days_path: &Path) -> (CursorLogsStatus, Vec<CursorDailyUsage>) {
+    query_daily_in_home(since, days_path, &cursor_agent_home())
+}
+
+fn query_daily_in_home(
+    since: &str,
+    days_path: &Path,
+    agent_home: &Path,
+) -> (CursorLogsStatus, Vec<CursorDailyUsage>) {
     let since_date = parse_since_day(since)
         .unwrap_or_else(|| Local::now().date_naive() - chrono::Duration::days(30));
 
-    let projects = cursor_agent_home().join("projects");
+    let projects = agent_home.join("projects");
     let mut files = Vec::new();
     collect_transcript_jsonl(&projects, &mut files);
 
@@ -462,15 +470,9 @@ mod tests {
         .expect("write");
         drop(f);
 
-        let prev = std::env::var("CURSOR_AGENT_HOME").ok();
-        // SAFETY: test-only env override; single-threaded test.
-        unsafe {
-            std::env::set_var("CURSOR_AGENT_HOME", dir.path());
-        }
-
         let since = yyyymmdd(Local::now().date_naive() - chrono::Duration::days(1));
         let days_path = dir.path().join("days.json");
-        let (status, daily) = query_daily_since(&since, &days_path);
+        let (status, daily) = query_daily_in_home(&since, &days_path, dir.path());
         assert_eq!(status, CursorLogsStatus::Ok);
         assert_eq!(daily.len(), 1);
         assert_eq!(daily[0].total_tokens, 10);
@@ -485,26 +487,17 @@ mod tests {
             .unwrap()
             .set_modified(late.into())
             .expect("set mtime");
-        let (_, daily) = query_daily_since(&since, &dir.path().join("fresh.json"));
+        let (_, daily) = query_daily_in_home(&since, &dir.path().join("fresh.json"), dir.path());
         assert_eq!(daily[0].date, late.date_naive().to_string());
 
         // Continue the same chat today: yesterday keeps its tokens and today gets only the new text.
-        let (_, _) = query_daily_since(&since, &dir.path().join("late.json"));
+        let (_, _) = query_daily_in_home(&since, &dir.path().join("late.json"), dir.path());
         let mut f = std::fs::File::options().append(true).open(&jsonl).unwrap();
         writeln!(f, r#"{{"message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#, "b".repeat(20)).unwrap();
         f.set_modified(SystemTime::now()).unwrap();
         drop(f);
-        let (_, daily) = query_daily_since(&since, &dir.path().join("late.json"));
+        let (_, daily) = query_daily_in_home(&since, &dir.path().join("late.json"), dir.path());
         let totals: Vec<_> = daily.iter().map(|day| day.total_tokens).collect();
         assert_eq!(totals, [10, 5]);
-
-        // SAFETY: test-only env restore; single-threaded test.
-        unsafe {
-            if let Some(p) = prev {
-                std::env::set_var("CURSOR_AGENT_HOME", p);
-            } else {
-                std::env::remove_var("CURSOR_AGENT_HOME");
-            }
-        }
     }
 }
