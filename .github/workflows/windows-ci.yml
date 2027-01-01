@@ -132,6 +132,9 @@ jobs:
       - name: Test Native CLI and Provider Runtime
         run: cargo test --locked --release -p quotabar-core -p quotabar-cli
 
+      - name: Test Shared Engine on Windows
+        run: cargo test --locked --release -p quotabar-engine --lib
+
   installer:
     name: Test and Build Windows Installer
     needs: route
