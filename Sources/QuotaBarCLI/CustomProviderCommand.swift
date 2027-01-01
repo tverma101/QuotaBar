@@ -13,12 +13,16 @@ enum CustomProviderCommand: Equatable {
     case listCards
     case removeCard(id: String)
     case card([String])
+    case history(ProviderHistoryCommand)
     case addAntigravityAccount(name: String, folder: String?)
     case listAntigravityAccounts
     case removeAntigravityAccount(name: String)
     case help
 
     static func parse(_ arguments: [String]) throws -> Self {
+        if arguments.first == "history" {
+            return .history(try ProviderHistoryCommand.parse(Array(arguments.dropFirst())))
+        }
         if arguments.first == "quota" {
             switch Array(arguments.dropFirst()) {
             case ["list"]: return .listQuotas
@@ -74,6 +78,9 @@ enum CustomProviderCommand: Equatable {
         switch self {
         case .help:
             print(Self.usage)
+            return
+        case let .history(command):
+            print(try command.run())
             return
         case let .card(arguments):
             print(try await ProviderCardCLI.run(arguments))
@@ -212,6 +219,7 @@ enum CustomProviderCommand: Equatable {
     Usage: quotabar provider add <provider-id> <subscription-id> [--name <display-name>]
            quotabar provider list
            quotabar provider receive <provider-id> <subscription-id>
+           quotabar provider history help
            quotabar provider quota set <provider-id> <configuration.json>
            quotabar provider quota list
            quotabar provider quota remove <provider-id>
@@ -228,6 +236,9 @@ enum CustomProviderCommand: Equatable {
     receive reads completed usage receipts as JSON Lines from stdin. Each receipt
     contains responseId, firstOutputMs, finishedMs, outputTokens, and optional model.
     Timestamps are Unix milliseconds. Replaying identical receipts is safe.
+
+    History registers named local Codex-compatible log folders without a rebuild.
+    Run 'quotabar provider history help' to add, rename, or remove token/TPS sources.
 
     Quota manages local live quota configuration independently of Token Speed.
     Freebuff supports a custom quota recipe with the existing Freebuff sign-in.

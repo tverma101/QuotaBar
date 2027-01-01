@@ -5,6 +5,7 @@
 
 use super::archive_owners::retain_account_files;
 use super::event::Event;
+use super::physical_files::PhysicalFiles;
 use super::rollout_parse::CodexLineParser;
 pub(crate) use super::service_tier::codex_service_tier_multiplier;
 use super::service_tier::dated_base_model;
@@ -414,25 +415,22 @@ impl CodexSessionScanner {
                 non_default.push(home);
             }
         }
-        let peer_inodes: HashSet<(u64, u64)> = if non_default.is_empty() {
-            HashSet::new()
-        } else {
-            let mut inodes = HashSet::new();
+        let mut peer_files = PhysicalFiles::new();
+        if !non_default.is_empty() {
             for peer in &self.peer_homes {
-                collect_inodes(peer, &mut inodes, cancel)?;
+                collect_physical_files(peer, &mut peer_files, cancel)?;
             }
-            inodes
-        };
+        }
         let ordered: Vec<&PathBuf> = default_homes.into_iter().chain(non_default).collect();
         let mut files = Vec::new();
         let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-        let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
+        let mut seen_files = PhysicalFiles::new();
         let mut seen_rollouts: HashSet<String> = HashSet::new();
         for home in ordered {
             if cancel.is_cancelled() {
                 return Err(());
             }
-            let skip_peer_links = canonical(home) != default_canonical && !peer_inodes.is_empty();
+            let skip_peer_links = canonical(home) != default_canonical && !peer_files.is_empty();
             let mut seen_relative: HashSet<PathBuf> = HashSet::new();
             for name in ["sessions", "archived_sessions"] {
                 let dir = canonical(&home.join(name));
@@ -459,11 +457,10 @@ impl CodexSessionScanner {
                     if !seen_relative.insert(relative) {
                         continue;
                     }
-                    let inode = (file.revision.dev, file.revision.ino);
-                    if skip_peer_links && peer_inodes.contains(&inode) {
+                    if skip_peer_links && peer_files.contains(&file) {
                         continue;
                     }
-                    if !seen_inodes.insert(inode) {
+                    if !seen_files.insert(&file) {
                         continue;
                     }
                     if let Some(rollout) = rollout_name(&file.path) {
@@ -594,9 +591,9 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn collect_inodes(
+fn collect_physical_files(
     home: &Path,
-    out: &mut HashSet<(u64, u64)>,
+    out: &mut PhysicalFiles,
     cancel: &CancelToken,
 ) -> Result<(), ()> {
     for name in ["sessions", "archived_sessions"] {
@@ -612,7 +609,7 @@ fn collect_inodes(
             if cancel.is_cancelled() {
                 return Err(());
             }
-            out.insert((file.revision.dev, file.revision.ino));
+            out.insert(&file);
         }
     }
     Ok(())

@@ -57,6 +57,10 @@ final class WidgetDataStore {
         (providersByID[providerID] as? ClaudeProvider)?.isHistoryOnly == true
     }
 
+    func isCodexHistoryOnly(providerID: String) -> Bool {
+        (providersByID[providerID] as? CodexProvider)?.isHistoryOnly == true
+    }
+
     func codexReloginCredentialScope(for id: String) -> (home: String, expectedIdentity: String?, allowKeychain: Bool)? {
         guard let provider = providersByID[id] as? CodexProvider, let home = provider.reloginHome else { return nil }
         let keychainHomes = provider.rawConfig["keychainAuthHomes"] as? [String] ?? []

@@ -44,7 +44,14 @@ final class CodexProvider: ProviderRuntime {
     }
 
     var widgetDescriptors: [WidgetDescriptor] {
-        [
+        let history = [WidgetDescriptor.usageTrend(provider: provider)
+            .exportingHistory(
+                scope: .machineLocal,
+                estimatedCost: !isHistoryOnly || rawConfig["estimateCosts"] as? Bool != false,
+                sourceNote: isHistoryOnly ? "From your registered Codex-compatible logs" : "From your Codex logs"
+            )] + WidgetDescriptor.spendTiles(provider: provider)
+        if isHistoryOnly { return history }
+        return [
             .percent(id: "\(provider.id).session", provider: provider, title: "Session")
                 .exportingLimit("session", unit: "percent"),
             .percent(id: "\(provider.id).weekly", provider: provider, title: "Weekly")
@@ -62,20 +69,24 @@ final class CodexProvider: ProviderRuntime {
             .values(id: "\(provider.id).rateLimitResets", provider: provider, title: "Rate Limit Resets", metricLabel: "Rate Limit Resets", traySuffix: "resets", showsResetExpiries: true)
                 .exportingLimit("rateLimitResets", kind: .balance, unit: "resets", source: .value(kind: .count, label: "available"))
                 .hidingWhenEmpty(),
-            .usageTrend(provider: provider)
-                .exportingHistory(
-                    scope: .machineLocal,
-                    estimatedCost: true,
-                    sourceNote: "From your Codex logs"
-                )
-        ] + WidgetDescriptor.spendTiles(provider: provider)
+        ] + history
     }
+
+    var isHistoryOnly: Bool { rawConfig["historyOnly"] as? Bool == true }
 
     func hasLocalCredentials() async -> Bool {
         await RustEngine.hasLocalCredentials(providerID: provider.id, config: engineConfig)
     }
 
     func refresh() async -> ProviderSnapshot {
-        await RustEngine.refresh(provider: provider, config: engineConfig)
+        if isHistoryOnly {
+            if ProviderRefreshContext.scope.skipsLocalAccounting {
+                return ProviderSnapshot(providerID: provider.id, displayName: provider.displayName, lines: [])
+            }
+            if let error = rawConfig["historyConfigurationError"] as? String, !error.isEmpty {
+                return .error(provider: provider, message: error, category: .decoding)
+            }
+        }
+        return await RustEngine.refresh(provider: provider, config: engineConfig)
     }
 }

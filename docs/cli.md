@@ -300,6 +300,43 @@ For Freebuff timing receipts, use the provider ID `freebuff` or an ID beginning 
 Token Speed uses the saved Freebuff catalog, or a built-in list until one is saved, to display known model names, including legacy IDs.
 Unknown IDs use their model slug. The original receipts stay intact.
 
+## Local ChatGPT and Codex History
+
+Add named Codex-compatible transcript homes without adding a subscription login or changing code:
+
+```sh
+quotabar provider history set chatgpt --name ChatGPT --home ~/.local/share/chatgpt/codex-home
+quotabar provider history set chatgpt --home /path/to/first/home --home /path/to/second/home
+quotabar provider history set chatgpt --name "My ChatGPT"
+quotabar provider history set chatgpt --cost estimates
+quotabar provider history set chatgpt --cost none
+quotabar provider history list
+quotabar provider history remove chatgpt
+```
+
+These homes contribute tokens, estimated dollars, and measured TPS to the existing Codex card and
+history. Estimates use the shared model pricing catalog and represent API-equivalent value, not
+billed spend. Use `--cost none` for tokens only, or `--cost estimates` to restore estimates (the
+default). Sources start enabled when registered and add no subscription quota meters. Keep Combine Accounts on Dashboard on
+to share a card. Changes reload in the running app without rebuilding or restarting.
+
+A home contains native Codex `sessions` or `archived_sessions`. Repeating `set` preserves the source
+ID and customization. Omitted fields keep their values; supplied homes replace the list. `list`
+returns names, canonical folders, cost modes, and the provider IDs accepted by `customize`. Removing a source
+leaves the logs and retained history intact. Use `quotabar customize history` to exclude old totals.
+
+Each source ID gets one row in the Codex usage breakdown. Register separate IDs to see adapters
+separately while keeping one Codex card:
+
+```sh
+quotabar provider history set chatgpt-personal --name "ChatGPT (Personal)" --home /path/to/personal/codex-home
+quotabar provider history set chatgpt-work --name "ChatGPT (Work)" --home /path/to/work/codex-home
+```
+
+Repeating `--home` on one source combines those folders into one breakdown row. Rows appear when
+they have usage in the selected period; an older account can appear in 30 Days but not 7 Days.
+See [Codex](providers/codex.md#local-chatgpt-history-sources) for details.
+
 ## Provider Cards on macOS
 
 Add a service QuotaBar doesn't support yet from a JSON file. See [Provider cards](provider-cards.md).

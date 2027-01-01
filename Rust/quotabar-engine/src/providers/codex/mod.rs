@@ -5,7 +5,9 @@ mod archive_owners;
 pub mod auth;
 pub mod client;
 pub mod event;
+mod local_history;
 pub mod mapper;
+mod physical_files;
 pub mod proxy;
 mod quota_rollout;
 mod quota_speed;
@@ -64,6 +66,8 @@ struct CodexConfig {
     allows_keychain_fallback: bool,
     allows_unattributed_pi_usage: bool,
     shared_attribution: Option<SharedAttribution>,
+    history_only: bool,
+    estimate_costs: bool,
 }
 
 impl CodexConfig {
@@ -106,6 +110,8 @@ impl CodexConfig {
             allows_keychain_fallback: flag("allowsKeychainFallback", true),
             allows_unattributed_pi_usage: flag("allowsUnattributedPiUsage", true),
             shared_attribution: shared_attribution(map),
+            history_only: flag("historyOnly", false),
+            estimate_costs: flag("estimateCosts", true),
         }
     }
 
@@ -267,6 +273,12 @@ impl CodexProvider {
     }
 
     fn has_credentials(&self, config: &CodexConfig) -> bool {
+        if config.history_only {
+            return config.log_homes.iter().any(|home| {
+                let home = paths::expand_home(home);
+                home.join("sessions").is_dir() || home.join("archived_sessions").is_dir()
+            });
+        }
         let auth = self.auth_store(config);
         let file_candidates = match auth.load_auth_candidates() {
             Ok(candidates) => candidates,
@@ -301,6 +313,9 @@ impl CodexProvider {
 
     fn refresh_with_config(&self, ctx: &RefreshContext, config: CodexConfig) -> ProviderSnapshot {
         let info = self.info_for(&config);
+        if config.history_only {
+            return self.history_only_snapshot(&info, &config, ctx);
+        }
         if ctx.scope.suppresses_live_quota() {
             let mut lines = Vec::new();
             let history = if let Some(identity) = self.resolved_identity(&info, &config) {
@@ -970,6 +985,8 @@ mod tests {
             allows_keychain_fallback: false,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            history_only: false,
+            estimate_costs: true,
         };
         let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
         ctx.now = 1_800_000_000.0;
@@ -1060,6 +1077,8 @@ mod tests {
             allows_keychain_fallback: false,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            history_only: false,
+            estimate_costs: true,
         };
         let ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
         let snapshot = provider.refresh_with_config(&ctx, config);
@@ -1146,6 +1165,8 @@ mod tests {
             allows_keychain_fallback: true,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            history_only: false,
+            estimate_costs: true,
         };
 
         crate::host::with_test_host(host.clone(), || {
@@ -1257,6 +1278,8 @@ mod tests {
             allows_keychain_fallback: false,
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
+            history_only: false,
+            estimate_costs: true,
         };
         let info = provider.info_for(&config);
         let mut ctx = RefreshContext::new(crate::context::Scope::Full);

@@ -77,10 +77,24 @@ struct GenerationSpeedScanner: Sendable {
         // Capy's blocking file read may already be running when the task is cancelled.
         // Do not start the engine scan after it returns to a cancelled caller.
         try Task.checkCancellation()
+        var historyHomes = codexHomes
+        var codexHistoryFailed = false
+        if enabledSources == nil || enabledSources?.contains("codex") == true {
+            do {
+                let sourceHome = home ?? FileManager.default.homeDirectoryForCurrentUser
+                historyHomes += try await loadOffMainActor { try CodexHistorySources(home: sourceHome).homes() }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                AppLog.error(.refresh, "Codex-compatible timing locations could not be read: \(error.localizedDescription)")
+                codexHistoryFailed = true
+            }
+        }
+        try Task.checkCancellation()
         var report = try await RustEngine.generationSpeedScan(
             zcodePath: zcodePath,
             home: home,
-            codexHomes: codexHomes,
+            codexHomes: historyHomes,
             enabledSources: enabledSources,
             capyCalls: capyCalls,
             window: window,
@@ -89,6 +103,7 @@ struct GenerationSpeedScanner: Sendable {
         )
         try Task.checkCancellation()
         report.scannedAt = now
+        if codexHistoryFailed { report.codex.issue = .unavailable }
         if capyIsIncomplete { report.capy.issue = .unavailable }
         let includesFreebuff = enabledSources == nil || enabledSources?.contains("freebuff") == true
         let freebuffBundles = report.customProviders.indices.filter { index in

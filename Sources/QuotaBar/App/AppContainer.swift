@@ -148,9 +148,14 @@ final class AppContainer {
         )
         let providers = catalog.filter { !backendOnlyIDs.contains($0.provider.id) }
         let providerCards = providers.compactMap { $0 as? ProviderCardRuntime }
-        // Adding a card is the user's choice to use it, so it starts on until they turn it off.
-        for card in providerCards where !enablement.userChoiceProviderIDs.contains(card.provider.id) {
-            enablement.enableDetectedProvider(card.provider.id)
+        // Explicit CLI registration is the user's choice to use a card/history source. Preserve
+        // every later manual disable, including when its name or home folders change.
+        let registeredIDs = providerCards.map { $0.provider.id } + providers.compactMap { runtime in
+            guard let codex = runtime as? CodexProvider, codex.isHistoryOnly else { return nil as String? }
+            return codex.provider.id
+        }
+        for id in registeredIDs where !enablement.userChoiceProviderIDs.contains(id) {
+            enablement.enableDetectedProvider(id)
         }
         // Keep the metric definitions so an upgrade or restore brings the saved layout back.
         let registry = WidgetRegistry.from(catalog)
@@ -253,7 +258,7 @@ final class AppContainer {
 
         // Each reset service shares its Codex provider's credential loading and HTTP client. Manual
         // claims route by provider card, and automatic claims are admitted only for verified identities.
-        let codexProviders = providers.compactMap { $0 as? CodexProvider }
+        let codexProviders = providers.compactMap { $0 as? CodexProvider }.filter { !$0.isHistoryOnly }
         let codexIdentityByProviderID = Dictionary(uniqueKeysWithValues: codexProviders.compactMap { codex -> (String, String)? in
             guard let identity = CodexAutoResetCoordinator.verifiedIdentity(
                 providerID: codex.provider.id,
