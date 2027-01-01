@@ -161,6 +161,7 @@ impl RefreshContext {
 /// Providers must not fall back to machine discovery when their explicit credential fails.
 #[derive(Clone)]
 pub enum AccountCredentials {
+    CopilotToken(String),
     OpenRouterApiKey(String),
     ZaiApiKey {
         key: String,
@@ -175,6 +176,7 @@ pub const ACCOUNT_SETUP_CHANGED_ERROR: &str =
 impl std::fmt::Debug for AccountCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CopilotToken(_) => f.debug_tuple("CopilotToken").field(&"[REDACTED]").finish(),
             Self::OpenRouterApiKey(_) => f
                 .debug_tuple("OpenRouterApiKey")
                 .field(&"[REDACTED]")

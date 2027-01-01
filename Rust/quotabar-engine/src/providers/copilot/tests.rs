@@ -1,10 +1,11 @@
 use super::auth::{
-    yaml_value, CopilotAuthError, CopilotAuthStore, CREDENTIALS_UNREADABLE_MSG,
-    GH_KEYCHAIN_SERVICE, INVALID_CREDENTIALS_MSG, NOT_LOGGED_IN_MSG, TOKEN_INVALID_MSG,
+    yaml_value, CopilotAuthError, CopilotAuthStore, CopilotCandidate, CopilotTokenSource,
+    CREDENTIALS_UNREADABLE_MSG, GH_KEYCHAIN_SERVICE, INVALID_CREDENTIALS_MSG, NOT_LOGGED_IN_MSG,
+    RATE_LIMITED_MSG, SAVED_TOKEN_INVALID_MSG, SAVED_TOKEN_MISSING_MSG, TOKEN_INVALID_MSG,
 };
-use super::org::{org_logins, OrgBillingState, OrgStateStore};
+use super::org::{org_logins, FileOrgStateStore, OrgBillingState, OrgStateStore};
 use super::*;
-use crate::context::{RefreshContext, Scope};
+use crate::context::{AccountCredentials, RefreshContext, Scope, ACCOUNT_SETUP_CHANGED_ERROR};
 use crate::host::{
     self, Host, SecureDeleteOutcome, SecureDeleteRequest, SecureReadOutcome, SecureReadRequest,
     SecureWriteOutcome, SecureWriteRequest,
@@ -131,6 +132,8 @@ fn editor_config_picks_github_dot_com_and_yaml_parses_user() {
         editor_paths: vec![apps.clone(), hosts.clone()],
         gh_hosts_paths: vec![gh.clone()],
         require_gh_account: false,
+        windows_discovery: false,
+        state_path: None,
     };
     let host_none = Arc::new(TestKeychainHost::new(|_| SecureReadOutcome::NotFound));
     host::with_test_host(host_none, || {
@@ -166,6 +169,8 @@ fn keychain_permission_refusal_and_service_only_guards() {
         editor_paths: vec![dir.path().join("apps.json"), dir.path().join("hosts.json")],
         gh_hosts_paths: vec![dir.path().join("hosts.yml")],
         require_gh_account: false,
+        windows_discovery: false,
+        state_path: None,
     };
     let h = Arc::new(TestKeychainHost::new(|req| {
         assert_eq!(req.service, GH_KEYCHAIN_SERVICE);
@@ -227,6 +232,8 @@ fn maps_paid_and_org_managed_seats_and_paginates_org_discovery() {
         editor_paths: vec![apps, dir.path().join("h.json")],
         gh_hosts_paths: vec![dir.path().join("gh.yml")],
         require_gh_account: false,
+        windows_discovery: false,
+        state_path: None,
     };
 
     // 401 -> authExpired, 403 -> http4xx
@@ -354,6 +361,8 @@ fn user_endpoint_403_rate_limit_is_not_reported_as_access_denied() {
         editor_paths: vec![apps, dir.path().join("h.json")],
         gh_hosts_paths: vec![dir.path().join("gh.yml")],
         require_gh_account: false,
+        windows_discovery: false,
+        state_path: None,
     };
     let p = CopilotProvider::new(
         store.clone(),
@@ -418,4 +427,670 @@ fn overage_row_omitted_when_count_missing() {
         "missing overage_count must not claim zero extra usage: {:?}",
         mapped.lines
     );
+}
+
+#[test]
+fn explicit_saved_token_is_exclusive_trimmed_and_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(&apps, r#"{"github.com":{"oauth_token":"gho_editor"}}"#).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![apps],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_c = seen.clone();
+    let client = Arc::new(MockClient::new(move |req: &Request| {
+        let auth = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        seen_c.lock().unwrap().push(auth);
+        ok_resp(paid_body())
+    }));
+    let provider = CopilotProvider::new(store.clone(), client, Arc::new(MemoryOrgStore::default()));
+
+    let mut ctx = RefreshContext::new(Scope::Full);
+    ctx.account_credentials = Some(AccountCredentials::CopilotToken("  gho_saved  ".into()));
+    let debug = format!("{:?}", ctx.account_credentials);
+    assert!(debug.contains("[REDACTED]"));
+    assert!(!debug.contains("gho_saved"));
+    let snapshot = provider.refresh(&ctx);
+    assert_eq!(snapshot.plan.as_deref(), Some("Pro"));
+    assert_eq!(*seen.lock().unwrap(), vec!["token gho_saved".to_string()]);
+
+    let mut wrong = RefreshContext::new(Scope::Full);
+    wrong.account_credentials = Some(AccountCredentials::OpenRouterApiKey("sk-test".into()));
+    let snapshot = provider.refresh(&wrong);
+    assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert!(
+        matches!(snapshot.lines.first(), Some(MetricLine::Badge { text, .. }) if text == ACCOUNT_SETUP_CHANGED_ERROR)
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let mut blank = RefreshContext::new(Scope::Full);
+    blank.account_credentials = Some(AccountCredentials::CopilotToken("   ".into()));
+    let snapshot = provider.refresh(&blank);
+    assert_eq!(snapshot.error_category, Some(ErrorCategory::NotLoggedIn));
+    assert!(
+        matches!(snapshot.lines.first(), Some(MetricLine::Badge { text, .. }) if text == SAVED_TOKEN_MISSING_MSG)
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn explicit_saved_token_maps_rejections_without_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(&apps, r#"{"github.com":{"oauth_token":"gho_editor"}}"#).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![apps],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    for (status, headers, body, expected_msg, expected_cat) in [
+        (
+            401u16,
+            Vec::<(&str, &str)>::new(),
+            Vec::<u8>::new(),
+            SAVED_TOKEN_INVALID_MSG,
+            ErrorCategory::AuthInvalid,
+        ),
+        (
+            403u16,
+            Vec::<(&str, &str)>::new(),
+            Vec::<u8>::new(),
+            SAVED_TOKEN_INVALID_MSG,
+            ErrorCategory::AuthInvalid,
+        ),
+        (
+            403u16,
+            vec![("Retry-After", "60")],
+            br#"{"message":"You have exceeded a secondary rate limit"}"#.to_vec(),
+            RATE_LIMITED_MSG,
+            ErrorCategory::RateLimited,
+        ),
+    ] {
+        let headers: Vec<(String, String)> = headers
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_c = calls.clone();
+        let client = Arc::new(MockClient::new(move |_| {
+            *calls_c.lock().unwrap() += 1;
+            Ok(Response {
+                status,
+                headers: headers.clone(),
+                body: body.clone(),
+            })
+        }));
+        let provider =
+            CopilotProvider::new(store.clone(), client, Arc::new(MemoryOrgStore::default()));
+        let mut ctx = RefreshContext::new(Scope::Full);
+        ctx.account_credentials = Some(AccountCredentials::CopilotToken("gho_saved".into()));
+        let snapshot = provider.refresh(&ctx);
+        assert_eq!(snapshot.error_category, Some(expected_cat));
+        assert!(
+            matches!(snapshot.lines.first(), Some(MetricLine::Badge { text, .. }) if text == expected_msg)
+        );
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+}
+
+#[test]
+fn windows_discovery_retries_rejected_tokens_in_plugin_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(
+        &apps,
+        r#"{"github.com":{"oauth_token":"gho_editor"},"github.com:Iv1.y":{"oauth_token":"gho_editor2"}}"#,
+    )
+    .unwrap();
+    let gh = dir.path().join("gh_hosts.yml");
+    std::fs::write(
+        &gh,
+        "github.com:\n  user: octocat\n  oauth_token: gho_ghconfig\n",
+    )
+    .unwrap();
+    let state = dir.path().join("auth.json");
+    std::fs::write(&state, r#"{"token":"gho_state"}"#).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![apps, dir.path().join("hosts.json")],
+        gh_hosts_paths: vec![gh],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: Some(state),
+    };
+    let keychain_reads = Arc::new(Mutex::new(Vec::<String>::new()));
+    let reads_c = keychain_reads.clone();
+    let keychain = Arc::new(TestKeychainHost::new(move |req| {
+        reads_c.lock().unwrap().push(req.service.clone());
+        match req.service.as_str() {
+            "QuotaBar-copilot" => SecureReadOutcome::Found {
+                value: r#"{"token":"gho_cache"}"#.into(),
+            },
+            "gh:github.com" => {
+                assert_eq!(
+                    req.account,
+                    crate::host::SecureAccount::Named("octocat".into())
+                );
+                SecureReadOutcome::Found {
+                    value: "gho_keychain".into(),
+                }
+            }
+            _ => SecureReadOutcome::NotFound,
+        }
+    }));
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let requests_c = requests.clone();
+    let client = Arc::new(MockClient::new(move |req: &Request| {
+        let auth = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        requests_c.lock().unwrap().push(auth.clone());
+        if auth == "token gho_keychain" {
+            ok_resp(paid_body())
+        } else {
+            Ok(Response {
+                status: 401,
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+        }
+    }));
+    let provider = CopilotProvider::new(store.clone(), client, Arc::new(MemoryOrgStore::default()));
+    host::with_test_host(keychain, || {
+        let snapshot = provider.refresh(&RefreshContext::new(Scope::Full));
+        assert_eq!(snapshot.plan.as_deref(), Some("Pro"));
+    });
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![
+            "token gho_editor".to_string(),
+            "token gho_editor2".to_string(),
+            "token gho_ghconfig".to_string(),
+            "token gho_cache".to_string(),
+            "token gho_keychain".to_string(),
+        ]
+    );
+    assert_eq!(
+        *keychain_reads.lock().unwrap(),
+        vec![
+            "QuotaBar-copilot".to_string(),
+            GH_KEYCHAIN_SERVICE.to_string()
+        ]
+    );
+
+    // Every candidate rejected: state-file fallback is reached, then token-invalid wins.
+    let requests2 = Arc::new(Mutex::new(Vec::<String>::new()));
+    let requests2_c = requests2.clone();
+    let reject_all = Arc::new(MockClient::new(move |req: &Request| {
+        let auth = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        requests2_c.lock().unwrap().push(auth);
+        Ok(Response {
+            status: 401,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }));
+    let provider2 = CopilotProvider::new(store, reject_all, Arc::new(MemoryOrgStore::default()));
+    let keychain2 = Arc::new(TestKeychainHost::new(|req| match req.service.as_str() {
+        "QuotaBar-copilot" => SecureReadOutcome::Found {
+            value: r#"{"token":"gho_cache"}"#.into(),
+        },
+        "gh:github.com" => SecureReadOutcome::Found {
+            value: "gho_keychain".into(),
+        },
+        _ => SecureReadOutcome::NotFound,
+    }));
+    host::with_test_host(keychain2, || {
+        let snapshot = provider2.refresh(&RefreshContext::new(Scope::Full));
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::AuthExpired));
+        assert!(
+            matches!(snapshot.lines.first(), Some(MetricLine::Badge { text, .. }) if text == TOKEN_INVALID_MSG)
+        );
+    });
+    assert_eq!(
+        *requests2.lock().unwrap(),
+        vec![
+            "token gho_editor".to_string(),
+            "token gho_editor2".to_string(),
+            "token gho_ghconfig".to_string(),
+            "token gho_cache".to_string(),
+            "token gho_keychain".to_string(),
+            "token gho_state".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn windows_discovery_reads_legacy_cache_and_state_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("auth.json");
+    std::fs::write(&state, r#"{"token":"gho_state"}"#).unwrap();
+    let legacy_store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: true,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let services = Arc::new(Mutex::new(Vec::<String>::new()));
+    let services_c = services.clone();
+    let legacy_host = Arc::new(TestKeychainHost::new(move |req| {
+        services_c.lock().unwrap().push(req.service.clone());
+        match req.service.as_str() {
+            "OpenUsage-copilot" => SecureReadOutcome::Found {
+                value: r#"{"token":"gho_legacy"}"#.into(),
+            },
+            _ => SecureReadOutcome::NotFound,
+        }
+    }));
+    host::with_test_host(legacy_host, || {
+        let discovery = legacy_store.discover_windows(None);
+        assert_eq!(
+            discovery.candidates,
+            vec![CopilotCandidate {
+                token: "gho_legacy".into(),
+                source: CopilotTokenSource::QuotaBarKeychain,
+            }]
+        );
+        assert_eq!(discovery.error, None);
+    });
+    assert_eq!(
+        *services.lock().unwrap(),
+        vec![
+            "QuotaBar-copilot".to_string(),
+            "OpenUsage-copilot".to_string()
+        ]
+    );
+
+    let state_store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: true,
+        windows_discovery: true,
+        state_path: Some(state),
+    };
+    let services2 = Arc::new(Mutex::new(Vec::<String>::new()));
+    let services2_c = services2.clone();
+    let empty_host = Arc::new(TestKeychainHost::new(move |req| {
+        services2_c.lock().unwrap().push(req.service.clone());
+        SecureReadOutcome::NotFound
+    }));
+    host::with_test_host(empty_host, || {
+        let discovery = state_store.discover_windows(None);
+        assert_eq!(
+            discovery.candidates,
+            vec![CopilotCandidate {
+                token: "gho_state".into(),
+                source: CopilotTokenSource::StateFile,
+            }]
+        );
+        let client = Arc::new(MockClient::new(|req: &Request| {
+            assert_eq!(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some("token gho_state")
+            );
+            ok_resp(paid_body())
+        }));
+        let provider =
+            CopilotProvider::new(state_store, client, Arc::new(MemoryOrgStore::default()));
+        let snapshot = provider.refresh(&RefreshContext::new(Scope::Full));
+        assert_eq!(snapshot.plan.as_deref(), Some("Pro"));
+    });
+    assert_eq!(
+        *services2.lock().unwrap(),
+        vec![
+            "QuotaBar-copilot".to_string(),
+            "OpenUsage-copilot".to_string(),
+            "QuotaBar-copilot".to_string(),
+            "OpenUsage-copilot".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn windows_has_local_credentials_accepts_cache_and_state_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let cache_host = Arc::new(TestKeychainHost::new(|req| match req.service.as_str() {
+        "QuotaBar-copilot" => SecureReadOutcome::Found {
+            value: r#"{"token":"gho_cache_only"}"#.into(),
+        },
+        _ => SecureReadOutcome::NotFound,
+    }));
+    host::with_test_host(cache_host, || {
+        let provider = CopilotProvider::new(
+            store.clone(),
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(provider.has_local_credentials());
+    });
+
+    let state = dir.path().join("auth.json");
+    std::fs::write(&state, r#"{"token":"gho_state_only"}"#).unwrap();
+    let mut state_store = store;
+    state_store.state_path = Some(state);
+    let empty_host = Arc::new(TestKeychainHost::new(|_| SecureReadOutcome::NotFound));
+    host::with_test_host(empty_host, || {
+        let provider = CopilotProvider::new(
+            state_store,
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(provider.has_local_credentials());
+    });
+
+    let empty_store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let empty_host = Arc::new(TestKeychainHost::new(|_| SecureReadOutcome::NotFound));
+    host::with_test_host(empty_host, || {
+        let provider = CopilotProvider::new(
+            empty_store,
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(!provider.has_local_credentials());
+    });
+}
+
+#[test]
+fn windows_discovery_cancelled_read_with_candidates_returns_cancelled_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(&apps, r#"{"github.com":{"oauth_token":"gho_editor"}}"#).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![apps],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let keychain = Arc::new(TestKeychainHost::new(|req| match req.service.as_str() {
+        "gh:github.com" => SecureReadOutcome::Cancelled,
+        _ => SecureReadOutcome::NotFound,
+    }));
+    let provider = CopilotProvider::new(
+        store,
+        Arc::new(MockClient::new(|_| {
+            panic!("cancelled discovery must not send requests")
+        })),
+        Arc::new(MemoryOrgStore::default()),
+    );
+    host::with_test_host(keychain, || {
+        let discovery = provider.auth.as_ref().unwrap().discover_windows(None);
+        assert_eq!(
+            discovery.candidates,
+            vec![CopilotCandidate {
+                token: "gho_editor".into(),
+                source: CopilotTokenSource::Editor,
+            }]
+        );
+        assert_eq!(discovery.error, Some(CopilotAuthError::Cancelled));
+        let snapshot = provider.refresh(&RefreshContext::new(Scope::Full));
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::Cancelled));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_discovery_unreadable_gh_hosts_skips_gh_keychain() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh_hosts.yml");
+    std::fs::write(&gh, "github.com:\n  user: octo\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![dir.path().join("apps.json")],
+        gh_hosts_paths: vec![gh.clone()],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let keychain = Arc::new(TestKeychainHost::new(|req| {
+        if req.service == GH_KEYCHAIN_SERVICE {
+            panic!("must not query gh keychain when windows discovery cannot read hosts.yml");
+        }
+        SecureReadOutcome::NotFound
+    }));
+    host::with_test_host(keychain, || {
+        let discovery = store.discover_windows(None);
+        assert!(discovery.candidates.is_empty());
+        assert_eq!(
+            discovery.error,
+            Some(CopilotAuthError::CredentialsUnreadable)
+        );
+        let provider = CopilotProvider::new(
+            store.clone(),
+            Arc::new(MockClient::new(|_| unreachable!())),
+            Arc::new(MemoryOrgStore::default()),
+        );
+        assert!(provider.has_local_credentials());
+    });
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+#[test]
+fn windows_discovery_skips_duplicate_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(&apps, r#"{"github.com":{"oauth_token":"gho_dup"}}"#).unwrap();
+    let store = CopilotAuthStore {
+        editor_paths: vec![apps],
+        gh_hosts_paths: vec![dir.path().join("gh_hosts.yml")],
+        require_gh_account: false,
+        windows_discovery: true,
+        state_path: None,
+    };
+    let keychain = Arc::new(TestKeychainHost::new(|req| match req.service.as_str() {
+        "QuotaBar-copilot" => SecureReadOutcome::Found {
+            value: r#"{"token":"gho_dup"}"#.into(),
+        },
+        "gh:github.com" => SecureReadOutcome::Found {
+            value: "gho_unique".into(),
+        },
+        _ => SecureReadOutcome::NotFound,
+    }));
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let requests_c = requests.clone();
+    let client = Arc::new(MockClient::new(move |req: &Request| {
+        let auth = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        requests_c.lock().unwrap().push(auth.clone());
+        if auth == "token gho_unique" {
+            ok_resp(paid_body())
+        } else {
+            Ok(Response {
+                status: 401,
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+        }
+    }));
+    let provider = CopilotProvider::new(store, client, Arc::new(MemoryOrgStore::default()));
+    host::with_test_host(keychain, || {
+        let snapshot = provider.refresh(&RefreshContext::new(Scope::Full));
+        assert_eq!(snapshot.plan.as_deref(), Some("Pro"));
+    });
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec!["token gho_dup".to_string(), "token gho_unique".to_string()]
+    );
+}
+
+#[test]
+fn file_org_state_is_scoped_per_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = FileOrgStateStore::at(dir.path().join("org_state.json"));
+    let a = base.for_credential("gho_token_a").unwrap();
+    let b = base.for_credential("gho_token_b").unwrap();
+    let state = OrgBillingState {
+        billing_org: Some("acme".into()),
+        probe_retry_after: Some(123.0),
+        rate_limit_retry_after: Some(456.0),
+    };
+    a.save(&state);
+    assert_eq!(a.load(), state);
+    assert!(b.load().billing_org.is_none());
+    assert!(b.load().probe_retry_after.is_none());
+    assert!(b.load().rate_limit_retry_after.is_none());
+    let state_b = OrgBillingState {
+        billing_org: Some("beta".into()),
+        ..OrgBillingState::default()
+    };
+    b.save(&state_b);
+    assert_eq!(a.load(), state);
+    assert_eq!(b.load().billing_org.as_deref(), Some("beta"));
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2);
+    for name in &names {
+        assert!(!name.contains("gho_token_a"));
+        assert!(!name.contains("gho_token_b"));
+        assert!(name.starts_with("org_state-"));
+        assert!(name.ends_with(".json"));
+    }
+    let reloaded = FileOrgStateStore::at(dir.path().join("org_state.json"))
+        .for_credential("gho_token_a")
+        .unwrap();
+    assert_eq!(reloaded.load().billing_org.as_deref(), Some("acme"));
+}
+
+#[test]
+fn explicit_accounts_keep_org_billing_state_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth_store = CopilotAuthStore {
+        editor_paths: Vec::new(),
+        gh_hosts_paths: Vec::new(),
+        require_gh_account: false,
+        windows_discovery: false,
+        state_path: None,
+    };
+    let log = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let log_c = log.clone();
+    let client = Arc::new(MockClient::new(move |req: &Request| {
+        let auth = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        log_c.lock().unwrap().push((auth.clone(), req.url.clone()));
+        if req.url == client::USAGE_URL {
+            return ok_resp(org_managed_body(None));
+        }
+        if req.url == client::USER_ORGS_URL {
+            let body = if auth == "token gho_a" {
+                json!([{ "login": "acme" }])
+            } else {
+                json!([{ "login": "beta" }])
+            };
+            return ok_resp(serde_json::to_vec(&body).unwrap());
+        }
+        if req.url.contains("/orgs/acme/") {
+            return ok_resp(
+                serde_json::to_vec(&json!({
+                    "organization": "acme",
+                    "usageItems": [{
+                        "product": "copilot", "unitType": "ai-credits",
+                        "grossQuantity": 100.0, "netAmount": 0.0
+                    }]
+                }))
+                .unwrap(),
+            );
+        }
+        if req.url.contains("/orgs/beta/") {
+            return ok_resp(
+                serde_json::to_vec(&json!({
+                    "organization": "beta",
+                    "usageItems": [{
+                        "product": "copilot", "unitType": "ai-credits",
+                        "grossQuantity": 5.0, "netAmount": 0.0
+                    }]
+                }))
+                .unwrap(),
+            );
+        }
+        ok_resp(b"[]".to_vec())
+    }));
+    let org_base = Arc::new(FileOrgStateStore::at(dir.path().join("org_state.json")));
+    let provider = CopilotProvider::new(auth_store, client, org_base.clone());
+    let mut ctx_a = RefreshContext::new(Scope::Full);
+    ctx_a.now = 1_800_000_000.0;
+    ctx_a.account_credentials = Some(AccountCredentials::CopilotToken("gho_a".into()));
+    let snap_a = provider.refresh(&ctx_a);
+    assert!(snap_a
+        .lines
+        .iter()
+        .any(|line| line.label() == "Org Credits"));
+    assert_eq!(
+        org_base
+            .for_credential("gho_a")
+            .unwrap()
+            .load()
+            .billing_org
+            .as_deref(),
+        Some("acme")
+    );
+    assert!(org_base
+        .for_credential("gho_b")
+        .unwrap()
+        .load()
+        .billing_org
+        .is_none());
+    log.lock().unwrap().clear();
+    let mut ctx_b = RefreshContext::new(Scope::Full);
+    ctx_b.now = 1_800_000_001.0;
+    ctx_b.account_credentials = Some(AccountCredentials::CopilotToken("gho_b".into()));
+    let snap_b = provider.refresh(&ctx_b);
+    assert!(snap_b
+        .lines
+        .iter()
+        .any(|line| line.label() == "Org Credits"));
+    let entries = log.lock().unwrap().clone();
+    assert!(entries
+        .iter()
+        .any(|(auth, url)| auth == "token gho_b" && url == client::USER_ORGS_URL));
+    assert!(entries
+        .iter()
+        .any(|(auth, url)| auth == "token gho_b" && url.contains("/orgs/beta/")));
+    assert!(!entries.iter().any(|(_, url)| url.contains("/orgs/acme/")));
 }
