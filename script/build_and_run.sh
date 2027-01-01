@@ -26,6 +26,10 @@ set -euo pipefail
 #                         otherwise the newest matching installed profile is selected automatically
 #        QUOTABAR_LOCAL_PROVIDERS  "1" compiles local provider overrides from
 #                         Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.
+#        QUOTABAR_LOCAL_PROVIDERS_DIR  folder holding those sources; linked into this checkout when
+#                         it has no link yet.
+#        ALLOW_DROPPING_INSTALLED_CHANGES  "1" lets `install` replace an app built from source this
+#                         checkout does not contain.
 #        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
 #                         ~/.config/quotabar/build.env). Use `: "${VAR:=value}"` assignments so an
 #                         explicit environment variable still wins.
@@ -92,7 +96,7 @@ if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
       # Shell state, process identity and this script's own decisions are never imported.
       IFS|PATH|HOME|PWD|OLDPWD|PS1|PS2|PS4|SHELLOPTS|BASHOPTS|BASH_*|EUID|UID|PPID|SHLVL|_ \
         |RANDOM|SECONDS|LINENO|FUNCNAME|GROUPS|DIRSTACK|PIPESTATUS|CDPATH|GLOBIGNORE|ENV \
-        |PROMPT_COMMAND|MODE|ALLOW_PUBLIC_OVER_PRIVATE)
+        |PROMPT_COMMAND|MODE|ALLOW_PUBLIC_OVER_PRIVATE|ALLOW_DROPPING_INSTALLED_CHANGES)
         continue ;;
     esac
     eval "$_quotabar_line"
@@ -137,6 +141,17 @@ QUOTABAR_LOCAL_PROVIDERS="${QUOTABAR_LOCAL_PROVIDERS:-0}"
 # Package.swift and the Rust build script read these from the environment, so profile values must
 # be exported, not just set in this shell.
 export QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_PROVIDERS
+# Every new checkout needs the owner's provider sources, so link them instead of building without.
+LOCAL_PROVIDERS_LINK="$ROOT_DIR/Sources/QuotaBar/LocalProviders"
+if [ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ] && [ -n "${QUOTABAR_LOCAL_PROVIDERS_DIR:-}" ] \
+  && [ ! -e "$LOCAL_PROVIDERS_LINK" ] && [ ! -L "$LOCAL_PROVIDERS_LINK" ]; then
+  if [ ! -f "$QUOTABAR_LOCAL_PROVIDERS_DIR/LocalProviderOverrides.swift" ]; then
+    echo "QUOTABAR_LOCAL_PROVIDERS_DIR has no LocalProviderOverrides.swift: $QUOTABAR_LOCAL_PROVIDERS_DIR" >&2
+    exit 1
+  fi
+  ln -s "$(cd "$QUOTABAR_LOCAL_PROVIDERS_DIR" && pwd -P)" "$LOCAL_PROVIDERS_LINK"
+  echo "==> linked local providers: $QUOTABAR_LOCAL_PROVIDERS_DIR"
+fi
 SWIFT_BUILD_FLAGS=()
 # Shipping releases always remap absolute paths and run full WMO + fat LTO. Local builds leave path
 # remapping off by default so per-worktree paths do not bust sccache or emit broken PCM debug paths;
@@ -204,6 +219,10 @@ RESOURCE_BUNDLE_NAME="${TARGET_NAME}_${TARGET_NAME}.bundle"
 ENTITLEMENTS="$ROOT_DIR/script/QuotaBar.dev.entitlements.plist"
 SIGN_ENTITLEMENTS="$ROOT_DIR/script/QuotaBar.local.entitlements.plist"
 INSTALL_DEST="/Applications/$APP_DISPLAY.app"
+SOURCE_COMMIT=""
+SOURCE_BASE=""
+# shellcheck source=script/installed_source.sh
+source "$ROOT_DIR/script/installed_source.sh"
 INSTALL_STAGE="${INSTALL_DEST}.staging.$$"
 INSTALL_BACKUP="${INSTALL_DEST}.backup.$$"
 DIST_NEW_MOVED=0
@@ -256,6 +275,30 @@ assert_install_replacement_allowed() {
   fi
 }
 
+# The installed app may hold work from another checkout that this one does not have.
+assert_installed_changes_kept() {
+  [ -e "$INSTALL_DEST" ] || return 0
+  local installed base
+  installed=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarSourceCommit' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  base=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarSourceBase' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  if [ -z "$installed" ]; then
+    # Apps installed before this check carry no record. Only an owner build is likely to hold extra work.
+    if [ "$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarLocalProviders' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)" = "true" ] \
+      && [ "${ALLOW_DROPPING_INSTALLED_CHANGES:-0}" != "1" ]; then
+      echo "refusing to replace an owner build that does not record its source: it may hold changes this checkout lacks. Confirm it does not, then set ALLOW_DROPPING_INSTALLED_CHANGES=1 once." >&2
+      exit 1
+    fi
+    return 0
+  fi
+  if [ -z "$SOURCE_COMMIT" ]; then
+    [ "${ALLOW_DROPPING_INSTALLED_CHANGES:-0}" = "1" ] && return 0
+    [ -n "$base" ] && return 0
+    echo "refusing to replace the installed app: it was built with its own changes, and this folder is not a Git checkout to compare them with. Set ALLOW_DROPPING_INSTALLED_CHANGES=1 to install without them." >&2
+    exit 1
+  fi
+  assert_installed_source_kept "$ROOT_DIR" "$SOURCE_COMMIT" "$installed" "$base" || exit 1
+}
+
 assert_staged_marker() {
   local found
   found=$(/usr/libexec/PlistBuddy -c "Print :$1" "$INSTALL_STAGE/Contents/Info.plist" 2>/dev/null || true)
@@ -271,6 +314,16 @@ if [ "$MODE" = "install" ]; then
     exit 1
   fi
   assert_install_replacement_allowed
+  if [ "$RELEASE" = "1" ]; then
+    SOURCE_COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+  elif ! app_source_is_recorded "$ROOT_DIR"; then
+    echo "==> not a Git checkout, so this install will not record its source"
+  elif ! SOURCE_COMMIT="$(snapshot_app_source "$ROOT_DIR")"; then
+    echo "could not record the source being installed" >&2
+    exit 1
+  fi
+  if [ -n "$SOURCE_COMMIT" ]; then SOURCE_BASE="$(unchanged_source_base "$ROOT_DIR" "$SOURCE_COMMIT")"; fi
+  assert_installed_changes_kept
 fi
 
 bundle_is_running() {
@@ -586,6 +639,8 @@ cat >"$INFO_PLIST" <<PLIST
   $(if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
   <key>QuotaBarLocalProviders</key>
   $(if [ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
+  $(if [ -n "$SOURCE_COMMIT" ]; then printf '<key>QuotaBarSourceCommit</key>\n  <string>%s</string>' "$SOURCE_COMMIT"; fi)
+  $(if [ -n "$SOURCE_BASE" ]; then printf '<key>QuotaBarSourceBase</key>\n  <string>%s</string>' "$SOURCE_BASE"; fi)
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>CFBundleIconName</key>
@@ -737,6 +792,7 @@ case "$MODE" in
     # because dev and release builds share the QuotaBar process name but use different identities.
     # Re-check the installed bundle: it may have changed while this build ran.
     assert_install_replacement_allowed
+    assert_installed_changes_kept
     stop_running_bundle "$APP_BUNDLE"
     stop_running_bundle "$INSTALL_DEST"
 
@@ -756,6 +812,10 @@ case "$MODE" in
       exit 1
     fi
     echo "==> installed and signature verified: $INSTALL_DEST"
+    if [ -n "$SOURCE_COMMIT" ]; then
+      record_installed_source "$ROOT_DIR" "$SOURCE_COMMIT" \
+        || echo "could not save a reference to the installed source" >&2
+    fi
     /usr/bin/mdimport -r "$INSTALL_DEST" >/dev/null 2>&1 || true
     /usr/bin/open -g -a "$INSTALL_DEST"
     for ((attempt = 0; attempt < 25; attempt++)); do

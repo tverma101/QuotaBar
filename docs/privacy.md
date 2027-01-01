@@ -60,7 +60,8 @@ the child process's standard input; credential values are not passed as subproce
 
 Muse Code's local history and timing use its session files. QuotaBar asks the installed Muse CLI for
 subscription limits. Factory Droid's saved login is used only for Factory quota requests, and their
-response bodies are omitted from QuotaBar logs.
+response bodies are omitted from QuotaBar logs. Token counts come from Droid's session files on this
+Mac; QuotaBar saves the counts, never the chats.
 
 ## Google services
 
@@ -72,7 +73,8 @@ Antigravity or Gemini services directly. Antigravity token usage comes from conv
 already stores on your computer, and that history never leaves it. On macOS, if you have the official
 Antigravity CLI (1.5.22 or newer), QuotaBar's engine may run your installed `agy usage --json` during a refresh.
 The CLI handles its own sign-in and any network requests to Google; QuotaBar does not read or copy
-that sign-in. The public presentation policy currently hides quota meters, so the card shows local history only. See the
+that sign-in. If you add more Antigravity accounts, QuotaBar saves each account's name and folder in
+`~/.quotabar/antigravity-accounts.json` and runs the same command in that folder. See the
 [Antigravity provider details](providers/antigravity.md#public-builds-and-googles-terms) for when
 QuotaBar runs the command. On Windows, public builds show local history only and the plugin host
 refuses private Google access operations itself, so a plugin cannot reach them by mistake.

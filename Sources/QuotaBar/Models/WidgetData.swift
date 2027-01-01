@@ -80,6 +80,12 @@ struct WidgetData: Hashable {
     /// False when no real provider metric backs this tile. The view then shows a "No data" state
     /// instead of the descriptor's placeholder template numbers. True for real data and direct fixtures.
     var hasData: Bool = true
+    /// Why a provider card's period has no amount. Only set on a card's own periods, while `hasData` is false.
+    var emptyPeriod: EmptyPeriod?
+
+    enum EmptyPeriod: Hashable {
+        case noUsage, unread
+    }
     /// Raw numbers for an unbounded `.values` row (empty for meters). The view
     /// formats these at render time instead of reading a baked string — see `unboundedDetail`.
     var values: [MetricValue] = []

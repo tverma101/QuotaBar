@@ -1,29 +1,73 @@
 # Antigravity
 
-Shows your Antigravity (Google's AI IDE) token usage and estimated spend from the conversation history
-Antigravity already keeps on your Mac.
-
-## Public builds and Google's terms
-
-Google's [Antigravity terms](https://antigravity.google/terms/) (section 6) and
-[FAQ](https://antigravity.google/docs/faq/) do not allow third-party apps to use Antigravity's
-Google sign-in or call its internal quota service. Since Antigravity CLI 1.5.22 there is an official,
-read-only command that users can run directly: `agy usage --json`. QuotaBar's macOS engine
-may run the installed command during refresh, but the public presentation policy currently hides
-Antigravity quota meters. The card shows local usage history and estimated spend only.
+Shows your Antigravity (Google's AI IDE) limits, token usage and estimated spend. Limits come from
+Google's own command-line tool. Usage comes from the conversation history Antigravity already keeps on
+your Mac.
 
 | Metric | Meaning |
 |---|---|
+| Session | Gemini five-hour limit |
+| Weekly | Gemini weekly limit |
+| Claude / Claude Weekly | Limits for the Claude and GPT models in Antigravity |
 | Usage Trend | Daily token usage from local Antigravity conversations |
 | Today / Yesterday / Last 30 Days | Local token usage and estimated API-equivalent spend |
 
-The engine may launch your own installed `agy` during refresh, subject to local activity, reset
-and retry scheduling. `agy` handles its own sign-in and network requests; QuotaBar never reads,
-copies or refreshes its sign-in or contacts Google directly in public builds. Automatic updates
-are disabled for these runs.
+## Set up limits
+
+1. Install the [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) 1.5.22 or newer.
+2. Run `agy` once and sign in with Google. A Gemini API key sign-in has no usage report.
+3. Refresh QuotaBar.
+
+Without `agy`, the card shows local usage only and the limit rows stay hidden. QuotaBar looks for `agy`
+on your `PATH` and in `~/.local/bin`, `~/.antigravity/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
+The copy inside the Gemini app is not used.
+
+## More than one account
+
+You can add up to eight more of your own accounts. Each one gets its own folder and its own sign-in:
+
+```sh
+quotabar provider account add antigravity Work
+```
+
+The command prints a sign-in line such as `HOME='/Users/you/.quotabar/antigravity/work' agy`. Run it
+once, sign in with that account, then refresh QuotaBar. Use `--home <folder>` to choose the folder.
+
+- The card then lists every account under each limit, with their average beside the title. Your normal
+  sign-in is the first account, **Main**.
+- The menu bar, starred limits and the [local API](../local-http-api.md) keep using the main account.
+- To work in an account, start `agy` with the same line. Usage in that folder counts toward the card's
+  history and spend.
+- Accounts are saved in `~/.quotabar/antigravity-accounts.json` and survive app updates.
+- `quotabar provider account remove antigravity Work` stops showing the account. Its folder and sign-in
+  stay until you delete them.
+
+Google's terms forbid sharing, pooling or reselling accounts across people. They don't say whether one
+person may have several. Add only accounts that are yours. QuotaBar only displays their limits and never
+moves work between them.
+
+## Google's terms
+
+Google's [Antigravity terms](https://antigravity.google/terms/) (section 6) and
+[FAQ](https://antigravity.google/docs/faq/) do not allow third-party apps to use Antigravity's
+Google sign-in. They do allow running the unmodified CLI through its supported interfaces, and Google
+documents [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/) for scripts.
+
+That is the only Antigravity command QuotaBar runs. `agy` handles its own sign-in and network requests.
+QuotaBar never reads, copies or refreshes a sign-in and never contacts Google directly in public builds.
+
+`agy` runs only for a moment and then closes. Each run uses about 110 MB, and QuotaBar reads accounts
+one at a time. It runs `agy` again for an account when:
+
+- that account records new activity, at most every five minutes
+- one of its limits resets
+- 30 minutes pass. An extra account waits up to four hours while Antigravity isn't used on this Mac
+- you refresh, at most once a minute
+
+Automatic updates are disabled for these runs.
 
 Public builds never read Antigravity's Keychain login, never refresh Google tokens, never look for
-Antigravity's local language server, and never wrap any other `agy` command. Setup detection only
+Antigravity's local language server, and never run any other `agy` command. Setup detection only
 checks whether a conversation database or an `agy` executable exists; it never launches `agy`.
 
 Private Google access is unavailable in this repository. To sign in again, use Antigravity or its official CLI
@@ -62,7 +106,7 @@ Durable checkpoints also record whether the source was classified as T3 ACP, so 
 reuse ACP rows and an ACP store cannot reuse generation-only rows.
 
 Today, Yesterday, Last 30 Days, and Usage Trend combine recent local usage. Usage History retains up
-to ten years. Public builds display local history, not quota meters. Local accounting has its own
+to ten years. Local accounting has its own
 freshness stamp and warning; opening the panel or Usage History recomputes carried or stale history.
 
 The Rust history scanner keeps a bounded in-memory cache of parsed accounting events and durable
@@ -108,8 +152,12 @@ Rows without a trustworthy timestamp are excluded from dated totals rather than 
 - **"No Antigravity usage found yet"** — public builds count tokens only from local conversation
   history, and none was found. Use Antigravity (the app, IDE, `agy`, or T3 Code) on this Mac, then
   refresh.
-- **Where are the quota meters?** — the public presentation policy hides them. You can run
-  the official `agy usage --json` command yourself if it is installed and signed in.
+- **No Session or Weekly row** — QuotaBar didn't find `agy`. Follow [Set up limits](#set-up-limits).
+  To check it yourself, run `agy usage --json`.
+- **"Sign in to agy in this account's folder"** — run `quotabar provider account list` to see the folder,
+  sign in with `HOME='<folder>' agy`, then refresh.
+- **Two accounts show the same numbers** — both folders are signed in to the same Google account. Run
+  `agy logout` with that folder's `HOME`, then sign in again.
 - **Spend or usage history shows "No data"** — none of the discovered Antigravity stores has usable generation or ACP step records in the current 30-day window. Open Usage History to see older retained records, or run an Antigravity session on this Mac and refresh.
 - **Some usage is missing** — a store may be temporarily unreadable or contain records that cannot be projected within the bounded reader. QuotaBar can include last-good measurements only for the same database file while readable stores continue updating; it does not recover confirmed deletions or rotations. Check Settings → Tools & Support → Copy Log Path for a read warning, restore access or repair the store, and refresh.
 

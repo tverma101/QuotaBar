@@ -94,6 +94,11 @@ final class AccountNameTextTests: XCTestCase {
             "alice@example.com"
         )
 
+        XCTAssertEqual(
+            AccountNameText.accessibleName("team — east", maskEnabled: true, masksEntireText: true, maskedLabel: "Account 1"),
+            "Account 1"
+        )
+
         let suite = "QuotaBarTests.BareAccountNameText.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

@@ -348,6 +348,22 @@ quotabar provider card list
 quotabar provider card remove my-service
 ```
 
+## Extra Antigravity Accounts on macOS
+
+Show limits for more of your own Antigravity accounts on the same card:
+
+```sh
+quotabar provider account add antigravity Work
+quotabar provider account add antigravity Lab --home ~/agy-lab
+quotabar provider account list
+quotabar provider account remove antigravity Work
+```
+
+`add` prints a sign-in command to run once. The list is saved in
+`~/.quotabar/antigravity-accounts.json`, so it survives app updates, and a running app picks up
+changes right away. `remove` keeps the account's folder and sign-in. See
+[Antigravity](providers/antigravity.md#more-than-one-account).
+
 ## Custom Provider Quotas on macOS
 
 Freebuff supports a local quota recipe on its existing card. The Token Speed subscriptions

@@ -95,6 +95,8 @@ struct TotalSpendLegend: View {
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @State private var expandedFamilies: Set<String> = []
+    /// Families whose hidden account names are showing. One tap reveals the whole family.
+    @State private var revealedFamilies: Set<String> = []
 
     private var spacing: CGFloat { density == .compact ? 6 : 8 }
 
@@ -112,7 +114,12 @@ struct TotalSpendLegend: View {
             let expanded = expandedFamilies.contains(row.id)
             VStack(alignment: .leading, spacing: spacing) {
                 Button {
-                    if expanded { expandedFamilies.remove(row.id) } else { expandedFamilies.insert(row.id) }
+                    if expanded {
+                        expandedFamilies.remove(row.id)
+                        revealedFamilies.remove(row.id)
+                    } else {
+                        expandedFamilies.insert(row.id)
+                    }
                 } label: {
                     line(row, disclosureExpanded: expanded)
                         .contentShape(Rectangle())
@@ -120,8 +127,9 @@ struct TotalSpendLegend: View {
                 .buttonStyle(.plain)
                 .accessibilityValue(expanded ? "Accounts expanded" : "Accounts collapsed")
                 if expanded {
+                    let labels = TotalSpendAccountLabels.labels(for: accounts.map(\.provider))
                     ForEach(accounts) { account in
-                        line(account)
+                        line(account, accountLabel: labels[account.id], family: row)
                             .padding(.leading, 16)
                     }
                 }
@@ -131,15 +139,34 @@ struct TotalSpendLegend: View {
         }
     }
 
-    private func line(_ row: TotalSpendPair.Row, disclosureExpanded: Bool? = nil) -> some View {
+    private func revealBinding(_ family: String) -> Binding<Bool> {
+        Binding(
+            get: { revealedFamilies.contains(family) },
+            set: { if $0 { revealedFamilies.insert(family) } else { revealedFamilies.remove(family) } }
+        )
+    }
+
+    /// `accountLabel` and `family` are set on the rows nested under a family, whose name the row above
+    /// already shows.
+    private func line(
+        _ row: TotalSpendPair.Row,
+        disclosureExpanded: Bool? = nil,
+        accountLabel: String? = nil,
+        family: TotalSpendPair.Row? = nil
+    ) -> some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(palette[row.id] ?? TotalSpendPalette.color(for: row.id))
                 .frame(width: 8, height: 8)
             AccountNameText(
-                text: row.provider.displayName,
+                text: accountLabel ?? row.provider.displayName,
                 font: .system(size: density.supportingPointSize + 0.5),
-                foregroundStyle: AnyShapeStyle(.secondary)
+                foregroundStyle: AnyShapeStyle(.secondary),
+                // Keeps both ends readable, so similar long names stay distinguishable.
+                truncationMode: accountLabel == nil ? .tail : .middle,
+                masksEntireText: accountLabel != nil,
+                maskedAccessibilityLabel: "\(family?.provider.displayName ?? "Provider"), account name hidden",
+                sharedReveal: family.map { revealBinding($0.id) }
             )
             if let disclosureExpanded {
                 Image(systemName: disclosureExpanded ? "chevron.down" : "chevron.right")

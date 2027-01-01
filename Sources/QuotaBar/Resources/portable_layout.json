@@ -78,7 +78,11 @@
       "weekly": "Weekly",
       "monthly": "Monthly",
       "standard": "Standard",
-      "premium": "Premium"
+      "premium": "Premium",
+      "trend": "Usage Trend",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last30": "Last 30 Days"
     },
     "grok": {
       "weekly": "Weekly limit",

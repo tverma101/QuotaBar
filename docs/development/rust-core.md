@@ -253,8 +253,8 @@ builds a specific triple for cross-compilation checks.
 
 Private Google access is unavailable in this repository; legacy build flags and the
 Cargo feature are rejected rather than producing private artifacts. Antigravity refresh reads
-local conversation history and may read official `agy usage --json` output; the public
-presentation policy currently hides quota meters. Setup detection checks local history and
+local conversation history and may read official `agy usage --json` output, once for the main
+account and once per account folder in `~/.quotabar/antigravity-accounts.json`. Setup detection checks local history and
 the installed CLI without launching it. See [Antigravity](../providers/antigravity.md).
 
 The macOS target uses the system TLS stack (Security.framework) and links Security,

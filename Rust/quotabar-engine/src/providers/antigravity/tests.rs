@@ -174,3 +174,96 @@ fn public_build_setup_probe_checks_only_local_history() {
         );
     });
 }
+
+/// A stand-in `agy`: it answers only in a home whose sign-in marker exists, with that home's numbers.
+#[cfg(unix)]
+fn stub_agy(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("agy");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+[ -e "$HOME/remaining" ] || { echo "Error: Please sign in to view account usage." >&2; exit 1; }
+printf '{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":%s}]}]}}}' "$(cat "$HOME/remaining")"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+#[test]
+fn registered_accounts_appear_beside_the_main_one_and_leave_with_it() {
+    let user_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let registry = user_home.path().join(accounts::REGISTRY_SUBPATH);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(
+        &registry,
+        serde_json::json!({"version": 1, "accounts": [{"name": "Work", "home": work.path()}]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(work.path().join("remaining"), "0.25").unwrap();
+    // The stub reads HOME, and the test must not touch the developer's own home.
+    let bin = tempfile::tempdir().unwrap();
+    let stub = stub_agy(bin.path());
+
+    let mut provider = AntigravityProvider::with_scanner(AntigravityScanner::with_home(
+        user_home.path().to_path_buf(),
+    ));
+    let ctx = RefreshContext::new(crate::context::Scope::MenuBar);
+    let missing = provider.refresh(&ctx).warning;
+    assert!(missing.unwrap().contains("Install the Antigravity CLI"));
+    provider.agy = AgyCli::At(stub);
+    let snapshot = provider.refresh(&ctx);
+    let quotas = snapshot.account_quotas.unwrap();
+    let names: Vec<_> = quotas
+        .iter()
+        .map(|quota| (quota.id, quota.name.as_str()))
+        .collect();
+    assert_eq!(names, [(1, "Main"), (2, "Work")]);
+    assert!(quotas[0].notice.is_some() && quotas[0].meters.is_empty());
+    assert!(matches!(&quotas[1].meters[..],
+        [MetricLine::Progress { used, .. }] if (used - 75.0).abs() < 1e-9));
+    assert!(
+        snapshot.lines.is_empty(),
+        "an extra account must not answer for the main one"
+    );
+
+    // Fold-only passes leave saved account rows alone; removing the account clears them.
+    let fold = provider.refresh(&RefreshContext::new(crate::context::Scope::PanelAccounting));
+    assert_eq!(fold.account_quotas, None);
+    fs::remove_file(&registry).unwrap();
+    assert_eq!(provider.refresh(&ctx).account_quotas, Some(Vec::new()));
+
+    fs::write(&registry, "damaged").unwrap();
+    let damaged = provider.refresh(&ctx);
+    assert!(damaged.warning.unwrap().contains("account list"));
+}
+
+#[test]
+fn usage_from_a_registered_account_folder_is_counted() {
+    AntigravityScanner::unload_caches();
+    let user_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let now = seed_local_history(work.path());
+    let registry = user_home.path().join(accounts::REGISTRY_SUBPATH);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(
+        &registry,
+        serde_json::json!({"version": 1, "accounts": [{"name": "Work", "home": work.path()}]})
+            .to_string(),
+    )
+    .unwrap();
+    let provider = AntigravityProvider::with_scanner(AntigravityScanner::with_home(
+        user_home.path().to_path_buf(),
+    ))
+    .with_pricing_override(test_pricing());
+    assert!(provider.has_local_credentials());
+    let mut ctx = RefreshContext::new(crate::context::Scope::PanelAccounting);
+    ctx.now = now;
+    let snapshot = provider.refresh(&ctx);
+    assert!(snapshot.lines.iter().any(|line| line.label() == "Today"));
+}

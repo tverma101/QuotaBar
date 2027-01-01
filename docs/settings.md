@@ -47,7 +47,7 @@ To choose which providers use the snooze threshold, open **Customize → Provide
 | Show Turned-Off Providers | On / Off | On by default. Keeps a turned-off provider's saved usage in [Total Spend](dashboard.md#total-spend) and History instead of dropping it the moment you disable it. Turned-off providers are hidden from the dashboard, are never refreshed, and stay out of the menu bar. For an individual turned-off provider, use **Customize → Provider → Show Saved Usage**. The **Saved History** section in Customize lets you include or exclude removed providers' history. These switches never delete saved usage; enable a provider to show live usage regardless of its saved-usage preference. |
 | Show Total Spend | On / Off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one provider tracks spend (Claude, Codex, Cursor, Freebuff, Grok, OpenCode) — an enabled one, or a turned-off one with saved history while Show Turned-Off Providers and its own Show Saved Usage are on. |
 | Show Provider Breakdown | On / Off | Lists every provider by name on the Total Spend card, or keeps them on compact lines. Off by default. The arrow on the card changes the same setting. |
-| First / Middle / Last Period | preset or custom days | The three periods shown on provider spend rows and the Total Spend switcher. |
+| First / Middle / Last Period | preset or custom days | The three periods shown on the Total Spend switcher and on spend metrics in the menu bar. Provider cards keep their own Today, 7 Days and 30 Days buttons. |
 
 The default periods are
 **Today**, **Last 7 Days**, and **Last 30 Days**. Each slot can use a preset, including **Yesterday**,

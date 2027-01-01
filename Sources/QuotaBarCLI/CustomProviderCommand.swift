@@ -14,6 +14,9 @@ enum CustomProviderCommand: Equatable {
     case removeCard(id: String)
     case card([String])
     case history(ProviderHistoryCommand)
+    case addAntigravityAccount(name: String, folder: String?)
+    case listAntigravityAccounts
+    case removeAntigravityAccount(name: String)
     case help
 
     static func parse(_ arguments: [String]) throws -> Self {
@@ -29,6 +32,20 @@ enum CustomProviderCommand: Equatable {
                 return .removeQuota(provider: args[1].lowercased())
             default:
                 throw CLIError.usage("Use 'quotabar provider --help' for custom quota commands.")
+            }
+        }
+        if arguments.first == "account" {
+            let args = Array(arguments.dropFirst())
+            if args == ["list"] || args == ["list", "antigravity"] { return .listAntigravityAccounts }
+            guard args.count >= 3, args[1].lowercased() == "antigravity" else {
+                throw CLIError.usage("Extra accounts here are for antigravity. For Codex, use 'quotabar accounts'.")
+            }
+            switch args[0] {
+            case "add" where args.count == 3: return .addAntigravityAccount(name: args[2], folder: nil)
+            case "add" where args.count == 5 && args[3] == "--home":
+                return .addAntigravityAccount(name: args[2], folder: args[4])
+            case "remove" where args.count == 3: return .removeAntigravityAccount(name: args[2])
+            default: throw CLIError.usage("Use 'quotabar provider --help' for account commands.")
             }
         }
         if arguments.first == "card" {
@@ -68,6 +85,26 @@ enum CustomProviderCommand: Equatable {
         case let .card(arguments):
             print(try await ProviderCardCLI.run(arguments))
             return
+        case let .addAntigravityAccount(name, folder):
+            let account = try AntigravityAccounts().add(name: name, folder: folder)
+            AntigravityAccounts.notifyRunningApp()
+            print("""
+            Added \(account.name). Sign in to it once:
+
+              \(account.signInCommand)
+
+            Then refresh QuotaBar.
+            """)
+            return
+        case let .removeAntigravityAccount(name):
+            let account = try AntigravityAccounts().remove(name: name)
+            AntigravityAccounts.notifyRunningApp()
+            print("Removed \(account.name). Its folder and sign-in are still at \(account.home).")
+            return
+        case .listAntigravityAccounts:
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            data = try encoder.encode(AntigravityAccounts().list())
         case .list:
             data = try await CustomProviderUsage.list()
         case let .add(provider, subscription, name):
@@ -186,6 +223,9 @@ enum CustomProviderCommand: Equatable {
            quotabar provider quota set <provider-id> <configuration.json>
            quotabar provider quota list
            quotabar provider quota remove <provider-id>
+           quotabar provider account add antigravity <name> [--home <folder>]
+           quotabar provider account list
+           quotabar provider account remove antigravity <name>
            quotabar provider card new <usage-url>
            quotabar provider card help
            quotabar provider card add <card.json>
@@ -202,6 +242,9 @@ enum CustomProviderCommand: Equatable {
 
     Quota manages local live quota configuration independently of Token Speed.
     Freebuff supports a custom quota recipe with the existing Freebuff sign-in.
+
+    An account adds another of your own Antigravity sign-ins to its card. You sign in to agy in
+    that account's folder; QuotaBar only runs "agy usage --json" there.
 
     A card adds a provider with no rebuild. "card new" builds one from a usage URL and asks for the
     API key; "card add" takes a JSON file, and its key goes in Customize.

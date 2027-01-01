@@ -67,6 +67,7 @@ struct ProviderSectionView: View {
     @Environment(WidgetDataStore.self) var dataStore
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(CardPeriods.key) private var cardPeriods = CardPeriods()
     @AppStorage(AccountNamePrivacySetting.key) private var maskAccountNames = AccountNamePrivacySetting.defaultValue
     let group: ProviderGroup
     var providerDisplayNames: [String: String] = [:]
@@ -113,11 +114,7 @@ struct ProviderSectionView: View {
         let combinedHistory = combinedDashboardHistory(host: snapshot)
         let refreshing = projection.isRefreshing
         let staleness = dataStore.stalenessHint(from: snapshot)
-        #if QUOTABAR_LOCAL_PROVIDERS
         let accountQuotas = snapshot?.accountQuotas ?? []
-        #else
-        let accountQuotas: [ProviderAccountQuota] = []
-        #endif
         let accountWindows = accountQuotas.isEmpty ? [] : dataStore.accountQuotaWindows(for: providerID)
         let requestsKeychainAccess = providerID == "cursor" && dataStore.grokBuildNeedsKeychainAccess
         let resolved = resolveRows(
@@ -409,7 +406,11 @@ struct ProviderSectionView: View {
         guard let descriptor = layout.descriptor(for: widget) else { return nil }
         if pooledMeterLabels.contains(descriptor.metricLabel) { return nil }
         if suppressPooledQuotaRows, CodexAccountPool.isPooledQuotaRow(descriptor) { return nil }
-        let data = dataStore.dashboardData(for: descriptor, in: projection, history: history)
+        let cardPeriod = CardPeriod(descriptor: descriptor)
+        var data = dataStore.dashboardData(for: descriptor, in: projection, history: history, cardPeriod: cardPeriod)
+        if let cardPeriod, !data.hasData {
+            data.emptyPeriod = dataStore.emptyPeriod(cardPeriod, in: history ?? projection.value)
+        }
         guard ProviderSectionVisibility.shouldRenderMetricRow(
             providerID: descriptor.providerID,
             descriptorID: descriptor.id,
@@ -442,12 +443,12 @@ struct ProviderSectionView: View {
     }
 
     private func tokenRow(spend: [ResolvedMetricRow], trend: ResolvedMetricRow?, providerID: String) -> some View {
-        ProviderTokenLine(providerName: spokenProviderName, spend: spend.map(\.data), trend: trend?.data)
+        ProviderTokenLine(providerName: spokenProviderName, spend: spend.map(\.tokenLineEntry), trend: trend?.data)
             .padding(.horizontal, WidgetRowView.horizontalInset)
             .padding(.top, 2)
             .padding(.bottom, density.rowInnerSpacing)
             .contentShape(Rectangle())
-            .contextMenu { tokenLineMenu(spend + [trend].compactMap { $0 }, providerID: providerID) }
+            .contextMenu { tokenLineMenu(spend: spend, trend: trend, providerID: providerID) }
     }
 
     /// Dragging to reorder, the right-click menu and the drop frame every single metric carries.
@@ -466,8 +467,16 @@ struct ProviderSectionView: View {
 
     /// The token line stands for several metrics, so its menu hides them by name.
     @ViewBuilder
-    private func tokenLineMenu(_ entries: [ResolvedMetricRow], providerID: String) -> some View {
-        ForEach(entries) { entry in
+    private func tokenLineMenu(
+        spend: [ResolvedMetricRow], trend: ResolvedMetricRow?, providerID: String
+    ) -> some View {
+        if let period = ProviderTokenLine.lead(in: spend.map(\.tokenLineEntry), period: cardPeriods[providerID])?.period {
+            Button("Use \(period.title) on All Cards") {
+                withAnimation(Motion.spring) { cardPeriods.setAll(period) }
+            }
+            Divider()
+        }
+        ForEach(spend + [trend].compactMap { $0 }) { entry in
             Menu(entry.data.title) { metricActions(entry.descriptor, providerID: providerID) }
         }
         Divider()
