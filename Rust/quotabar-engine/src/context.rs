@@ -116,6 +116,8 @@ pub struct RefreshContext {
     pub request_id: Option<u64>,
     /// Optional per-call provider configuration (multi-account paths, preferences, overrides).
     pub config: Option<Value>,
+    /// Ephemeral saved-account credentials. Keep secrets out of generic JSON configuration.
+    pub account_credentials: Option<AccountCredentials>,
     /// Observed account/cache identity produced by the provider during this refresh.
     pub observed_identity_key: Arc<Mutex<Option<String>>>,
 }
@@ -131,6 +133,7 @@ impl RefreshContext {
             paced: false,
             request_id: None,
             config: None,
+            account_credentials: None,
             observed_identity_key: Arc::new(Mutex::new(None)),
         }
     }
@@ -151,6 +154,24 @@ impl RefreshContext {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+}
+
+/// Credentials supplied by a host for one selected account and provider family.
+/// Providers must not fall back to machine discovery when their explicit credential fails.
+#[derive(Clone)]
+pub enum AccountCredentials {
+    OpenRouterApiKey(String),
+}
+
+impl std::fmt::Debug for AccountCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OpenRouterApiKey(_) => f
+                .debug_tuple("OpenRouterApiKey")
+                .field(&"[REDACTED]")
+                .finish(),
+        }
     }
 }
 
