@@ -120,7 +120,10 @@ fn patterns() -> &'static Patterns {
             devin_session: re(r#"devin-session-token\$[^\s"',}\]]+"#),
             email: re(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}"),
             account_eq: re(r"(account=)([^,\s]+)"),
-            path: re(r#"(/(?:Users|home|opt|private|var|tmp|Applications)/[^\s"')]+|[A-Za-z]:\\Users\\[^\s"')]+)"#),
+            // A profile folder may contain spaces (`C:\Users\Jane Doe\...`).
+            path: re(
+                r#"(/(?:Users|home)/[^/"'<>|:*?\r\n]+/[^\s"')]*|/(?:Users|home|opt|private|var|tmp|Applications)/[^\s"')]+|[A-Za-z]:\\Users\\[^\\"'<>|:*?\r\n]+\\[^\s"')]*|[A-Za-z]:\\Users\\[^\s"')]+)"#,
+            ),
             json_keys: JSON_SENSITIVE_KEYS
                 .iter()
                 .map(|key| (*key, re(&format!(r#""{}":\s*"([^"]+)""#, regex_lite::escape(key)))))
@@ -298,5 +301,22 @@ mod tests {
         assert!(!out.contains("eyJabc.def.ghi"));
         assert!(!out.contains("/Users/me"));
         assert!(out.contains("account=[REDACTED]"));
+    }
+
+    #[test]
+    fn redacts_profile_folders_with_spaces() {
+        for path in [
+            r"C:\Users\Jane Doe\.hermes\state.db",
+            r"C:\Users\Jane\state.db",
+            r"C:\Users\Jane",
+            "/home/Jane Doe/.hermes/state.db",
+            "/Users/Jane/state.db",
+            "/tmp/state.db",
+        ] {
+            assert_eq!(
+                redact_log_message(&format!("open {path} failed")),
+                "open [PATH] failed"
+            );
+        }
     }
 }

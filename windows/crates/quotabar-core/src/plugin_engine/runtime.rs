@@ -62,10 +62,10 @@ pub enum ProgressFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarChartPoint {
-    label: String,
-    value: f64,
+    pub label: String,
+    pub value: f64,
     #[serde(rename = "valueLabel")]
-    value_label: Option<String>,
+    pub value_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +287,9 @@ fn run_probe_with_account_timeout(
         .filter(|account| !account.label.trim().is_empty())
         .map(|account| format!("{} ({})", plugin.manifest.name, account.label.trim()))
         .unwrap_or_else(|| plugin.manifest.name.clone());
+    if crate::engine_bridge::serves(&plugin.manifest.id) {
+        return crate::engine_bridge::probe(plugin, &plugin_id, &display_name, timeout);
+    }
     let runtime_error = || probe_fault_output(plugin, &plugin_id, &display_name, "runtime error".to_string());
     let timeout_message = format!("probe timed out after {}s", timeout.as_secs());
     let deadline_at = Instant::now()
