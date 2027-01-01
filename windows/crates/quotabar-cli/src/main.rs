@@ -11,6 +11,7 @@ mod daemon;
 mod embedded_plugins;
 mod history;
 mod panic_hook;
+mod probe_history;
 mod read;
 mod reset_display;
 mod triage;
