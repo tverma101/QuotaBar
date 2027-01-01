@@ -36,7 +36,7 @@ this primary root.
 | Devin | XDG data devin/credentials.toml, then cognition/credentials.toml; Devin, Devin - Next, Windsurf state DBs under platform support. | Shared credentials follow the App Support search for devin first, then Local devin/cognition and the legacy Unix/home-Local files. Each desktop variant selects its first existing App Support state DB. History uses the same Windows locator as the existing native scanner. |
 | Grok | Home/.grok/auth.json; GROK_HOME/sessions or Home/.grok/sessions. | Same roots; no AppData change needed. |
 | Hermes | HERMES_HOME/state.db, otherwise Home/.hermes/state.db. | Shared discovery matches: explicit HERMES_HOME, then existing LOCALAPPDATA/hermes/state.db (Home/AppData/Local if unset), then Home/.hermes/state.db. A missing explicit override stays missing. |
-| OpenCode | OPENCODE_DATA_DIR, XDG_DATA_HOME/opencode, or Home/.local/share/opencode for the primary auth/history folder. | Credential primary matches. Shared provider history still needs Local/opencode fallback, QUOTABAR_OPENCODE_HISTORY_DIRS and OPENCODE_DB integration from the existing Windows locator. History-only roots must not supply credentials. |
+| OpenCode | OPENCODE_DATA_DIR, XDG_DATA_HOME/opencode, or Home/.local/share/opencode for the primary auth/history folder. | Shared provider history uses the existing Windows locator, including Local/opencode fallback, QUOTABAR_OPENCODE_HISTORY_DIRS, and OPENCODE_DB. Explicit data or XDG roots suppress the default fallbacks. History-only roots never supply credentials. |
 | OpenRouter | Home/.config/quotabar/openrouter.json, legacy openusage/openrouter.json, openrouter/key.json; then OPENROUTER_API_KEY/OPENROUTER_KEY. | Shared discovery now checks each filename through App Support search, then its original Unix path, before the next filename. |
 | Z.ai | The OpenRouter config order with zai.json and zai/key.json; then ZAI_API_KEY/GLM_API_KEY. ZCode CLI SQLite stays under Home/.zcode; entitlement LevelDB uses the platform support root. | Shared API-key discovery now uses the same per-filename search as OpenRouter. ZCode's primary LevelDB root uses the Roaming known folder; home SQLite stays unchanged. |
 
@@ -61,6 +61,15 @@ XDG_DATA_HOME, Roaming, Home/.local/share, then Local. Measured sessions take pr
 transcripts across those roots, and only one root is read. Missing sources return to the normal
 fallback root so stale session checkpoints can be cleared. An existing credentials file remains
 authoritative even if it contains no usable key; another compatibility copy cannot supply that login.
+
+OpenCode's provider and local-accounting paths use the same Windows history root resolver. Configured
+additional directories contribute history only; the selected primary directory still owns auth.json.
+A custom relative OPENCODE_DB filename resolves against that primary directory, never a fallback
+profile. Setup detection checks those same history sources and the same hosted-provider filter.
+Migrated message IDs count once across database copies; hardlinked aliases count as one physical
+file, using the filename with a live SQLite WAL. Multiple databases use exact rows for reconciliation;
+single-database scans retain their incremental aggregates. Old native totals are invalidated so
+previously duplicated totals cannot survive a restart. macOS keeps its existing discovery roots.
 
 ## Verification and remaining work
 

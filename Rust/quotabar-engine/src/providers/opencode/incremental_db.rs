@@ -94,6 +94,7 @@ impl StoredRow {
 
     fn to_row(&self, strings: &mut RowStrings) -> Row {
         Row {
+            id: None,
             ms: self.ms,
             day: strings.name(&self.day),
             cost: self.cost,

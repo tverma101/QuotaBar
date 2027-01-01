@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod client;
+mod history;
 mod incremental_db;
 pub mod locations;
 pub mod mapper;
@@ -429,8 +430,15 @@ impl OpenCodeProvider {
     ) -> Result<Option<OpenCodeScan>, ScanError> {
         let data_directory = self.data_directory(config);
         let databases =
-            auth::history_databases(&data_directory, &config.additional_history_directories)
-                .map_err(|_| ScanError::DatabaseUnreadable)?;
+            history::databases(config, &self.home, &data_directory).map_err(|error| {
+                qlog!(
+                    Warn,
+                    host::plugin_tag(ID),
+                    "history discovery failed: {}",
+                    error.detail()
+                );
+                ScanError::DatabaseUnreadable
+            })?;
         let extra_providers = sources::extra_provider_ids(&self.home).map_err(|error| {
             qlog!(
                 Warn,
@@ -540,25 +548,10 @@ impl ProviderRuntime for OpenCodeProvider {
 
     fn has_local_credentials_with_config(&self, config: Option<&Value>) -> bool {
         let config = Config::from_value(config);
-        if config.data_directory.is_some() {
-            let data = self.data_directory(&config);
-            if auth::load_auth_file_keys(&data)
-                .map(|keys| !keys.is_empty())
-                .unwrap_or(true)
-            {
-                return true;
-            }
-            if auth::load_saved_keys(&self.app_data)
-                .map(|keys| !keys.is_empty())
-                .unwrap_or(true)
-            {
-                return true;
-            }
-            return auth::history_databases(&data, &config.additional_history_directories)
-                .map(|files| files.iter().any(|path| database_has_hosted_usage(path)))
-                .unwrap_or(true);
-        }
-        auth::has_local_credentials(&self.home, &host::env_var)
+        let data = self.data_directory(&config);
+        history::has_setup(&data, &self.app_data, &self.home, || {
+            history::databases(&config, &self.home, &data)
+        })
     }
 
     fn unload_caches(&self) {
@@ -644,7 +637,7 @@ impl OpenCodeProvider {
         }
         if no_keys {
             let data_dir = self.data_directory(config);
-            match auth::history_databases(&data_dir, &config.additional_history_directories) {
+            match history::databases(config, &self.home, &data_dir) {
                 Ok(dbs) if dbs.is_empty() => {
                     let mut snapshot = ProviderSnapshot::error(
                         &self.info,
@@ -878,20 +871,4 @@ fn default_codex_homes() -> Vec<PathBuf> {
         homes.push(home.join(".codex"));
     }
     homes
-}
-
-fn database_has_hosted_usage(path: &Path) -> bool {
-    let sql = "SELECT 1 FROM session_message WHERE type = 'assistant' LIMIT 1;";
-    sqlite_any(path, sql)
-        || sqlite_any(
-            path,
-            "SELECT 1 FROM message WHERE json_extract(data,'$.role') = 'assistant' LIMIT 1;",
-        )
-}
-
-fn sqlite_any(path: &Path, sql: &str) -> bool {
-    crate::sqlite::query_value_tolerating_missing_table(path, sql)
-        .ok()
-        .flatten()
-        .is_some()
 }

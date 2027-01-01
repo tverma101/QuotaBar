@@ -107,39 +107,52 @@ pub(crate) fn history_databases(
     additional: &[PathBuf],
 ) -> Result<Vec<PathBuf>, AuthError> {
     if additional.is_empty() {
-        return database_files(primary);
+        return unique_databases(database_files(primary)?);
     }
     if additional.iter().any(|path| !path.is_absolute()) {
         return Err(AuthError::CredentialsUnreadable(
             "OpenCode history directories must be absolute paths".into(),
         ));
     }
+    let mut files = Vec::new();
+    for dir in std::iter::once(primary).chain(additional.iter().map(PathBuf::as_path)) {
+        for candidate in database_files(dir)? {
+            files.push(
+                candidate
+                    .canonicalize()
+                    .map_err(|error| AuthError::CredentialsUnreadable(error.to_string()))?,
+            );
+        }
+    }
+    unique_databases(files)
+}
+
+/// SQLite follows the chosen filename for WAL reads, even when hardlinks share one database.
+pub(super) fn unique_databases(candidates: Vec<PathBuf>) -> Result<Vec<PathBuf>, AuthError> {
     let unreadable = |error: std::io::Error| AuthError::CredentialsUnreadable(error.to_string());
     let mut files: Vec<PathBuf> = Vec::new();
     let mut indexes: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
-    for dir in std::iter::once(primary).chain(additional.iter().map(PathBuf::as_path)) {
-        for candidate in database_files(dir)? {
-            let path = candidate.canonicalize().map_err(unreadable)?;
-            let metadata = path.metadata().map_err(unreadable)?;
-            if !metadata.is_file() {
-                continue;
+    for path in candidates {
+        let metadata = path.metadata().map_err(unreadable)?;
+        if !metadata.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        let key = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(windows)]
+        let key = same_file::Handle::from_path(&path).map_err(unreadable)?;
+        #[cfg(not(any(unix, windows)))]
+        let key = path.canonicalize().map_err(unreadable)?;
+        if let Some(&index) = indexes.get(&key) {
+            if has_nonempty_wal(&path) && !has_nonempty_wal(files[index].as_path()) {
+                files[index] = path;
             }
-            #[cfg(unix)]
-            let key = {
-                use std::os::unix::fs::MetadataExt;
-                (metadata.dev(), metadata.ino())
-            };
-            #[cfg(not(unix))]
-            let key = path.clone();
-            if let Some(&index) = indexes.get(&key) {
-                // SQLite discovers its WAL by filename. Prefer the name with the live sidecar.
-                if has_nonempty_wal(&path) && !has_nonempty_wal(files[index].as_path()) {
-                    files[index] = path;
-                }
-            } else {
-                indexes.insert(key, files.len());
-                files.push(path);
-            }
+        } else {
+            indexes.insert(key, files.len());
+            files.push(path);
         }
     }
     Ok(files)
@@ -281,7 +294,10 @@ pub fn has_local_credentials(home: &Path, env: &dyn Fn(&str) -> Option<String>) 
         .any(|path| database_has_hosted_usage(path, &extra_providers).unwrap_or(false))
 }
 
-fn database_has_hosted_usage(path: &Path, extra_providers: &[String]) -> Result<bool, ()> {
+pub(super) fn database_has_hosted_usage(
+    path: &Path,
+    extra_providers: &[String],
+) -> Result<bool, ()> {
     let providers = super::sources::provider_list_sql(extra_providers);
     // Cheap probe: one representative layout. Unknown/missing tables fall back to the legacy table.
     let v2 = format!(
