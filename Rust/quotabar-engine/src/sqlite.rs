@@ -7,8 +7,8 @@
 //! - a cheap *source signature* over the database and its `-wal` / `-journal` siblings, so callers can
 //!   skip an unchanged database entirely instead of querying it on every refresh.
 
+use crate::context::CancelToken;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
-use std::fmt::Write;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -38,7 +38,7 @@ impl From<rusqlite::Error> for SqliteError {
 /// Open `path` read-only. `Ok(None)` when the file does not exist (a truly absent source).
 ///
 pub fn open_read_only(path: &Path) -> Result<Option<Connection>, SqliteError> {
-    open_for_query(path, false, deadline_in(QUERY_TIMEOUT))
+    open_for_query(path, false, deadline_in(QUERY_TIMEOUT), None)
 }
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -62,13 +62,14 @@ pub fn open_read_only_for_scan(
     timeout: Duration,
 ) -> Result<Option<Connection>, SqliteError> {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    open_for_query(path, allow_wal_retry, deadline_in(timeout))
+    open_for_query(path, allow_wal_retry, deadline_in(timeout), None)
 }
 
 fn open_for_query(
     path: &Path,
     allow_wal_retry: bool,
     deadline: Instant,
+    cancel: Option<&CancelToken>,
 ) -> Result<Option<Connection>, SqliteError> {
     match path.metadata() {
         Ok(metadata) if metadata.is_file() => {}
@@ -83,7 +84,7 @@ fn open_for_query(
     let immutable = is_closed_wal(path)?;
     let open = |name: &Path, access| -> rusqlite::Result<Connection> {
         let conn = Connection::open_with_flags(name, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        bound_query(&conn, deadline)?;
+        bound_query(&conn, deadline, cancel)?;
         conn.pragma_update(None, "query_only", true)?;
         crate::sqlite_sha3::register(&conn)?;
         // Touch the schema now so WAL open failures surface inside the retry boundary.
@@ -159,102 +160,34 @@ fn deadline_in(timeout: Duration) -> Instant {
 /// Stop a query at `deadline` and charge its CPU time to the scan allowance. Time spent waiting for
 /// that allowance does not count against the query, whether the wait came inside a statement or
 /// between two rows, when the caller asked its cancel token.
-fn bound_query(conn: &Connection, deadline: Instant) -> rusqlite::Result<()> {
+fn bound_query(
+    conn: &Connection,
+    deadline: Instant,
+    cancel: Option<&CancelToken>,
+) -> rusqlite::Result<()> {
     conn.busy_timeout(
         Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())),
     )?;
     let already_waited = crate::cpu_budget::thread_waited();
+    let cancel = cancel.cloned();
     conn.progress_handler(
         1000,
         Some(move || {
+            if cancel.as_ref().is_some_and(CancelToken::is_stopped) {
+                return true;
+            }
             crate::cpu_budget::checkpoint_inherited();
             let waited = crate::cpu_budget::thread_waited().saturating_sub(already_waited);
-            Instant::now() >= deadline + waited
+            cancel.as_ref().is_some_and(CancelToken::is_stopped)
+                || Instant::now() >= deadline + waited
         }),
     );
     Ok(())
 }
 
-/// The SQLite shell's plain list output. Some legacy scanner queries consume multiple rows
-/// separated by newlines, with pipes between columns and empty strings for SQL NULLs.
-pub fn query_text(
-    path: &Path,
-    sql: &str,
-    allow_wal_retry: bool,
-) -> Result<Option<String>, SqliteError> {
-    query_text_within(path, sql, allow_wal_retry, QUERY_TIMEOUT)
-}
-
-/// [`query_text`] with a caller-chosen wall-clock budget. The five-second default suits credential
-/// probes and small stores; usage scanners over multi-hundred-MB databases (OpenCode, Freebuff)
-/// pass a wider budget because their whole-history queries legitimately outrun five seconds on a
-/// cold page cache. The budget is clamped to `[0.1s, MAX_QUERY_TIMEOUT]`.
-pub fn query_text_within(
-    path: &Path,
-    sql: &str,
-    allow_wal_retry: bool,
-    timeout: Duration,
-) -> Result<Option<String>, SqliteError> {
-    query_text_with_options(path, sql, allow_wal_retry, timeout, None)
-}
-
-pub(crate) fn query_text_with_options(
-    path: &Path,
-    sql: &str,
-    allow_wal_retry: bool,
-    timeout: Duration,
-    memory_map_bytes: Option<u64>,
-) -> Result<Option<String>, SqliteError> {
-    let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout))? else {
-        return Ok(None);
-    };
-    if let Some(bytes) = memory_map_bytes {
-        conn.pragma_update(None, "mmap_size", bytes.min(2 * 1024 * 1024 * 1024) as i64)?;
-    }
-    let mut statement = conn.prepare(sql)?;
-    if !statement.readonly() {
-        return Err(SqliteError::Unreadable(
-            "Expected a read-only SQLite query.".into(),
-        ));
-    }
-    let columns = statement.column_count();
-    let mut rows = statement.query([])?;
-    let mut output = String::new();
-    while let Some(row) = rows.next()? {
-        for index in 0..columns {
-            if index > 0 {
-                output.push('|');
-            }
-            use rusqlite::types::ValueRef;
-            match row.get_ref(index)? {
-                ValueRef::Null => {}
-                ValueRef::Text(value) | ValueRef::Blob(value) => {
-                    output.push_str(&String::from_utf8_lossy(value))
-                }
-                ValueRef::Integer(value) => {
-                    let _ = write!(output, "{value}");
-                }
-                ValueRef::Real(value) => {
-                    let _ = write!(output, "{value}");
-                }
-            }
-        }
-        output.push('\n');
-    }
-    let start = output.len() - output.trim_start().len();
-    let end = output.trim_end().len();
-    if start >= end {
-        return Ok(None);
-    }
-    // Drop surrounding whitespace in place: only leading whitespace needs a new buffer.
-    if start == 0 {
-        output.truncate(end);
-        Ok(Some(output))
-    } else {
-        Ok(Some(output[start..end].to_owned()))
-    }
-}
+mod query;
+pub(crate) use query::query_text_with_options;
+pub use query::{query_text, query_text_cancellable, query_text_within};
 
 /// Visit each result row without materializing the query as one text blob. Usage scanners use
 /// this for their wide history queries: it avoids SQLite's `json_group_array` encoding and the
@@ -270,7 +203,7 @@ where
     F: FnMut(&rusqlite::Row<'_>) -> Result<(), String>,
 {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout))? else {
+    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout), None)? else {
         return Ok(());
     };
     let mut statement = conn.prepare(sql)?;
@@ -294,7 +227,7 @@ pub fn execute(path: &Path, sql: &str) -> Result<(), SqliteError> {
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     (|| {
         let conn = Connection::open_with_flags(path, flags)?;
-        bound_query(&conn, deadline_in(QUERY_TIMEOUT))?;
+        bound_query(&conn, deadline_in(QUERY_TIMEOUT), None)?;
         conn.execute_batch(sql)
     })()
     .map_err(|error| {
@@ -436,10 +369,10 @@ pub fn with_recovered_sidecarless_database<T>(
             &snapshot,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        bound_query(&rw, deadline_in(QUERY_TIMEOUT))?;
+        bound_query(&rw, deadline_in(QUERY_TIMEOUT), None)?;
         rw.execute_batch("PRAGMA journal_mode=DELETE;")?;
     }
-    let ro = open_for_query(&snapshot, false, deadline_in(QUERY_TIMEOUT))?
+    let ro = open_for_query(&snapshot, false, deadline_in(QUERY_TIMEOUT), None)?
         .ok_or_else(|| SqliteError::Unreadable("Recovered snapshot missing.".into()))?;
     op(&ro)
 }
@@ -512,175 +445,5 @@ fn clone_or_copy_pinned(source: &mut std::fs::File, dst: &Path) -> Result<(), Sq
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn immutable_uri_encodes_a_unc_source_without_an_authority() {
-        let source = reqwest::Url::parse("file://server/share/db%20%23%3F.sqlite").unwrap();
-        assert_eq!(
-            immutable_sqlite_uri(source),
-            "file:////server/share/db%20%23%3F.sqlite?immutable=1"
-        );
-    }
-
-    #[test]
-    fn missing_database_is_absent_not_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("missing.db");
-        assert!(query_value(&path, "SELECT 1").unwrap().is_none());
-        assert_eq!(
-            source_signature(&path),
-            SourceSignature(vec![None, None, None])
-        );
-    }
-
-    #[test]
-    fn reads_values_and_tracks_revisions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.vscdb");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
-                 INSERT INTO ItemTable VALUES ('k', '{\"apiKey\":\"abc\"}');",
-            )
-            .unwrap();
-        }
-        let before = source_signature(&path);
-        let value = query_value(&path, "SELECT value FROM ItemTable WHERE key = 'k'").unwrap();
-        assert_eq!(value.as_deref(), Some("{\"apiKey\":\"abc\"}"));
-        assert!(
-            query_value(&path, "SELECT value FROM ItemTable WHERE key = 'nope'")
-                .unwrap()
-                .is_none()
-        );
-        assert!(query_value(&path, "SELECT value FROM Missing").is_err());
-        assert!(
-            query_value_tolerating_missing_table(&path, "SELECT value FROM Missing")
-                .unwrap()
-                .is_none()
-        );
-        std::thread::sleep(Duration::from_millis(5));
-        Connection::open(&path)
-            .unwrap()
-            .execute("INSERT INTO ItemTable VALUES ('x', 'y')", [])
-            .unwrap();
-        assert_ne!(before, source_signature(&path));
-    }
-
-    #[test]
-    fn a_pause_between_rows_does_not_use_up_the_query_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("paused.sqlite");
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("CREATE TABLE t (v INTEGER);")
-            .unwrap();
-        let limit = Duration::from_secs(1);
-        let rows_after_a_pause = |pause: fn(Duration)| -> rusqlite::Result<()> {
-            let conn = open_read_only_within(&path, limit).unwrap().unwrap();
-            let mut statement = conn
-                .prepare("WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n LIMIT 5000) SELECT v FROM n")
-                .unwrap();
-            let mut rows = statement.query([]).unwrap();
-            rows.next().unwrap();
-            pause(limit + Duration::from_millis(100));
-            while rows.next()?.is_some() {}
-            Ok(())
-        };
-        assert!(rows_after_a_pause(crate::cpu_budget::pause_for_test).is_ok());
-        // Time the scan spent on anything else still counts.
-        assert!(rows_after_a_pause(std::thread::sleep).is_err());
-    }
-
-    #[test]
-    fn a_caller_budget_bounds_long_queries_and_is_clamped() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("big.sqlite");
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("CREATE TABLE t (v INTEGER);")
-            .unwrap();
-        // A zero budget clamps to the floor instead of failing every query outright.
-        assert_eq!(
-            query_text_within(&path, "SELECT 42", false, Duration::ZERO)
-                .unwrap()
-                .as_deref(),
-            Some("42")
-        );
-        // A runaway query stops at its budget rather than running unbounded.
-        let started = Instant::now();
-        let runaway = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
-        assert!(query_text_within(&path, runaway, false, Duration::from_millis(300)).is_err());
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "budget ignored: {:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn reads_current_wal_rows_from_a_path_with_spaces() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("database with spaces.sqlite");
-        let writer = Connection::open(&path).unwrap();
-        writer
-            .execute_batch(
-                "PRAGMA journal_mode = WAL;
-             PRAGMA wal_autocheckpoint = 0;
-             CREATE TABLE usage (name TEXT);
-             INSERT INTO usage VALUES ('in the WAL');",
-            )
-            .unwrap();
-        assert_eq!(
-            query_text(&path, "SELECT name FROM usage", false)
-                .unwrap()
-                .as_deref(),
-            Some("in the WAL")
-        );
-    }
-
-    #[test]
-    fn recovers_sidecarless_wal_database_without_touching_source_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sidecarless #1%.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "PRAGMA journal_mode = WAL;
-                 CREATE TABLE items (name TEXT);
-                 INSERT INTO items VALUES ('ok');
-                 PRAGMA wal_checkpoint(TRUNCATE);",
-            )
-            .unwrap();
-        }
-        // Simulate an unlinked -wal/-shm pair on a WAL-mode database.
-        let _ = std::fs::remove_file(with_suffix(&path, "-wal"));
-        let _ = std::fs::remove_file(with_suffix(&path, "-shm"));
-        assert!(!with_suffix(&path, "-wal").exists());
-
-        assert_eq!(
-            query_text(&path, "SELECT name FROM items", false)
-                .unwrap()
-                .as_deref(),
-            Some("ok")
-        );
-        assert!(!with_suffix(&path, "-wal").exists());
-        assert!(!with_suffix(&path, "-shm").exists());
-
-        let count: i64 = with_recovered_sidecarless_database(&path, |conn| {
-            Ok(conn.query_row("SELECT count(*) FROM items", [], |r| r.get(0))?)
-        })
-        .unwrap();
-        assert_eq!(count, 1);
-        assert!(
-            !with_suffix(&path, "-wal").exists(),
-            "recovery must never create sidecars"
-        );
-        assert!(
-            !with_suffix(&path, "-shm").exists(),
-            "recovery must never create sidecars"
-        );
-    }
-}
+#[path = "sqlite_tests.rs"]
+mod tests;

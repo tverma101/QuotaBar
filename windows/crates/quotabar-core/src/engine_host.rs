@@ -39,15 +39,21 @@ impl Host for EngineHost {
             return SecureReadOutcome::InteractionRequired;
         }
         let account = account_name(&request.account);
-        read_outcome(read_platform_keyring_password(&request.service, account.as_deref()))
+        read_outcome(read_platform_keyring_password(
+            &request.service,
+            account.as_deref(),
+        ))
     }
 
     fn secure_write(&self, request: &SecureWriteRequest) -> SecureWriteOutcome {
         if google_blocked(&request.provider) {
-            return SecureWriteOutcome::Failed { message: google_terms::BLOCKED_MESSAGE.into() };
+            return SecureWriteOutcome::Failed {
+                message: google_terms::BLOCKED_MESSAGE.into(),
+            };
         }
         let account = account_name(&request.account);
-        match write_platform_keyring_password(&request.service, account.as_deref(), &request.value) {
+        match write_platform_keyring_password(&request.service, account.as_deref(), &request.value)
+        {
             Ok(()) => SecureWriteOutcome::Written,
             Err(message) => SecureWriteOutcome::Failed { message },
         }
@@ -55,10 +61,15 @@ impl Host for EngineHost {
 
     fn secure_delete(&self, request: &SecureDeleteRequest) -> SecureDeleteOutcome {
         if google_blocked(&request.provider) {
-            return SecureDeleteOutcome::Failed { message: google_terms::BLOCKED_MESSAGE.into() };
+            return SecureDeleteOutcome::Failed {
+                message: google_terms::BLOCKED_MESSAGE.into(),
+            };
         }
         let account = account_name(&request.account);
-        delete_outcome(delete_platform_keyring_password(&request.service, account.as_deref()))
+        delete_outcome(delete_platform_keyring_password(
+            &request.service,
+            account.as_deref(),
+        ))
     }
 
     fn env_var(&self, name: &str) -> Option<String> {
@@ -81,15 +92,23 @@ fn engine_level(filter: LevelFilter) -> LogLevel {
 }
 
 /// A value set for this process wins over a folder saved in Windows Settings after sign-in.
-fn env_value(process: Option<String>, persisted: impl FnOnce() -> Option<String>) -> Option<String> {
-    process.filter(|value| !value.trim().is_empty()).or_else(persisted)
+fn env_value(
+    process: Option<String>,
+    persisted: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    process
+        .filter(|value| !value.trim().is_empty())
+        .or_else(persisted)
 }
 
 /// The plugin host refuses the same logins, so moving a provider here cannot open them.
 fn google_blocked(provider: &str) -> bool {
     let blocked = google_terms::blocks(google_terms::is_antigravity_plugin(provider));
     if blocked {
-        log::warn!("[auth:{provider}] refused saved login: {}", google_terms::BLOCKED_MESSAGE);
+        log::warn!(
+            "[auth:{provider}] refused saved login: {}",
+            google_terms::BLOCKED_MESSAGE
+        );
     }
     blocked
 }
@@ -106,7 +125,9 @@ fn read_outcome(result: Result<String, KeyringError>) -> SecureReadOutcome {
     match result {
         Ok(value) => SecureReadOutcome::Found { value },
         Err(error) if error.missing => SecureReadOutcome::NotFound,
-        Err(error) => SecureReadOutcome::Failed { message: error.message },
+        Err(error) => SecureReadOutcome::Failed {
+            message: error.message,
+        },
     }
 }
 
@@ -114,7 +135,9 @@ fn delete_outcome(result: Result<(), KeyringError>) -> SecureDeleteOutcome {
     match result {
         Ok(()) => SecureDeleteOutcome::Deleted,
         Err(error) if error.missing => SecureDeleteOutcome::NotFound,
-        Err(error) => SecureDeleteOutcome::Failed { message: error.message },
+        Err(error) => SecureDeleteOutcome::Failed {
+            message: error.message,
+        },
     }
 }
 
@@ -123,22 +146,40 @@ mod tests {
     use super::*;
 
     fn failure(missing: bool) -> KeyringError {
-        KeyringError { missing, message: "store locked".into() }
+        KeyringError {
+            missing,
+            message: "store locked".into(),
+        }
     }
 
     #[test]
     fn a_missing_login_is_not_reported_as_a_failed_store() {
-        assert_eq!(read_outcome(Ok("value".into())), SecureReadOutcome::Found { value: "value".into() });
-        assert_eq!(read_outcome(Err(failure(true))), SecureReadOutcome::NotFound);
+        assert_eq!(
+            read_outcome(Ok("value".into())),
+            SecureReadOutcome::Found {
+                value: "value".into()
+            }
+        );
+        assert_eq!(
+            read_outcome(Err(failure(true))),
+            SecureReadOutcome::NotFound
+        );
         assert_eq!(
             read_outcome(Err(failure(false))),
-            SecureReadOutcome::Failed { message: "store locked".into() }
+            SecureReadOutcome::Failed {
+                message: "store locked".into()
+            }
         );
         assert_eq!(delete_outcome(Ok(())), SecureDeleteOutcome::Deleted);
-        assert_eq!(delete_outcome(Err(failure(true))), SecureDeleteOutcome::NotFound);
+        assert_eq!(
+            delete_outcome(Err(failure(true))),
+            SecureDeleteOutcome::NotFound
+        );
         assert_eq!(
             delete_outcome(Err(failure(false))),
-            SecureDeleteOutcome::Failed { message: "store locked".into() }
+            SecureDeleteOutcome::Failed {
+                message: "store locked".into()
+            }
         );
     }
 
@@ -153,14 +194,23 @@ mod tests {
             provider: "antigravity".into(),
             value: "value".into(),
         };
-        assert!(matches!(EngineHost.secure_write(&write), SecureWriteOutcome::Failed { .. }));
+        assert!(matches!(
+            EngineHost.secure_write(&write),
+            SecureWriteOutcome::Failed { .. }
+        ));
     }
 
     #[test]
     fn process_values_win_over_saved_folders() {
         let saved = || Some("saved".to_string());
-        assert_eq!(env_value(Some("process".into()), saved).as_deref(), Some("process"));
-        assert_eq!(env_value(Some("  ".into()), saved).as_deref(), Some("saved"));
+        assert_eq!(
+            env_value(Some("process".into()), saved).as_deref(),
+            Some("process")
+        );
+        assert_eq!(
+            env_value(Some("  ".into()), saved).as_deref(),
+            Some("saved")
+        );
         assert_eq!(env_value(None, saved).as_deref(), Some("saved"));
         assert_eq!(env_value(None, || None), None);
     }
@@ -183,7 +233,10 @@ mod tests {
     #[test]
     fn credential_manager_round_trip() {
         let service = format!("QuotaBar Engine Test {}", std::process::id());
-        for account in [SecureAccount::Named("Jane Doe".into()), SecureAccount::CurrentUser] {
+        for account in [
+            SecureAccount::Named("Jane Doe".into()),
+            SecureAccount::CurrentUser,
+        ] {
             let read = SecureReadRequest::silent(&service, account.clone(), "test");
             let write = SecureWriteRequest {
                 service: service.clone(),
@@ -191,14 +244,29 @@ mod tests {
                 provider: "test".into(),
                 value: "fixture-value".into(),
             };
-            let delete = SecureDeleteRequest { service: service.clone(), account, provider: "test".into() };
+            let delete = SecureDeleteRequest {
+                service: service.clone(),
+                account,
+                provider: "test".into(),
+            };
             assert_eq!(EngineHost.secure_read(&read), SecureReadOutcome::NotFound);
             assert_eq!(EngineHost.secure_write(&write), SecureWriteOutcome::Written);
             let found = EngineHost.secure_read(&read);
-            assert_eq!(EngineHost.secure_delete(&delete), SecureDeleteOutcome::Deleted);
-            assert_eq!(found, SecureReadOutcome::Found { value: "fixture-value".into() });
+            assert_eq!(
+                EngineHost.secure_delete(&delete),
+                SecureDeleteOutcome::Deleted
+            );
+            assert_eq!(
+                found,
+                SecureReadOutcome::Found {
+                    value: "fixture-value".into()
+                }
+            );
             assert_eq!(EngineHost.secure_read(&read), SecureReadOutcome::NotFound);
-            assert_eq!(EngineHost.secure_delete(&delete), SecureDeleteOutcome::NotFound);
+            assert_eq!(
+                EngineHost.secure_delete(&delete),
+                SecureDeleteOutcome::NotFound
+            );
         }
     }
 }

@@ -13,8 +13,8 @@ use quotabar_engine::Engine;
 use quotabar_engine::accounting::format_count_row;
 use quotabar_engine::context::{CancelToken, RefreshContext, Scope};
 use quotabar_engine::model::{
-    self, ErrorCategory, MetricChartPoint, MetricKind, MetricValue, ModelUsageBreakdown,
-    ProviderSnapshot, Timestamp,
+    self, MetricChartPoint, MetricKind, MetricValue, ModelUsageBreakdown, ProviderSnapshot,
+    Timestamp,
 };
 use quotabar_engine::paths::{self, Paths};
 use std::collections::HashMap;
@@ -59,53 +59,85 @@ fn selects(setting: &str, provider_id: &str) -> bool {
 }
 
 fn requested(setting: &str) -> impl Iterator<Item = &str> {
-    setting.split(',').map(str::trim).filter(|id| !id.is_empty())
+    setting
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
 }
 
 /// One engine refresh. `None` when the engine doesn't have the provider.
-pub fn refresh(provider_id: &str, instance_id: &str, ctx: RefreshContext) -> Option<ProviderSnapshot> {
-    let request = InFlight::start(instance_id);
+pub fn refresh(
+    provider_id: &str,
+    instance_id: &str,
+    ctx: RefreshContext,
+) -> Option<ProviderSnapshot> {
+    let request = InFlight::start(instance_id, &ctx.cancel);
     Engine::global().refresh(provider_id, ctx, Some(request.id))
 }
 
 /// Stops the engine refresh running for this account. Returns whether there was one.
 pub fn cancel(instance_id: &str) -> bool {
-    let Some(id) = in_flight().get(instance_id).copied() else { return false };
-    Engine::global().cancel(id);
+    let Some(token) = in_flight()
+        .get(instance_id)
+        .map(|request| request.cancel.clone())
+    else {
+        return false;
+    };
+    token.cancel();
     true
 }
 
-/// Request IDs are never reused: the engine remembers a cancel that arrives after its refresh ended.
+/// Keep the caller's token so a late cancel cannot leave an unused engine registry entry.
+struct RunningRequest {
+    id: u64,
+    cancel: CancelToken,
+}
+
 struct InFlight {
     instance_id: String,
     id: u64,
 }
 
-fn in_flight() -> MutexGuard<'static, HashMap<String, u64>> {
-    static RUNNING: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
-    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+fn in_flight() -> MutexGuard<'static, HashMap<String, RunningRequest>> {
+    static RUNNING: LazyLock<Mutex<HashMap<String, RunningRequest>>> =
+        LazyLock::new(Mutex::default);
+    RUNNING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl InFlight {
-    fn start(instance_id: &str) -> Self {
+    fn start(instance_id: &str, cancel: &CancelToken) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        in_flight().insert(instance_id.to_string(), id);
-        Self { instance_id: instance_id.to_string(), id }
+        in_flight().insert(
+            instance_id.to_string(),
+            RunningRequest {
+                id,
+                cancel: cancel.clone(),
+            },
+        );
+        Self {
+            instance_id: instance_id.to_string(),
+            id,
+        }
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         let mut running = in_flight();
-        if running.get(&self.instance_id) == Some(&self.id) {
+        if running
+            .get(&self.instance_id)
+            .is_some_and(|request| request.id == self.id)
+        {
             running.remove(&self.instance_id);
         }
     }
 }
 
-/// The engine's side of a probe. Usage History keeps the larger count for a day and the engine also
-/// adds reasoning tokens, so daily rows aren't saved until both count the same (#346).
+/// The engine's side of a probe. The Windows history-persistence adapter is added separately
+/// during provider cutover (#346); the opt-in does not persist daily rows yet.
 pub(crate) fn probe(
     plugin: &LoadedPlugin,
     instance_id: &str,
@@ -126,7 +158,9 @@ pub(crate) fn probe(
     let Some(snapshot) = refresh(&plugin.manifest.id, instance_id, ctx) else {
         return failed(format!("{name} isn't available in the shared engine."));
     };
-    if snapshot.error_category == Some(ErrorCategory::Cancelled) && Instant::now() >= deadline {
+    // A provider can finish its final operation as its deadline expires. Never publish that
+    // result as success, even if it has not classified the cancellation itself.
+    if Instant::now() >= deadline {
         return failed(format!("probe timed out after {}s", timeout.as_secs()));
     }
     plugin_output(snapshot, instance_id, display_name, &plugin.icon_data_url)
@@ -142,7 +176,10 @@ pub fn plugin_output(
     display_name: &str,
     icon_url: &str,
 ) -> PluginOutput {
-    let warnings: Vec<String> = [snapshot.warning, snapshot.history_warning].into_iter().flatten().collect();
+    let warnings: Vec<String> = [snapshot.warning, snapshot.history_warning]
+        .into_iter()
+        .flatten()
+        .collect();
     PluginOutput {
         provider_id: instance_id.to_string(),
         display_name: display_name.to_string(),
@@ -155,7 +192,12 @@ pub fn plugin_output(
 
 fn metric_line(line: model::MetricLine) -> MetricLine {
     match line {
-        model::MetricLine::Text { label, value, color_hex, subtitle } => MetricLine::Text {
+        model::MetricLine::Text {
+            label,
+            value,
+            color_hex,
+            subtitle,
+        } => MetricLine::Text {
             label,
             value,
             color: color_hex,
@@ -166,11 +208,22 @@ fn metric_line(line: model::MetricLine) -> MetricLine {
             expiry_tooltip: None,
             reset_credit_expiries: None,
         },
-        model::MetricLine::Values { label, values, color_hex, expiries_at, model_breakdown, .. } => {
+        model::MetricLine::Values {
+            label,
+            values,
+            color_hex,
+            expiries_at,
+            model_breakdown,
+            ..
+        } => {
             let expiries: Vec<String> = expiries_at.into_iter().filter_map(iso_time).collect();
             MetricLine::Text {
                 label,
-                value: values.iter().map(value_text).collect::<Vec<_>>().join(" · "),
+                value: values
+                    .iter()
+                    .map(value_text)
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 color: color_hex,
                 subtitle: None,
                 usage: usage_measurement(&values),
@@ -180,7 +233,16 @@ fn metric_line(line: model::MetricLine) -> MetricLine {
                 reset_credit_expiries: (!expiries.is_empty()).then_some(expiries),
             }
         }
-        model::MetricLine::Progress { label, used, limit, format, resets_at, period_duration_ms, color_hex, .. } => {
+        model::MetricLine::Progress {
+            label,
+            used,
+            limit,
+            format,
+            resets_at,
+            period_duration_ms,
+            color_hex,
+            ..
+        } => {
             MetricLine::Progress {
                 label,
                 used,
@@ -189,9 +251,8 @@ fn metric_line(line: model::MetricLine) -> MetricLine {
                     model::ProgressFormat::Percent => ProgressFormat::Percent,
                     model::ProgressFormat::Dollars => ProgressFormat::Dollars,
                     // Plugin meters know only US dollars, so name any other currency as the unit.
-                    model::ProgressFormat::Currency(suffix) | model::ProgressFormat::Count(suffix) => {
-                        ProgressFormat::Count { suffix }
-                    }
+                    model::ProgressFormat::Currency(suffix)
+                    | model::ProgressFormat::Count(suffix) => ProgressFormat::Count { suffix },
                 },
                 resets_at: resets_at.and_then(iso_time),
                 period_duration_ms: period_duration_ms.and_then(|ms| u64::try_from(ms).ok()),
@@ -199,10 +260,22 @@ fn metric_line(line: model::MetricLine) -> MetricLine {
                 session_start_signal: None,
             }
         }
-        model::MetricLine::Badge { label, text, color_hex, subtitle } => {
-            MetricLine::Badge { label, text, color: color_hex, subtitle }
-        }
-        model::MetricLine::Chart { label, points, note } => MetricLine::BarChart {
+        model::MetricLine::Badge {
+            label,
+            text,
+            color_hex,
+            subtitle,
+        } => MetricLine::Badge {
+            label,
+            text,
+            color: color_hex,
+            subtitle,
+        },
+        model::MetricLine::Chart {
+            label,
+            points,
+            note,
+        } => MetricLine::BarChart {
             label,
             points: points.into_iter().map(chart_point).collect(),
             note,
@@ -235,10 +308,12 @@ fn value_text(value: &MetricValue) -> String {
 
 /// The exact amounts behind a spend row's rounded text, for Total Spend.
 fn usage_measurement(values: &[MetricValue]) -> Option<UsageMeasurement> {
-    let tokens = values
+    let tokens = values.iter().find(|value| {
+        value.kind == MetricKind::Count && value.label.as_deref() == Some("tokens")
+    })?;
+    let cost = values
         .iter()
-        .find(|value| value.kind == MetricKind::Count && value.label.as_deref() == Some("tokens"))?;
-    let cost = values.iter().find(|value| value.kind == MetricKind::Dollars && value.currency_code.is_none());
+        .find(|value| value.kind == MetricKind::Dollars && value.currency_code.is_none());
     Some(UsageMeasurement {
         tokens: tokens.number as u64,
         cost_usd: cost.map(|cost| cost.number),
@@ -258,7 +333,11 @@ fn model_rows(breakdown: ModelUsageBreakdown) -> Option<Vec<ModelSpendBreakdown>
             tokens: u64::try_from(entry.total_tokens).unwrap_or(0),
             cost_usd: entry.cost_usd,
             cost_incomplete: entry.has_incomplete_cost(),
-            percent: if total > 0.0 { (entry.total_tokens as f64 / total * 1000.0).round() / 10.0 } else { 0.0 },
+            percent: if total > 0.0 {
+                (entry.total_tokens as f64 / total * 1000.0).round() / 10.0
+            } else {
+                0.0
+            },
             model: entry.model,
         })
         .collect();
@@ -267,7 +346,14 @@ fn model_rows(breakdown: ModelUsageBreakdown) -> Option<Vec<ModelSpendBreakdown>
 
 fn chart_point(point: MetricChartPoint) -> BarChartPoint {
     let cost = point.cost_usd.filter(|cost| *cost > 0.0).map(|cost| {
-        format!("{}${cost:.2}", if point.cost_is_lower_bound == Some(true) { "≥" } else { "" })
+        format!(
+            "{}${cost:.2}",
+            if point.cost_is_lower_bound == Some(true) {
+                "≥"
+            } else {
+                ""
+            }
+        )
     });
     let parts: Vec<String> = cost.into_iter().chain(point.value_label).collect();
     BarChartPoint {

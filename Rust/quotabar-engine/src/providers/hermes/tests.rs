@@ -96,7 +96,8 @@ fn real_db_periods_daily_opencode_exclusion_and_missing_table_fallback() {
         .iter()
         .find(|p| p.period == HermesPeriod::Today)
         .unwrap();
-    assert_eq!(today.counts.total(), 9250);
+    assert_eq!(today.counts.reasoning, 50);
+    assert_eq!(today.counts.total(), 9200);
     assert!((today.cost_usd.unwrap() - 0.42).abs() < 1e-4);
     assert_eq!(today.api_call_count, 12);
     let models = &scan.model_usage_by_period[&HermesPeriod::Today];
@@ -104,9 +105,13 @@ fn real_db_periods_daily_opencode_exclusion_and_missing_table_fallback() {
         models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(),
         ["kimi/kimi-k2.7", "deepseek/deepseek-v4-flash"]
     );
+    assert_eq!(
+        models.iter().map(|m| m.tokens).collect::<Vec<_>>(),
+        [9200, 400]
+    );
     let mut daily_toks: Vec<i64> = scan.daily.daily.iter().map(|d| d.total_tokens).collect();
     daily_toks.sort();
-    assert_eq!(daily_toks, [9250, 9900]);
+    assert_eq!(daily_toks, [9200, 9900]);
 
     // Fallback when session_model_usage table absent + future timestamp check
     let db2 = dir.path().join("no_model_table.db");

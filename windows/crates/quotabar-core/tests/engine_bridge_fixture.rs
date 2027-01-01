@@ -2,8 +2,12 @@
 //! This file is its own process, so it can set the opt-in and the engine's paths.
 
 use quotabar_core::engine_bridge;
-use quotabar_core::plugin_engine::manifest::{LoadedPlugin, load_plugins_from_dir, load_single_plugin};
-use quotabar_core::plugin_engine::runtime::{MetricLine, PluginOutput, run_probe, run_probe_with_account};
+use quotabar_core::plugin_engine::manifest::{
+    LoadedPlugin, load_plugins_from_dir, load_single_plugin,
+};
+use quotabar_core::plugin_engine::runtime::{
+    MetricLine, PluginOutput, run_probe, run_probe_with_account, run_probe_with_deferred_usage,
+};
 use quotabar_core::provider_accounts::ProviderAccountContext;
 use quotabar_engine::context::{RefreshContext, Scope};
 use serde_json::Value;
@@ -23,7 +27,9 @@ impl log::Log for CaptureLog {
         true
     }
     fn log(&self, record: &log::Record) {
-        LOGS.lock().unwrap().push(format!("{} {}", record.level(), record.args()));
+        LOGS.lock()
+            .unwrap()
+            .push(format!("{} {}", record.level(), record.args()));
     }
     fn flush(&self) {}
 }
@@ -51,13 +57,16 @@ fn hermes_home() -> tempfile::TempDir {
 }
 
 fn repo(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(path)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join(path)
 }
 
 /// The bundled plugin with a script that fails, so a passing test shows that the script didn't run.
 fn plugin(id: &str) -> LoadedPlugin {
     let mut plugin = load_single_plugin(&repo("windows/plugins").join(id)).unwrap();
-    plugin.entry_script = r#"globalThis.__openusage_plugin = { probe: () => { throw "the plugin ran" } }"#.into();
+    plugin.entry_script =
+        r#"globalThis.__openusage_plugin = { probe: () => { throw "the plugin ran" } }"#.into();
     plugin
 }
 
@@ -74,10 +83,16 @@ fn hermes_history_matches_the_checked_output() {
     app_data();
     let home = hermes_home();
     let database = rusqlite::Connection::open(home.path().join("state.db")).unwrap();
-    database.execute_batch(include_str!("../../../../fixtures/providers/hermes/state.sql")).unwrap();
+    database
+        .execute_batch(include_str!(
+            "../../../../fixtures/providers/hermes/state.sql"
+        ))
+        .unwrap();
     drop(database);
-    let expected: Value =
-        serde_json::from_str(include_str!("../../../../fixtures/providers/hermes/expected.json")).unwrap();
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/providers/hermes/expected.json"
+    ))
+    .unwrap();
 
     for _ in 0..2 {
         let mut ctx = RefreshContext::new(Scope::Full);
@@ -85,7 +100,77 @@ fn hermes_history_matches_the_checked_output() {
         let snapshot = engine_bridge::refresh("hermes", "hermes", ctx).unwrap();
         let output = engine_bridge::plugin_output(snapshot, "hermes", "Hermes", "icon.svg");
         let actual = serde_json::to_value(output).unwrap();
-        assert!(actual == expected, "{}", serde_json::to_string_pretty(&actual).unwrap());
+        assert!(
+            actual == expected,
+            "{}",
+            serde_json::to_string_pretty(&actual).unwrap()
+        );
+    }
+}
+
+#[test]
+#[serial]
+fn shared_and_legacy_hermes_report_the_same_daily_tokens_and_costs() {
+    let app_data = app_data();
+    let home = hermes_home();
+    let database = rusqlite::Connection::open(home.path().join("state.db")).unwrap();
+    database
+        .execute_batch(include_str!(
+            "../../../../fixtures/providers/hermes/state.sql"
+        ))
+        .unwrap();
+    drop(database);
+    let mut ctx = RefreshContext::new(Scope::Full);
+    ctx.now = NOW;
+    let snapshot = engine_bridge::refresh("hermes", "hermes", ctx).unwrap();
+    assert!(snapshot.error_category.is_none());
+    let history = snapshot.usage_history.unwrap();
+
+    let mut legacy = load_single_plugin(&repo("windows/plugins/hermes")).unwrap();
+    let original = legacy.entry_script.clone();
+    legacy.entry_script = original.replace("ctx.nowIso || Date.now()", "\"2026-07-15T11:30:00Z\"");
+    assert_ne!(
+        legacy.entry_script, original,
+        "the legacy clock must be frozen"
+    );
+    // All tests in this process are serial. Restore the opt-in even if the comparison fails.
+    struct RestoreSetting(String);
+    impl Drop for RestoreSetting {
+        fn drop(&mut self) {
+            unsafe { std::env::set_var(engine_bridge::PROVIDERS_ENV, &self.0) };
+        }
+    }
+    let _restore = RestoreSetting(std::env::var(engine_bridge::PROVIDERS_ENV).unwrap());
+    unsafe { std::env::remove_var(engine_bridge::PROVIDERS_ENV) };
+    let account = ProviderAccountContext {
+        instance_id: "hermes".into(),
+        base_provider_id: "hermes".into(),
+        label: String::new(),
+        credential: None,
+        codex_home: None,
+        store_path: None,
+    };
+    let (output, payloads) = run_probe_with_deferred_usage(&legacy, &app_data, "test", account);
+    assert!(
+        quotabar_core::limits_export::probe_error_message(&output).is_none(),
+        "{output:?}"
+    );
+    assert_eq!(payloads.len(), 1);
+    let payload: Value = serde_json::from_str(&payloads[0]).unwrap();
+    let legacy_days = payload["daily"].as_array().unwrap();
+    assert_eq!(legacy_days.len(), history.series.daily.len());
+    for day in history.series.daily {
+        let legacy = legacy_days
+            .iter()
+            .find(|row| row["date"] == day.date)
+            .unwrap();
+        assert_eq!(
+            legacy["totalTokens"].as_i64(),
+            Some(day.total_tokens),
+            "{}",
+            day.date
+        );
+        assert_eq!(legacy["totalCost"].as_f64(), day.cost_usd, "{}", day.date);
     }
 }
 
@@ -97,21 +182,42 @@ fn a_probe_uses_the_engine_and_never_the_plugin() {
     let hermes = plugin("hermes");
 
     let missing = run_probe(&hermes, &app_data, "test");
-    assert_eq!(error(&missing), quotabar_engine::providers::hermes::NOT_DETECTED_MSG);
-    assert_eq!((missing.provider_id.as_str(), missing.display_name.as_str()), ("hermes", "Hermes"));
+    assert_eq!(
+        error(&missing),
+        quotabar_engine::providers::hermes::NOT_DETECTED_MSG
+    );
+    assert_eq!(
+        (missing.provider_id.as_str(), missing.display_name.as_str()),
+        ("hermes", "Hermes")
+    );
     assert_eq!(missing.icon_url, hermes.icon_data_url);
 
     std::fs::write(home.path().join("state.db"), "not a database".repeat(100)).unwrap();
     let corrupt = run_probe(&hermes, &app_data, "test");
-    assert_eq!(error(&corrupt), quotabar_engine::providers::hermes::DATABASE_UNREADABLE_MSG);
+    assert_eq!(
+        error(&corrupt),
+        quotabar_engine::providers::hermes::DATABASE_UNREADABLE_MSG
+    );
 
     // Cursor is in the setting too, but the engine doesn't refresh it on Windows yet.
-    assert_eq!(error(&run_probe(&plugin("cursor"), &app_data, "test")), "the plugin ran");
+    assert_eq!(
+        error(&run_probe(&plugin("cursor"), &app_data, "test")),
+        "the plugin ran"
+    );
 
     let logs = LOGS.lock().unwrap().join("\n");
-    assert!(logs.contains("INFO [engine] hermes refreshes in the shared engine"), "{logs}");
-    assert!(logs.contains("WARN [engine] QUOTABAR_ENGINE_PROVIDERS names cursor"), "{logs}");
-    assert!(logs.contains("ERROR [hermes] database unreadable"), "{logs}");
+    assert!(
+        logs.contains("INFO [engine] hermes refreshes in the shared engine"),
+        "{logs}"
+    );
+    assert!(
+        logs.contains("WARN [engine] QUOTABAR_ENGINE_PROVIDERS names cursor"),
+        "{logs}"
+    );
+    assert!(
+        logs.contains("ERROR [hermes] database unreadable"),
+        "{logs}"
+    );
     assert!(!logs.contains(&*home.path().to_string_lossy()), "{logs}");
 }
 
@@ -141,13 +247,27 @@ fn an_engine_provider_loads_without_a_script() {
         let target = plugins.path().join(id);
         std::fs::create_dir(&target).unwrap();
         for file in ["plugin.json", "icon.svg"] {
-            std::fs::copy(repo("windows/plugins").join(id).join(file), target.join(file)).unwrap();
+            std::fs::copy(
+                repo("windows/plugins").join(id).join(file),
+                target.join(file),
+            )
+            .unwrap();
         }
     }
     let loaded = load_plugins_from_dir(plugins.path());
-    assert_eq!(loaded.iter().map(|plugin| plugin.manifest.id.as_str()).collect::<Vec<_>>(), ["hermes"]);
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|plugin| plugin.manifest.id.as_str())
+            .collect::<Vec<_>>(),
+        ["hermes"]
+    );
     assert_eq!(loaded[0].manifest.lines.len(), 4);
-    assert!(loaded[0].icon_data_url.starts_with("data:image/svg+xml;base64,"));
+    assert!(
+        loaded[0]
+            .icon_data_url
+            .starts_with("data:image/svg+xml;base64,")
+    );
 }
 
 #[test]

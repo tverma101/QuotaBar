@@ -137,6 +137,23 @@ fn mask_whole(re: &Regex, input: &str) -> String {
         .into_owned()
 }
 
+/// Mask quoted paths through their closing quote, including profile roots containing spaces.
+/// Shared with the Windows host so both logging boundaries preserve the same privacy guarantee.
+pub fn redact_quoted_absolute_paths(text: &str) -> String {
+    static QUOTED_PATH: OnceLock<Regex> = OnceLock::new();
+    let re = QUOTED_PATH.get_or_init(|| {
+        let prefix =
+            r"(?:/(?:Users|home|opt|private|var|tmp|Applications|mnt)/|[A-Za-z]:[\\/]+|\\\\)";
+        Regex::new(&format!(r#""{prefix}[^"\r\n]*"|'{prefix}[^'\r\n]*'"#))
+            .expect("static quoted path pattern")
+    });
+    re.replace_all(text, |c: &Captures| {
+        let quote = &c[0][..1];
+        format!("{quote}[PATH]{quote}")
+    })
+    .into_owned()
+}
+
 fn redact_params(params: &str) -> String {
     params
         .split('&')
@@ -211,7 +228,9 @@ pub fn redact_body(body: &str) -> String {
             .into_owned();
     }
     result = mask_whole(&p.email, &result);
-    p.path.replace_all(&result, "[PATH]").into_owned()
+    p.path
+        .replace_all(&redact_quoted_absolute_paths(&result), "[PATH]")
+        .into_owned()
 }
 
 /// Redacted, UTF-8-safe preview of at most `limit` bytes with the original byte count appended.
@@ -247,7 +266,9 @@ pub fn redact_log_message(message: &str) -> String {
             format!("{}{}", &c[1], redact_value(&c[2]))
         })
         .into_owned();
-    p.path.replace_all(&result, "[PATH]").into_owned()
+    p.path
+        .replace_all(&redact_quoted_absolute_paths(&result), "[PATH]")
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -318,5 +339,24 @@ mod tests {
                 "open [PATH] failed"
             );
         }
+    }
+
+    #[test]
+    fn redacts_quoted_profile_roots_and_paths_with_spaces() {
+        for path in [
+            r"C:\Users\Jane Doe",
+            r"C:\\Users\\Jane Doe",
+            "c:/users/Jane Doe",
+            "/Users/Jane Doe",
+            "/home/Jane Doe",
+            "/Users/Jane O'Neil/My Documents/state.db",
+        ] {
+            let text = format!("open \"{path}\" failed");
+            assert_eq!(redact_log_message(&text), "open \"[PATH]\" failed");
+            assert_eq!(redact_body(&text), "open \"[PATH]\" failed");
+        }
+        let text = "open '/Users/Jane Doe' failed";
+        assert_eq!(redact_log_message(text), "open '[PATH]' failed");
+        assert_eq!(redact_body(text), "open '[PATH]' failed");
     }
 }

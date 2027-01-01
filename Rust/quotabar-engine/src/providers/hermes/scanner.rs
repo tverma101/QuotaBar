@@ -3,11 +3,10 @@
 use super::mapper::{
     HermesModelUsage, HermesPeriod, HermesPeriodUsage, HermesTokenCounts, HermesUsageScan,
 };
+pub use super::paths::{default_state_db_path, state_db_path_for};
 use crate::accounting::{DayZone, UsageHistoryWindow};
 use crate::context::CancelToken;
-use crate::host;
 use crate::model::{DailyUsageEntry, DailyUsageSeries, Timestamp};
-use crate::paths;
 use crate::scan::incremental::FUTURE_TOLERANCE_SECONDS;
 use crate::sqlite::{self, SourceSignature};
 use chrono::{Datelike, Days, FixedOffset, Local, LocalResult, NaiveDate, TimeZone, Utc};
@@ -90,7 +89,7 @@ impl HermesUsageScanner {
         }
 
         let max_ts = now + FUTURE_TOLERANCE_SECONDS;
-        let has_model_table = query(&path, model_table_probe_sql())?.is_some();
+        let has_model_table = query(&path, model_table_probe_sql(), cancel)?.is_some();
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
@@ -102,9 +101,10 @@ impl HermesUsageScanner {
             if cancel.is_cancelled() {
                 return Err(HermesScanError::Cancelled);
             }
-            let sum_json = query(&path, &period_sql(start, Some(max_ts)))?.ok_or_else(|| {
-                HermesScanError::DatabaseUnreadable("period query returned no result".into())
-            })?;
+            let sum_json =
+                query(&path, &period_sql(start, Some(max_ts)), cancel)?.ok_or_else(|| {
+                    HermesScanError::DatabaseUnreadable("period query returned no result".into())
+                })?;
             let parsed_period = parse_period(&sum_json).ok_or_else(|| {
                 HermesScanError::DatabaseUnreadable(
                     "period query returned malformed accounting data".into(),
@@ -120,10 +120,14 @@ impl HermesUsageScanner {
             if cancel.is_cancelled() {
                 return Err(HermesScanError::Cancelled);
             }
-            let models_json = query(&path, &models_sql(start, has_model_table, Some(max_ts)))?
-                .ok_or_else(|| {
-                    HermesScanError::DatabaseUnreadable("model query returned no result".into())
-                })?;
+            let models_json = query(
+                &path,
+                &models_sql(start, has_model_table, Some(max_ts)),
+                cancel,
+            )?
+            .ok_or_else(|| {
+                HermesScanError::DatabaseUnreadable("model query returned no result".into())
+            })?;
             let parsed_models = parse_models(&models_json).ok_or_else(|| {
                 HermesScanError::DatabaseUnreadable(
                     "model query returned malformed accounting data".into(),
@@ -145,9 +149,10 @@ impl HermesUsageScanner {
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
-        let daily_json = query(&path, &daily_sql(cutoff, Some(max_ts)))?.ok_or_else(|| {
-            HermesScanError::DatabaseUnreadable("daily query returned no result".into())
-        })?;
+        let daily_json =
+            query(&path, &daily_sql(cutoff, Some(max_ts)), cancel)?.ok_or_else(|| {
+                HermesScanError::DatabaseUnreadable("daily query returned no result".into())
+            })?;
         let (series, partial_days) = parse_daily(&daily_json).ok_or_else(|| {
             HermesScanError::DatabaseUnreadable(
                 "daily query returned malformed accounting data".into(),
@@ -160,6 +165,9 @@ impl HermesUsageScanner {
             model_usage_by_period,
             partial_days,
         };
+        if cancel.is_cancelled() {
+            return Err(HermesScanError::Cancelled);
+        }
         if let Some(valid_until) = next_midnight(today_date, self.zone) {
             *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedScan {
                 path,
@@ -173,24 +181,12 @@ impl HermesUsageScanner {
     }
 }
 
-pub fn state_db_path_for(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    if let Some(override_dir) = env("HERMES_HOME") {
-        let trimmed = override_dir.trim();
-        if !trimmed.is_empty() {
-            let expanded = super::super::claude::util::expand_home(home, trimmed);
-            return expanded.join("state.db");
-        }
+fn query(path: &Path, sql: &str, cancel: &CancelToken) -> Result<Option<String>, HermesScanError> {
+    let result = sqlite::query_text_cancellable(path, sql, true, cancel);
+    if cancel.is_cancelled() {
+        return Err(HermesScanError::Cancelled);
     }
-    home.join(".hermes/state.db")
-}
-
-pub fn default_state_db_path() -> PathBuf {
-    state_db_path_for(&paths::home(), &host::env_var)
-}
-
-fn query(path: &Path, sql: &str) -> Result<Option<String>, HermesScanError> {
-    sqlite::query_text(path, sql, true)
-        .map_err(|err| HermesScanError::DatabaseUnreadable(err.to_string()))
+    result.map_err(|err| HermesScanError::DatabaseUnreadable(err.to_string()))
 }
 
 fn period_starts(now: Timestamp, zone: DayZone) -> [(HermesPeriod, Timestamp); 3] {
@@ -306,7 +302,8 @@ pub fn daily_sql(cutoff: Timestamp, max_timestamp: Option<Timestamp>) -> String 
 
 fn token_sum_expr(alias: Option<&str>) -> String {
     let p = alias.map_or_else(String::new, |a| format!("{a}."));
-    format!("(COALESCE({p}input_tokens,0) + COALESCE({p}output_tokens,0) + COALESCE({p}cache_read_tokens,0) + COALESCE({p}cache_write_tokens,0) + COALESCE({p}reasoning_tokens,0))")
+    // reasoning_tokens is already included in output_tokens.
+    format!("(COALESCE({p}input_tokens,0) + COALESCE({p}output_tokens,0) + COALESCE({p}cache_read_tokens,0) + COALESCE({p}cache_write_tokens,0))")
 }
 
 fn cost_completeness_expr(tok_expr: &str, cost_expr: &str) -> String {

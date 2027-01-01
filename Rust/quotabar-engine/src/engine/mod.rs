@@ -134,6 +134,13 @@ impl Engine {
         ctx.cancel.background = ctx.paced;
         let started = Instant::now();
         let snapshot = provider.refresh(&ctx);
+        // A provider may finish its last operation just as cancellation arrives. The shared
+        // boundary must not publish its result as a completed refresh.
+        let snapshot = if ctx.is_cancelled() {
+            providers::cancelled_snapshot(provider.info(), &ctx)
+        } else {
+            snapshot
+        };
         self.finish_token(request_id);
         if !ctx.is_cancelled() {
             if let Some(pricing) = crate::pricing::shared_if_initialized() {
@@ -249,6 +256,34 @@ mod tests {
                 display_name: "Slow".into(),
             },
         })]))
+    }
+
+    #[test]
+    fn cancellation_during_the_final_provider_operation_cannot_publish_success() {
+        struct FinishesAfterCancellation(ProviderInfo);
+        impl ProviderRuntime for FinishesAfterCancellation {
+            fn info(&self) -> &ProviderInfo {
+                &self.0
+            }
+            fn has_local_credentials(&self) -> bool {
+                true
+            }
+            fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+                ctx.cancel.cancel();
+                ProviderSnapshot::new(&self.0, Some("partial".into()), vec![], ctx.now)
+            }
+        }
+        let engine = Engine::new(vec![Arc::new(FinishesAfterCancellation(ProviderInfo {
+            id: "finishes".into(),
+            display_name: "Finishes".into(),
+        }))]);
+        let snapshot = engine
+            .refresh("finishes", RefreshContext::new(Scope::Full), Some(1))
+            .unwrap();
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::Cancelled));
+        assert!(snapshot.usage_history.is_none());
+        assert!(snapshot.plan.is_none());
+        assert!(engine.in_flight.lock().unwrap().is_empty());
     }
 
     #[test]

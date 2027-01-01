@@ -38,3 +38,6 @@ VALUES
 INSERT INTO session_model_usage
     (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd)
 SELECT id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd FROM sessions;
+-- Reasoning is included in output_tokens, so these counters must not change the expected totals.
+UPDATE sessions SET reasoning_tokens = 50 WHERE id = 'today';
+UPDATE session_model_usage SET reasoning_tokens = 50 WHERE session_id = 'today';

@@ -2,6 +2,7 @@
 
 pub mod gateway;
 pub mod mapper;
+mod paths;
 pub mod scanner;
 
 #[cfg(test)]

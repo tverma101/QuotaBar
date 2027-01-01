@@ -1,5 +1,5 @@
 use super::*;
-use quotabar_engine::model::{ModelUsageEntry, ProviderInfo};
+use quotabar_engine::model::{ErrorCategory, ModelUsageEntry, ProviderInfo};
 use serde_json::{Value, json};
 
 fn converted(line: model::MetricLine) -> Value {
@@ -7,7 +7,10 @@ fn converted(line: model::MetricLine) -> Value {
 }
 
 fn info() -> ProviderInfo {
-    ProviderInfo { id: "hermes".into(), display_name: "Hermes".into() }
+    ProviderInfo {
+        id: "hermes".into(),
+        display_name: "Hermes".into(),
+    }
 }
 
 fn hermes() -> LoadedPlugin {
@@ -58,8 +61,14 @@ fn meters_keep_their_unit_and_reset_time() {
     for (format, expected) in [
         (Engine::Percent, json!({ "kind": "percent" })),
         (Engine::Dollars, json!({ "kind": "dollars" })),
-        (Engine::Currency("EUR".into()), json!({ "kind": "count", "suffix": "EUR" })),
-        (Engine::Count("credits".into()), json!({ "kind": "count", "suffix": "credits" })),
+        (
+            Engine::Currency("EUR".into()),
+            json!({ "kind": "count", "suffix": "EUR" }),
+        ),
+        (
+            Engine::Count("credits".into()),
+            json!({ "kind": "count", "suffix": "credits" }),
+        ),
     ] {
         assert_eq!(
             converted(model::MetricLine::Progress {
@@ -84,15 +93,37 @@ fn meters_keep_their_unit_and_reset_time() {
 fn values_say_when_an_amount_is_an_estimate_or_too_low() {
     let dollars = MetricValue::new(3.5, MetricKind::Dollars);
     let tokens = MetricValue::new(12_900.0, MetricKind::Count).with_label("tokens");
-    let euros = MetricValue { currency_code: Some("EUR".into()), ..dollars.clone() };
+    let euros = MetricValue {
+        currency_code: Some("EUR".into()),
+        ..dollars.clone()
+    };
     for (value, expected) in [
         (dollars.clone(), "$3.50"),
         (dollars.clone().with_estimated(true), "~$3.50"),
         (euros, "3.50 EUR"),
         (tokens.clone(), "12.9K tokens"),
-        (MetricValue { is_partial: Some(true), ..tokens.clone() }, "~12.9K tokens"),
-        (MetricValue { is_lower_bound: Some(true), estimated: true, ..dollars }, "≥$3.50"),
-        (MetricValue { token_count_saturated: Some(true), ..tokens }, "≥12.9K tokens"),
+        (
+            MetricValue {
+                is_partial: Some(true),
+                ..tokens.clone()
+            },
+            "~12.9K tokens",
+        ),
+        (
+            MetricValue {
+                is_lower_bound: Some(true),
+                estimated: true,
+                ..dollars
+            },
+            "≥$3.50",
+        ),
+        (
+            MetricValue {
+                token_count_saturated: Some(true),
+                ..tokens
+            },
+            "≥12.9K tokens",
+        ),
         (MetricValue::new(42.0, MetricKind::Percent), "42%"),
     ] {
         assert_eq!(value_text(&value), expected);
@@ -122,13 +153,19 @@ fn spend_rows_keep_exact_amounts_models_and_expiries() {
             total_tokens: 9_301,
             token_count_saturated: None,
             total_cost_usd: Some(0.42),
-            models: vec![entry("priced", 9_000, Some(0.42)), entry("unpriced", 301, None)],
+            models: vec![
+                entry("priced", 9_000, Some(0.42)),
+                entry("unpriced", 301, None),
+            ],
             source_note: None,
         }),
     });
     assert_eq!(line["value"], "~$0.42 · 9.3K tokens");
     assert_eq!(line["usage"], json!({ "tokens": 9_301, "costUsd": 0.42 }));
-    assert_eq!(line["resetCreditExpiries"], json!(["2026-07-15T11:30:00.000Z"]));
+    assert_eq!(
+        line["resetCreditExpiries"],
+        json!(["2026-07-15T11:30:00.000Z"])
+    );
     assert_eq!(
         line["modelBreakdown"],
         json!([
@@ -137,7 +174,10 @@ fn spend_rows_keep_exact_amounts_models_and_expiries() {
         ])
     );
 
-    let balance = converted(model::MetricLine::values("Balance", vec![MetricValue::new(5.0, MetricKind::Dollars)]));
+    let balance = converted(model::MetricLine::values(
+        "Balance",
+        vec![MetricValue::new(5.0, MetricKind::Dollars)],
+    ));
     assert!(balance.get("usage").is_none());
     let unpriced = MetricValue::new(10.0, MetricKind::Count).with_label("tokens");
     assert_eq!(
@@ -157,12 +197,33 @@ fn charts_show_the_cost_beside_the_tokens() {
     };
     let line = converted(model::MetricLine::Chart {
         label: "Usage Trend".into(),
-        points: vec![point(None, None), point(Some(0.0), None), point(Some(1.5), None), point(Some(1.5), Some(true))],
+        points: vec![
+            point(None, None),
+            point(Some(0.0), None),
+            point(Some(1.5), None),
+            point(Some(1.5), Some(true)),
+        ],
         note: Some("Local".into()),
     });
-    assert_eq!((&line["type"], &line["note"]), (&json!("barChart"), &json!("Local")));
-    let labels: Vec<_> = line["points"].as_array().unwrap().iter().map(|point| &point["valueLabel"]).collect();
-    assert_eq!(labels, ["600 tokens", "600 tokens", "$1.50 · 600 tokens", "≥$1.50 · 600 tokens"]);
+    assert_eq!(
+        (&line["type"], &line["note"]),
+        (&json!("barChart"), &json!("Local"))
+    );
+    let labels: Vec<_> = line["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| &point["valueLabel"])
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "600 tokens",
+            "600 tokens",
+            "$1.50 · 600 tokens",
+            "≥$1.50 · 600 tokens"
+        ]
+    );
 }
 
 #[test]
@@ -172,21 +233,32 @@ fn the_plan_and_both_warnings_survive() {
     snapshot.history_warning = Some("History is partial.".into());
     let output = plugin_output(snapshot, "hermes", "Hermes (Work)", "icon.svg");
     assert_eq!(output.plan.as_deref(), Some("Pro"));
-    assert_eq!(output.warning.as_deref(), Some("Limits are old. History is partial."));
+    assert_eq!(
+        output.warning.as_deref(),
+        Some("Limits are old. History is partial.")
+    );
     assert_eq!(output.display_name, "Hermes (Work)");
     assert_eq!(output.icon_url, "icon.svg");
 
-    let failed = ProviderSnapshot::error(&info(), "Sign in again.", ErrorCategory::AuthExpired, 0.0);
+    let failed =
+        ProviderSnapshot::error(&info(), "Sign in again.", ErrorCategory::AuthExpired, 0.0);
     let output = plugin_output(failed, "hermes", "Hermes", "icon.svg");
-    assert_eq!(crate::limits_export::probe_error_message(&output), Some("Sign in again."));
+    assert_eq!(
+        crate::limits_export::probe_error_message(&output),
+        Some("Sign in again.")
+    );
 }
 
 #[test]
 fn a_cancelled_refresh_returns_no_partial_result() {
     assert!(!cancel("hermes:cancel-test"));
-    let request = InFlight::start("hermes:cancel-test");
+    let ctx = RefreshContext::new(Scope::Full);
+    let request = InFlight::start("hermes:cancel-test", &ctx.cancel);
     assert!(cancel("hermes:cancel-test"));
-    let snapshot = Engine::global().refresh("hermes", RefreshContext::new(Scope::Full), Some(request.id)).unwrap();
+    assert!(ctx.cancel.is_cancelled());
+    let snapshot = Engine::global()
+        .refresh("hermes", ctx, Some(request.id))
+        .unwrap();
     assert_eq!(snapshot.error_category, Some(ErrorCategory::Cancelled));
     assert!(snapshot.usage_history.is_none());
     drop(request);
@@ -196,5 +268,8 @@ fn a_cancelled_refresh_returns_no_partial_result() {
 #[test]
 fn a_refresh_that_runs_out_of_time_says_so() {
     let output = probe(&hermes(), "hermes", "Hermes", Duration::ZERO);
-    assert_eq!(crate::limits_export::probe_error_message(&output), Some("probe timed out after 0s"));
+    assert_eq!(
+        crate::limits_export::probe_error_message(&output),
+        Some("probe timed out after 0s")
+    );
 }
