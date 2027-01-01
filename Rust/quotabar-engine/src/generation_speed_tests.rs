@@ -798,7 +798,10 @@ fn opencode_times_first_token_to_stream_end_for_output_and_reasoning() {
     assert_eq!(report.opencode.models.today["fast-model"].samples, 1);
 
     // An unchanged database is answered from the saved timing: a marked copy of it shows up.
-    let path = data.join("opencode.db");
+    // Windows history discovery canonicalizes database paths (including the verbatim prefix).
+    let path = opencode::databases(home.path(), &|_| None)
+        .unwrap()
+        .remove(0);
     let shared = Some(crate::scan::ScanStore::shared());
     let saved = store::load::<store::DatabaseRead, Sample>(shared, "opencode", &path).unwrap();
     let mut marked = saved.rows.clone();

@@ -101,6 +101,12 @@ fn a_deleted_cache_directory_is_recreated() {
     let dir = tempfile::tempdir().unwrap();
     let store = ScanStore::at(dir.path().join("cache/scan.sqlite3"));
     store.commit("p", 1, &[row("/x", 1)], &[]);
+    // Windows cannot remove an open SQLite database. Release its handle before the external
+    // cleanup; Unix additionally exercises recovery from a directory unlinked while still open.
+    #[cfg(windows)]
+    {
+        *store.conn.lock().unwrap() = None;
+    }
     std::fs::remove_dir_all(dir.path().join("cache")).unwrap();
     store.commit("p", 1, &[row("/x", 2)], &[]);
     // The open handle may still point at the unlinked file; a fresh store must see a usable DB.
