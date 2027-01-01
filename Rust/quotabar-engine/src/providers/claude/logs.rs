@@ -133,6 +133,8 @@ const MAXIMUM_CACHED_GATEWAY_ENTRIES: usize = 4_096;
 #[derive(Clone)]
 pub struct ClaudeLogConfig {
     pub home: PathBuf,
+    /// Desktop history roots, independent of CLI credential/profile selection.
+    pub desktop_data_directories: Vec<PathBuf>,
     pub env: EnvLookup,
     pub account_uuid: Option<String>,
     pub organization_uuid: Option<String>,
@@ -157,11 +159,14 @@ pub struct ClaudeLogConfig {
 impl ClaudeLogConfig {
     /// The user's real home and process environment (as the host reports it).
     pub fn live() -> Self {
-        Self::new(crate::paths::home())
+        let mut config = Self::new(crate::paths::home());
+        config.desktop_data_directories = super::desktop_paths::live(&config.home);
+        config
     }
 
     pub fn new(home: PathBuf) -> Self {
         ClaudeLogConfig {
+            desktop_data_directories: super::desktop_paths::for_home(&home),
             home,
             env: Arc::new(host::env_var),
             account_uuid: None,
@@ -179,6 +184,7 @@ impl ClaudeLogConfig {
 
 pub struct ClaudeLogScanner {
     pub(super) home: PathBuf,
+    pub(super) desktop_data_directories: Vec<PathBuf>,
     pub(super) env: EnvLookup,
     pub(super) organization_id: Option<String>,
     pub(super) account_id: Option<String>,
@@ -211,6 +217,7 @@ impl ClaudeLogScanner {
         );
         ClaudeLogScanner {
             home: config.home,
+            desktop_data_directories: config.desktop_data_directories,
             env: config.env,
             organization_id: config.organization_uuid.map(|v| v.to_lowercase()),
             account_id: config.account_uuid.map(|v| v.to_lowercase()),

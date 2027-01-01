@@ -2,7 +2,6 @@
 
 use super::logs::ClaudeLogScanner;
 use super::ownership::{shared_identity, OwnershipLookup};
-use super::roots::{claude_app_support, cowork_base};
 use super::util::{normalized_uuid, resolve_path, stable_fingerprint};
 use crate::context::CancelToken;
 use crate::host::{self, diagnostic_gate};
@@ -11,7 +10,7 @@ use crate::scan::DiscoveredFile;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 impl ClaudeLogScanner {
     /// Cowork roots carry their organization in the directory layout. Other sessions identify theirs
@@ -25,7 +24,11 @@ impl ClaudeLogScanner {
         organization_id: &str,
         cancel: &CancelToken,
     ) -> Option<Vec<DiscoveredFile>> {
-        let cowork_prefix = cowork_base(&resolve_path(&self.home));
+        let cowork_prefixes: Vec<_> = self
+            .desktop_data_directories
+            .iter()
+            .map(|desktop| resolve_path(&desktop.join("local-agent-mode-sessions")))
+            .collect();
         let configured_projects: Vec<_> = self
             .additional_history_directories
             .iter()
@@ -48,7 +51,10 @@ impl ClaudeLogScanner {
                 continue;
             }
             let canonical = std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone());
-            if let Ok(relative) = canonical.strip_prefix(&cowork_prefix) {
+            if let Some(relative) = cowork_prefixes
+                .iter()
+                .find_map(|prefix| canonical.strip_prefix(prefix).ok())
+            {
                 let components: Vec<String> = relative
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
@@ -151,34 +157,31 @@ impl ClaudeLogScanner {
         account_id: &str,
         organization_id: &str,
     ) -> Option<HashSet<String>> {
-        let directory = self.desktop_session_index_directory(account_id, organization_id);
-        let prefix = format!(
-            "claude.desktop.session-index.{}.",
-            stable_fingerprint(&directory.to_string_lossy())
-        );
-        match indexed_desktop_session_ids(&directory) {
-            Some(ids) => {
-                diagnostic_gate::clear_prefix(&prefix);
-                Some(ids)
-            }
-            None => {
-                diagnostic_gate::log_once(&format!("{prefix}incomplete"), || {
-                    qlog!(
-                        Warn,
-                        host::plugin_tag("claude"),
-                        "account-scoped desktop session index could not be completely read; preserving last-good history"
-                    );
-                });
-                None
+        let mut all_ids = HashSet::new();
+        for desktop in &self.desktop_data_directories {
+            let directory = desktop
+                .join("claude-code-sessions")
+                .join(account_id)
+                .join(organization_id);
+            let prefix = format!(
+                "claude.desktop.session-index.{}.",
+                stable_fingerprint(&directory.to_string_lossy())
+            );
+            match indexed_desktop_session_ids(&directory) {
+                Some(ids) => {
+                    diagnostic_gate::clear_prefix(&prefix);
+                    all_ids.extend(ids);
+                }
+                None => {
+                    diagnostic_gate::log_once(&format!("{prefix}incomplete"), || {
+                        qlog!(Warn, host::plugin_tag("claude"),
+                            "account-scoped desktop session index could not be completely read; preserving last-good history");
+                    });
+                    return None;
+                }
             }
         }
-    }
-
-    fn desktop_session_index_directory(&self, account_id: &str, organization_id: &str) -> PathBuf {
-        claude_app_support(&self.home)
-            .join("claude-code-sessions")
-            .join(account_id)
-            .join(organization_id)
+        Some(all_ids)
     }
 }
 

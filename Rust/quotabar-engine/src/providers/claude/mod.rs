@@ -6,6 +6,7 @@ pub mod auth;
 pub mod client;
 mod dedup;
 pub mod desktop;
+pub mod desktop_paths;
 mod entry;
 mod fold_cache;
 pub mod gateway;
@@ -89,6 +90,7 @@ pub struct ClaudeProvider {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ScannerKey {
     home: std::path::PathBuf,
+    desktop_data_directories: Vec<std::path::PathBuf>,
     account_uuid: Option<String>,
     organization_uuid: Option<String>,
     allows_unattributed_sessions: bool,
@@ -163,6 +165,7 @@ impl ClaudeProvider {
         // normalized values so case variants share one scanner.
         let key = ScannerKey {
             home: log_config.home.clone(),
+            desktop_data_directories: log_config.desktop_data_directories.clone(),
             account_uuid: log_config.account_uuid.as_deref().map(str::to_lowercase),
             organization_uuid: log_config
                 .organization_uuid

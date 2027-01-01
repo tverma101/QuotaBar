@@ -29,16 +29,6 @@ fn config_dir_parts(raw: &str) -> impl Iterator<Item = &str> {
         .filter(|part| !part.is_empty())
 }
 
-/// The desktop app's data directory (Swift hard-codes the macOS layout; the Windows app keeps the
-/// same tree under `%APPDATA%\Claude`, which a later platform pass can route through here).
-pub(super) fn claude_app_support(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/Claude")
-}
-
-pub(super) fn cowork_base(home: &Path) -> PathBuf {
-    claude_app_support(home).join("local-agent-mode-sessions")
-}
-
 /// Stable identity for the physical Claude parse source. OpenCode's gateway fold uses this same
 /// source, so its supplementary scan reuses the native Claude card's whole-file cache instead of
 /// cold-parsing the same terminal sessions under a second identity. Cowork session roots are
@@ -149,7 +139,7 @@ impl ClaudeLogScanner {
             add_if_valid(&mut roots, directory.clone());
         }
         for sandbox in cowork_claude_dirs(
-            &self.home,
+            &self.desktop_data_directories,
             self.organization_id.as_deref(),
             self.account_id.as_deref(),
         ) {
@@ -214,36 +204,39 @@ impl ClaudeLogScanner {
 /// so they scan as additional roots. The walk is bounded to those known levels: session dirs contain
 /// full sandbox homes we must not recurse into.
 fn cowork_claude_dirs(
-    home: &Path,
+    desktop_directories: &[PathBuf],
     organization_id: Option<&str>,
     account_id: Option<&str>,
 ) -> Vec<PathBuf> {
     let lowered = |dir: &Path| dir.file_name().map(|n| n.to_string_lossy().to_lowercase());
     let mut dirs = Vec::new();
-    for group in subdirectories(&cowork_base(home)) {
-        if organization_id.is_some()
-            && account_id.is_some()
-            && lowered(&group).as_deref() != account_id
-        {
-            continue;
-        }
-        for sub in subdirectories(&group) {
-            if organization_id.is_some() && lowered(&sub).as_deref() != organization_id {
+    for desktop in desktop_directories {
+        for group in subdirectories(&desktop.join("local-agent-mode-sessions")) {
+            if organization_id.is_some()
+                && account_id.is_some()
+                && lowered(&group).as_deref() != account_id
+            {
                 continue;
             }
-            let mut sessions = subdirectories(&sub);
-            let holders: Vec<PathBuf> = sessions
-                .iter()
-                .filter(|d| d.file_name().is_some_and(|n| n == "agent"))
-                .cloned()
-                .collect();
-            for holder in holders {
-                sessions.extend(subdirectories(&holder));
+            for sub in subdirectories(&group) {
+                if organization_id.is_some() && lowered(&sub).as_deref() != organization_id {
+                    continue;
+                }
+                let mut sessions = subdirectories(&sub);
+                let holders: Vec<PathBuf> = sessions
+                    .iter()
+                    .filter(|d| d.file_name().is_some_and(|n| n == "agent"))
+                    .cloned()
+                    .collect();
+                for holder in holders {
+                    sessions.extend(subdirectories(&holder));
+                }
+                dirs.extend(sessions.into_iter().map(|session| session.join(".claude")));
             }
-            dirs.extend(sessions.into_iter().map(|session| session.join(".claude")));
         }
     }
     dirs.sort_by_cached_key(|dir| dir.to_string_lossy().into_owned());
+    dirs.dedup();
     dirs
 }
 
