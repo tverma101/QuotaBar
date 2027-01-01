@@ -136,6 +136,14 @@
     "presentation": {"lines": [{"type": "badge","label": "Status","text": "No usage data","color": "#a3a3a3"}],"plan": "GLM Coding Max"}
   },
   {
+    "name": "bare-empty-array",
+    "quota": {"status": 200,"bodyText": "[]"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "badge","label": "Status","text": "No usage data","colorHex": "#A3A3A3"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Status","text": "No usage data","color": "#a3a3a3"}],"plan": "GLM Coding Max"}
+  },
+  {
     "name": "reset-boundaries",
     "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":10,\"nextResetTime\":1784115000001},{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":20,\"nextResetTime\":1847187000000},{\"type\":\"TIME_LIMIT\",\"currentValue\":25,\"usage\":100,\"nextResetTime\":1847187000001}]}}"},
     "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},

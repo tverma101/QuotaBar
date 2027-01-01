@@ -85,7 +85,7 @@ count. If both window fields are omitted, the legacy duration is five hours; if 
 omitted, it is one unit. Token entries take priority over credit aliases, and the first usable
 reading for each meter wins. Meters always appear in Session, Weekly, Web Searches order.
 Reset times come back as epoch milliseconds. Missing required usage values are reported as
-an invalid response instead of being shown as zero. Unreadable entries are skipped with a warning while their sibling meters still render; only when no meter can be built at all is the payload invalid. A reset time that is zero, stale, or outside a
+an invalid response instead of being shown as zero. Unreadable entries are skipped with a warning while their sibling meters still render. The payload is invalid only when recognized entries are damaged and no usable meter can be built; an empty or unknown limits list, or a zero web-search allowance, shows "No usage data" instead. A reset time that is zero, stale, or outside a
 believable window is ignored, so the meter falls back to its own cadence ("Resets in 5h") instead of
 reading "Resets soon" forever. A web-search entry with a zero cap means the plan has no web-search
 allowance, so that entry is skipped rather than drawn empty; a later usable web-search entry can

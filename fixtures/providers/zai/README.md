@@ -1,6 +1,6 @@
 # Z.ai Quota Fixtures
 
-These 40 synthetic cases contain saved HTTP responses, independently checked engine facts and
+These 41 synthetic cases contain saved HTTP responses, independently checked engine facts and
 Windows presentation. They contain no account data or usable credentials. The fixed clock is
 2026-07-15T11:30:00Z. Expectations are literal measurements and arithmetic, not captured provider
 output. The engine and Windows core suites read the same corpus.

@@ -8,7 +8,10 @@ use crate::pricing::{PricingStore, StoreConfig};
 use crate::providers::ProviderRuntime;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub const NOW: f64 = 1_784_115_000.0;
 pub const KEYS: [&str; 2] = ["fixture-zai-base-key", "fixture-zai-extra-key"];
@@ -53,7 +56,13 @@ pub fn cases() -> Vec<Case> {
         "../../../../../fixtures/providers/zai/cases.json"
     ))
     .expect("valid Z.ai fixtures");
+    let mut seen = HashSet::new();
     for case in &cases {
+        assert!(
+            seen.insert(case.name.as_str()),
+            "duplicate fixture name {}",
+            case.name
+        );
         let differs =
             case.legacy_presentation.is_some() || case.legacy_expect_subscription.is_some();
         assert_eq!(
@@ -195,7 +204,7 @@ mod tests {
     #[test]
     fn shared_zai_quota_fixtures_match_checked_facts_twice_per_account() {
         let cases = cases();
-        assert_eq!(cases.len(), 40);
+        assert_eq!(cases.len(), 41);
         for case in cases {
             for snapshot in replay(&case) {
                 assert_matches(
