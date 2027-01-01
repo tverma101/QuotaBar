@@ -55,9 +55,12 @@ acceptance. A temporary ZCode database and entitlement prove that the base card 
 while extras exclude it even after caches warm. Cancellation, account edits and a JavaScript trap
 cover rejected results and fallback. Invalid quota data cannot seed the subscription cache.
 
-Canonical metadata is prepared without activating the provider. Full fixture parity still gates
-Windows cutover, including quota-row ordering/deduplication and legacy response/window shapes. The
-current deferred history adapter carries daily totals and coverage flags; model detail and input/
+Canonical metadata is prepared without activating the provider. The shared synthetic
+[quota fixtures](../../fixtures/providers/zai/README.md) compare response/window shapes, alias
+priority, row ordering, deduplication, damaged siblings and errors against the retained plugin for
+base and extra identities. The documented diagnostic and nondecimal-input differences remain
+explicit. Full history fixture parity still gates Windows cutover. The current deferred history
+adapter carries daily totals and coverage flags; model detail and input/
 output preservation still need qualification before moving Z.ai history persistence.
 
 ## Windows result acceptance

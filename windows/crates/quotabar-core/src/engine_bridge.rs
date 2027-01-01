@@ -411,6 +411,10 @@ fn iso_time(at: Timestamp) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "engine_bridge/fixture_support.rs"]
+mod fixture_support;
+
+#[cfg(test)]
 #[path = "engine_bridge/hermes_fixtures_tests.rs"]
 mod hermes_fixtures_tests;
 
@@ -428,6 +432,10 @@ mod zai_dispatch_support;
 #[cfg(test)]
 #[path = "engine_bridge/zai_dispatch_tests.rs"]
 mod zai_dispatch_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/zai_fixtures_tests.rs"]
+mod zai_fixtures_tests;
 
 #[cfg(test)]
 #[path = "engine_bridge/openrouter_rollout_tests.rs"]

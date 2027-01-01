@@ -349,7 +349,7 @@ fn malformed_quota_never_requests_subscription_or_populates_local_caches() {
     host::with_test_host(Arc::new(NoDiscovery), || {
         for body in [
             "malformed",
-            "[]",
+            "{}",
             r#"{"data":{"limits":true}}"#,
             r#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":false}]}}"#,
         ] {

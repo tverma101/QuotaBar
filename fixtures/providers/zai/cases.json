@@ -1,0 +1,339 @@
+[
+  {
+    "name": "enveloped-numeric-strings",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":\"40\",\"nextResetTime\":\"1784719800000\"},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":\" 12.5 \",\"nextResetTime\":\"1784133000000\"},{\"type\":\"TIME_LIMIT\",\"currentValue\":\"1828\",\"usage\":\"4000\",\"nextResetTime\":\"1786707000000\"}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 12.5,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": 1784133000.0},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": 1784719800.0},{"type": "progress","label": "Web Searches","used": 1828.0,"limit": 4000.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000,"resetsAt": 1786707000.0}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 12.5,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": "2026-07-15T16:30:00.000Z"},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": "2026-07-22T11:30:00.000Z"},{"type": "progress","label": "Web Searches","used": 1828.0,"limit": 4000.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000,"resetsAt": "2026-08-14T11:30:00.000Z"}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "root-limits",
+    "quota": {"status": 200,"bodyText": "{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":\"40\",\"nextResetTime\":\"1784719800000\"},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":\" 12.5 \",\"nextResetTime\":\"1784133000000\"},{\"type\":\"TIME_LIMIT\",\"currentValue\":\"1828\",\"usage\":\"4000\",\"nextResetTime\":\"1786707000000\"}]}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 12.5,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": 1784133000.0},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": 1784719800.0},{"type": "progress","label": "Web Searches","used": 1828.0,"limit": 4000.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000,"resetsAt": 1786707000.0}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 12.5,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": "2026-07-15T16:30:00.000Z"},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": "2026-07-22T11:30:00.000Z"},{"type": "progress","label": "Web Searches","used": 1828.0,"limit": 4000.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000,"resetsAt": "2026-08-14T11:30:00.000Z"}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "bare-limits-array",
+    "quota": {"status": 200,"bodyText": "[{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":\"40\",\"nextResetTime\":\"1784719800000\"},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":\" 12.5 \",\"nextResetTime\":\"1784133000000\"},{\"type\":\"TIME_LIMIT\",\"currentValue\":\"1828\",\"usage\":\"4000\",\"nextResetTime\":\"1786707000000\"}]"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 12.5,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": 1784133000.0},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": 1784719800.0},{"type": "progress","label": "Web Searches","used": 1828.0,"limit": 4000.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000,"resetsAt": 1786707000.0}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 12.5,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": "2026-07-15T16:30:00.000Z"},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": "2026-07-22T11:30:00.000Z"},{"type": "progress","label": "Web Searches","used": 1828.0,"limit": 4000.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000,"resetsAt": "2026-08-14T11:30:00.000Z"}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "legacy-window-zero",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"percentage\":0}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "omitted-window-count",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"percentage\":20},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"percentage\":5}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 5.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 3600000},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 5.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 3600000},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "aliases-deduplication-order",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"CREDIT_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":5},{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":40},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":42},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":99},{\"type\":\"CREDIT_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":80},{\"type\":\"CREDIT_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":8},{\"type\":\"TIME_LIMIT\",\"currentValue\":25,\"usage\":100},{\"type\":\"TIME_LIMIT\",\"currentValue\":99,\"usage\":100}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 42.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 42.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 40.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "damaged-token-credit-recovery",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":null},{\"type\":\"CREDIT_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":9},{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":0}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 9.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 9.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "name-aliases",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"FUTURE_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":33,\"name\":\"TOKENS_LIMIT\"},{\"type\":null,\"unit\":6,\"number\":1,\"percentage\":44,\"name\":\"CREDIT_LIMIT\"},{\"type\":\"FUTURE_LIMIT\",\"currentValue\":12,\"usage\":100,\"name\":\"TIME_LIMIT\"}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 33.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 44.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 12.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 33.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 44.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 12.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "damaged-first-web",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TIME_LIMIT\",\"currentValue\":null,\"usage\":100},{\"type\":\"TIME_LIMIT\",\"currentValue\":25,\"usage\":100},{\"type\":\"TIME_LIMIT\",\"currentValue\":99,\"usage\":100}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "zero-first-web",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TIME_LIMIT\",\"currentValue\":0,\"usage\":0},{\"type\":\"TIME_LIMIT\",\"currentValue\":25,\"usage\":100}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "damaged-siblings",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":null},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":true},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":\"\"},{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":\"Infinity\"},{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":0},{\"type\":\"TIME_LIMIT\",\"currentValue\":-1,\"usage\":100},{\"type\":\"TIME_LIMIT\",\"currentValue\":25,\"usage\":100}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Weekly","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Weekly","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "clamped-high-authoritative-percent",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":150,\"currentValue\":0,\"usage\":100},{\"type\":\"TIME_LIMIT\",\"currentValue\":125,\"usage\":100}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 100.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Web Searches","used": 125.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 100.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Web Searches","used": 125.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "clamped-low",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":-5}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 0.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "fractional-windows",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":1.5,\"percentage\":\"1e1\"},{\"type\":\"TOKENS_LIMIT\",\"unit\":4,\"number\":1.25,\"percentage\":20}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 5400000},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 108000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 5400000},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 108000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "zero-web-allowance",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TIME_LIMIT\",\"currentValue\":0,\"usage\":0}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "badge","label": "Status","text": "No usage data","colorHex": "#A3A3A3"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Status","text": "No usage data","color": "#a3a3a3"}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "unknown-limits",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"FUTURE_LIMIT\"},{\"type\":\"TOKENS_LIMIT\",\"unit\":99,\"number\":5,\"percentage\":70}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "badge","label": "Status","text": "No usage data","colorHex": "#A3A3A3"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Status","text": "No usage data","color": "#a3a3a3"}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "empty-limits",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "badge","label": "Status","text": "No usage data","colorHex": "#A3A3A3"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Status","text": "No usage data","color": "#a3a3a3"}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "bare-empty-array",
+    "quota": {"status": 200,"bodyText": "[]"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "badge","label": "Status","text": "No usage data","colorHex": "#A3A3A3"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Status","text": "No usage data","color": "#a3a3a3"}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "reset-boundaries",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":10,\"nextResetTime\":1784115000001},{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":20,\"nextResetTime\":1847187000000},{\"type\":\"TIME_LIMIT\",\"currentValue\":25,\"usage\":100,\"nextResetTime\":1847187000001}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": 1784115000.001},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": 1847187000.0},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000,"resetsAt": "2026-07-15T11:30:00.001Z"},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000,"resetsAt": "2028-07-14T11:30:00.000Z"},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "ignored-resets",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":10,\"nextResetTime\":0},{\"type\":\"TOKENS_LIMIT\",\"unit\":6,\"number\":1,\"percentage\":20,\"nextResetTime\":1784115000000},{\"type\":\"TIME_LIMIT\",\"currentValue\":25,\"usage\":100,\"nextResetTime\":\"Infinity\"}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000},{"type": "progress","label": "Weekly","used": 20.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 604800000},{"type": "progress","label": "Web Searches","used": 25.0,"limit": 100.0,"format": {"kind": "count","suffix": "searches"},"periodDurationMs": 2592000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "boolean-percentage",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":true}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "missing-percentage",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "nonfinite-percentage",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":\"Infinity\"}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "null-window-unit",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":null,\"percentage\":10}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "null-window-count",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":null,\"percentage\":10}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "count-without-unit",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"number\":5,\"percentage\":10}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "unsafe-duration",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":3000000000,\"percentage\":10}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "large-safe-duration",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":2500000000,\"percentage\":10}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": true,
+    "expected": {"plan": "GLM Coding Max","errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Weekly","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 9000000000000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Weekly","used": 10.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 9000000000000000}],"plan": "GLM Coding Max"}
+  },
+  {
+    "name": "malformed-json",
+    "quota": {"status": 200,"bodyText": "broken-json"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "array-envelope",
+    "quota": {"status": 200,"bodyText": "{\"data\":[]}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "nonarray-limits",
+    "quota": {"status": 200,"bodyText": "{\"limits\":{}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "nonobject-limit",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":20},null]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "scalar-root",
+    "quota": {"status": 200,"bodyText": "5"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "unauthorized",
+    "quota": {"status": 401,"bodyText": "{\"error\":\"fixture-response-secret\"}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "auth_invalid","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Z.ai API key invalid. Check your key at z.ai/manage-apikey/apikey-list.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Z.ai API key invalid. Check your key at z.ai/manage-apikey/apikey-list.","color": "#ef4444"}]},
+    "legacyDifference": "The shared engine names Z.ai in its invalid-key diagnostic. Both paths reject the selected key without a subscription request.",
+    "legacyPresentation": {"lines": [{"type": "badge","label": "Error","text": "API key invalid. Check your Z.ai API key.","color": "#ef4444"}]}
+  },
+  {
+    "name": "forbidden",
+    "quota": {"status": 403,"bodyText": "{\"error\":\"fixture-response-secret\"}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "auth_invalid","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Z.ai API key invalid. Check your key at z.ai/manage-apikey/apikey-list.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Z.ai API key invalid. Check your key at z.ai/manage-apikey/apikey-list.","color": "#ef4444"}]},
+    "legacyDifference": "The shared engine names Z.ai in its invalid-key diagnostic. Both paths reject the selected key without a subscription request.",
+    "legacyPresentation": {"lines": [{"type": "badge","label": "Error","text": "API key invalid. Check your Z.ai API key.","color": "#ef4444"}]}
+  },
+  {
+    "name": "server-error",
+    "quota": {"status": 503,"bodyText": "{\"error\":\"fixture-response-secret\"}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "http_5xx","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage request failed (HTTP 503). Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage request failed (HTTP 503). Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "rate-limited",
+    "quota": {"status": 429,"bodyText": "{\"error\":\"fixture-response-secret\"}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "rate_limited","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage request failed (HTTP 429). Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage request failed (HTTP 429). Try again later.","color": "#ef4444"}]}
+  },
+  {
+    "name": "no-coding-plan",
+    "quota": {"status": 200,"bodyText": "{\"success\":false,\"msg\":\"No active coding plan: fixture-response-secret\"}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "not_available","clearsPriorQuota": true,"lines": [{"type": "badge","label": "Error","text": "No active GLM Coding Plan. Subscribe at z.ai/subscribe to see usage.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "No active GLM Coding Plan. Subscribe at z.ai/subscribe to see usage.","color": "#ef4444"}]},
+    "legacyDifference": "The shared engine uses NotAvailable and clears stale menu quota state; the retained plugin returns a no-data badge and warning. Neither requests a subscription or reports a quota meter.",
+    "legacyPresentation": {"lines": [{"type": "badge","label": "Status","text": "No usage data","color": "#a3a3a3"}],"warning": "No active GLM Coding Plan. Subscribe at z.ai/subscribe to see usage."}
+  },
+  {
+    "name": "subscription-unavailable",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":25}]}}"},
+    "subscription": {"status": 503,"bodyText": "fixture-response-secret"},
+    "expectSubscription": true,
+    "expected": {"plan": null,"errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 25.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 25.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}]}
+  },
+  {
+    "name": "subscription-malformed",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":25}]}}"},
+    "subscription": {"status": 200,"bodyText": "not-json"},
+    "expectSubscription": true,
+    "expected": {"plan": null,"errorCategory": null,"clearsPriorQuota": null,"lines": [{"type": "progress","label": "Session","used": 25.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}]},
+    "presentation": {"lines": [{"type": "progress","label": "Session","used": 25.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}]}
+  },
+  {
+    "name": "nondecimal-string",
+    "quota": {"status": 200,"bodyText": "{\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":\"0x10\"}]}}"},
+    "subscription": {"status": 200,"bodyText": "{\"data\": [{\"productName\": \"GLM Coding Max\"}]}"},
+    "expectSubscription": false,
+    "expected": {"plan": null,"errorCategory": "decoding","clearsPriorQuota": null,"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","colorHex": "#EF4444"}]},
+    "presentation": {"lines": [{"type": "badge","label": "Error","text": "Usage response invalid. Try again later.","color": "#ef4444"}]},
+    "legacyDifference": "Quota numeric strings use decimal parsing in the shared engine. JavaScript Number conversion also accepts hexadecimal. This nondecimal input remains intentionally rejected; ordinary numeric strings share the same facts.",
+    "legacyPresentation": {"lines": [{"type": "progress","label": "Session","used": 16.0,"limit": 100.0,"format": {"kind": "percent"},"periodDurationMs": 18000000}],"plan": "GLM Coding Max"},
+    "legacyExpectSubscription": true
+  }
+]

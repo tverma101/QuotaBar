@@ -74,17 +74,22 @@ pub fn map(
 }
 
 pub fn map_quota(quota_body: &[u8], now: f64) -> Result<Vec<MetricLine>, MapperError> {
-    let root: Map<String, Value> = match serde_json::from_slice(quota_body) {
-        Ok(Value::Object(map)) => map,
+    let root: Value =
+        serde_json::from_slice(quota_body).map_err(|_| MapperError::InvalidResponse)?;
+    let limits_raw = match &root {
+        Value::Array(limits) => limits,
+        Value::Object(root) => {
+            let container = match root.get("data") {
+                Some(Value::Object(data)) => data,
+                Some(_) => return Err(MapperError::InvalidResponse),
+                None => root,
+            };
+            container
+                .get("limits")
+                .and_then(Value::as_array)
+                .ok_or(MapperError::InvalidResponse)?
+        }
         _ => return Err(MapperError::InvalidResponse),
-    };
-    let container = match root.get("data") {
-        Some(Value::Object(data)) => data,
-        Some(_) => return Err(MapperError::InvalidResponse),
-        None => &root,
-    };
-    let Some(limits_raw) = container.get("limits").and_then(Value::as_array) else {
-        return Err(MapperError::InvalidResponse);
     };
     let mut limits: Vec<&Map<String, Value>> = Vec::with_capacity(limits_raw.len());
     for item in limits_raw {
@@ -97,50 +102,47 @@ pub fn map_quota(quota_body: &[u8], now: f64) -> Result<Vec<MetricLine>, MapperE
         return Ok(vec![MetricLine::no_usage_data()]);
     }
 
-    let mut lines = Vec::new();
-    let mut saw_recognized_limit = false;
+    let mut rows: [Option<MetricLine>; 3] = [None, None, None];
+    let mut damaged = false;
 
-    for entry in &limits {
-        let kind = entry
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| entry.get("name").and_then(Value::as_str));
-        if !matches!(kind, Some("CREDIT_LIMIT" | "TOKENS_LIMIT")) {
-            continue;
-        }
-        match classify_token_window(entry) {
-            WindowOutcome::Recognized(window) => {
-                saw_recognized_limit = true;
-                let (label, period_ms) = match window {
-                    TokenWindow::Session(ms) => ("Session", ms),
-                    TokenWindow::Weekly(ms) => ("Weekly", ms),
-                };
-                if let Some(line) = percent_line(entry, label, period_ms, now) {
-                    lines.push(line);
+    // Match the retained Windows plugin: token aliases have priority over credit aliases;
+    // the first usable measurement wins within each meter, regardless of response row order.
+    for kind in ["TOKENS_LIMIT", "CREDIT_LIMIT"] {
+        for entry in limits.iter().filter(|entry| matches_limit(entry, kind)) {
+            match classify_token_window(entry) {
+                WindowOutcome::Recognized(window) => {
+                    let (index, label, period_ms) = match window {
+                        TokenWindow::Session(ms) => (0, "Session", ms),
+                        TokenWindow::Weekly(ms) => (1, "Weekly", ms),
+                    };
+                    if rows[index].is_none() {
+                        rows[index] = percent_line(entry, label, period_ms, now);
+                        damaged |= rows[index].is_none();
+                    }
                 }
-            }
-            WindowOutcome::UnknownWindow => {}
-            WindowOutcome::Damaged => {
-                saw_recognized_limit = true;
+                WindowOutcome::UnknownWindow => {}
+                WindowOutcome::Damaged => damaged = true,
             }
         }
     }
 
-    if let Some(web) = find_limit(&limits, "TIME_LIMIT") {
+    for web in limits
+        .iter()
+        .filter(|entry| matches_limit(entry, "TIME_LIMIT"))
+    {
         match web_search_line(web, now) {
             WebSearchOutcome::Yielded(line) => {
-                saw_recognized_limit = true;
-                lines.push(line);
+                rows[2] = Some(line);
+                break;
             }
             WebSearchOutcome::NotApplicable => {}
-            WebSearchOutcome::Damaged => {
-                saw_recognized_limit = true;
-            }
+            WebSearchOutcome::Damaged => damaged = true,
         }
     }
 
+    let lines: Vec<_> = rows.into_iter().flatten().collect();
     if lines.is_empty() {
-        if saw_recognized_limit {
+        if damaged {
             return Err(MapperError::InvalidResponse);
         }
         return Ok(vec![MetricLine::no_usage_data()]);
@@ -149,10 +151,18 @@ pub fn map_quota(quota_body: &[u8], now: f64) -> Result<Vec<MetricLine>, MapperE
 }
 
 fn classify_token_window(entry: &Map<String, Value>) -> WindowOutcome {
+    // Older responses omitted both fields for the five-hour session. Only omission defaults;
+    // an explicit null is damaged data, not a missing legacy field.
+    if !entry.contains_key("unit") && !entry.contains_key("number") {
+        return WindowOutcome::Recognized(TokenWindow::Session(5 * 3_600_000));
+    }
     let Some(unit) = parse::number(entry.get("unit")) else {
         return damaged_window_entry(entry, "missing or non-positive unit/number");
     };
-    let Some(number) = parse::number(entry.get("number")).filter(|&n| n > 0.0) else {
+    let count = entry
+        .get("number")
+        .map_or(Some(1.0), |value| parse::number(Some(value)));
+    let Some(number) = count.filter(|&n| n > 0.0) else {
         return damaged_window_entry(entry, "missing or non-positive unit/number");
     };
     let unit_ms = if unit == 3.0 {
@@ -166,8 +176,10 @@ fn classify_token_window(entry: &Map<String, Value>) -> WindowOutcome {
     } else {
         return WindowOutcome::UnknownWindow;
     };
-    let duration = unit_ms * number;
-    if !duration.is_finite() || duration < 1.0 || duration >= i64::MAX as f64 {
+    let duration = (unit_ms * number).trunc();
+    // Keep the same integer precision bound across the Rust and JavaScript presentations.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if !duration.is_finite() || !(1.0..=MAX_SAFE_INTEGER).contains(&duration) {
         return damaged_window_entry(entry, "unbelievable window duration");
     }
     let period_ms = duration as i64;
@@ -266,12 +278,7 @@ pub(super) fn reset_date(value: Option<&Value>, now: f64) -> Option<f64> {
     }
 }
 
-fn find_limit<'a>(
-    limits: &[&'a Map<String, Value>],
-    target: &str,
-) -> Option<&'a Map<String, Value>> {
-    limits.iter().copied().find(|entry| {
-        entry.get("type").and_then(Value::as_str) == Some(target)
-            || entry.get("name").and_then(Value::as_str) == Some(target)
-    })
+fn matches_limit(entry: &Map<String, Value>, target: &str) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some(target)
+        || entry.get("name").and_then(Value::as_str) == Some(target)
 }

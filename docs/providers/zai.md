@@ -77,14 +77,19 @@ Two undocumented internal endpoints Z.ai's own subscription UI uses (stable in p
 QuotaBar validates quota data before requesting a plan name. Malformed quota data leaves the cached
 plan untouched; local ZCode history can still refresh.
 
-The quota response carries a `limits` array. Each `CREDIT_LIMIT` entry (called `TOKENS_LIMIT` in
-older responses) is a percentage quota window; its window length decides which meter it feeds
+The quota response carries a `limits` array, either under `data`, at the root, or as a legacy bare
+array. Each `CREDIT_LIMIT` entry (called `TOKENS_LIMIT` in older responses) is a percentage quota
+window; its window length decides which meter it feeds
 (sub-daily → Session, multi-day → Weekly), while a `TIME_LIMIT` entry is the monthly web-search
-count. Reset times come back as epoch milliseconds. Missing required usage values are reported as
-an invalid response instead of being shown as zero. Unreadable entries are skipped with a warning while their sibling meters still render; only when no meter can be built at all is the payload invalid. A reset time that is zero, stale, or outside a
+count. If both window fields are omitted, the legacy duration is five hours; if only the count is
+omitted, it is one unit. Token entries take priority over credit aliases, and the first usable
+reading for each meter wins. Meters always appear in Session, Weekly, Web Searches order.
+Reset times come back as epoch milliseconds. Missing required usage values are reported as
+an invalid response instead of being shown as zero. Unreadable entries are skipped with a warning while their sibling meters still render. The payload is invalid only when recognized entries are damaged and no usable meter can be built; an empty or unknown limits list, or a zero web-search allowance, shows "No usage data" instead. A reset time that is zero, stale, or outside a
 believable window is ignored, so the meter falls back to its own cadence ("Resets in 5h") instead of
 reading "Resets soon" forever. A web-search entry with a zero cap means the plan has no web-search
-allowance, so that meter is hidden rather than drawn empty.
+allowance, so that entry is skipped rather than drawn empty; a later usable web-search entry can
+still supply the meter.
 
 ## Troubleshooting
 
