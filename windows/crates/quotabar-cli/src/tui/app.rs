@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
-use quotabar_core::plugin_engine::runtime::{self, MetricLine, PluginOutput, ProgressFormat};
+use quotabar_core::plugin_engine::runtime::{MetricLine, PluginOutput, ProgressFormat};
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
@@ -29,6 +29,7 @@ use ratatui::widgets::{
 };
 
 use super::platform;
+use super::probe::run_probe_with_timeout;
 use super::state::AppState;
 use super::theme::{Theme, ThemePreset};
 use super::view_model::NormalizedMetricsMapper;
@@ -37,56 +38,6 @@ use crate::reset_display::format_resets_at_for_display;
 
 /// Poll interval so the main loop never blocks long enough to miss input (ms).
 const EVENT_POLL_MS: u64 = 75;
-
-fn probe_timeout_secs() -> u64 {
-    std::env::var("QUOTABAR_PROBE_TIMEOUT_SEC")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .filter(|&s| s > 0)
-        .unwrap_or(120)
-}
-
-/// Runs `run_probe` in `spawn_blocking` with a wall-clock timeout so one hung provider cannot block the dashboard.
-async fn run_probe_with_timeout(
-    plugins: Arc<Vec<LoadedPlugin>>,
-    idx: usize,
-    app_data: PathBuf,
-    version: String,
-    plugin_for_err: LoadedPlugin,
-    explicit_combined: bool,
-) -> PluginOutput {
-    let plugin_id = plugin_for_err.manifest.id.clone();
-    if !quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(&app_data, &plugin_id, explicit_combined) {
-        return probe_error_output(&plugin_for_err, "Antigravity history is disabled in Settings.".into());
-    }
-    let timeout_sec = probe_timeout_secs();
-    let fut = async move {
-        tokio::task::spawn_blocking(move || {
-            runtime::run_probe(&plugins[idx], &app_data, &version)
-        })
-        .await
-    };
-    match tokio::time::timeout(Duration::from_secs(timeout_sec), fut).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => probe_error_output(
-            &plugin_for_err,
-            format!("probe task panicked or cancelled: {e}"),
-        ),
-        Err(_) => {
-            eprintln!(
-                "quotabar-cli: probe timed out after {timeout_sec}s for provider `{plugin_id}` \
-                 (increase QUOTABAR_PROBE_TIMEOUT_SEC or disable that plugin)."
-            );
-            probe_error_output(
-                &plugin_for_err,
-                format!(
-                    "Probe timed out after {timeout_sec}s. The provider may be waiting on the network — \
-                     set QUOTABAR_PROBE_TIMEOUT_SEC or run `quotabar-cli list` to see which plugin hangs."
-                ),
-            )
-        }
-    }
-}
 
 enum ProbeMsg {
     Progress { current: usize, total: usize },
@@ -152,27 +103,6 @@ fn fake_plugin_output(plugin: &LoadedPlugin, i: usize) -> PluginOutput {
             period_duration_ms: None,
             color: None,
             session_start_signal: None,        }],
-        icon_url: plugin.icon_data_url.clone(),
-    }
-}
-
-fn probe_error_output(plugin: &LoadedPlugin, message: String) -> PluginOutput {
-    PluginOutput {
-        provider_id: plugin.manifest.id.clone(),
-        display_name: plugin.manifest.name.clone(),
-        plan: None,
-        warning: None,
-        lines: vec![MetricLine::Text {
-            label: "Error".into(),
-            value: message,
-            color: None,
-            subtitle: None,
-            usage: None,
-            model_breakdown: None,
-            status_dot: None,
-            expiry_tooltip: None,
-            reset_credit_expiries: None,
-        }],
         icon_url: plugin.icon_data_url.clone(),
     }
 }

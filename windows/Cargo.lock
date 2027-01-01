@@ -4344,6 +4344,7 @@ dependencies = [
  "notify-rust",
  "quotabar-core",
  "ratatui",
+ "rusqlite",
  "serde",
  "serde_json",
  "signal-hook",
