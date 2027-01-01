@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const PROBE_BACKOFF_SECS: f64 = 5.0 * 60.0;
 pub const MAX_RATE_LIMIT_COOLDOWN_SECS: f64 = 60.0 * 60.0;
@@ -32,6 +32,10 @@ pub trait OrgStateStore: Send + Sync {
     fn load(&self) -> OrgBillingState;
     fn save(&self, state: &OrgBillingState);
     fn clear_cache(&self) {}
+    /// A store scoped to one credential; `None` means this store is already scoped or in memory.
+    fn for_credential(&self, _credential: &str) -> Option<Arc<dyn OrgStateStore>> {
+        None
+    }
 }
 
 pub struct FileOrgStateStore {
@@ -59,9 +63,25 @@ impl FileOrgStateStore {
             .clone()
             .unwrap_or_else(|| paths::cache_dir("copilot").join("org_state.json"))
     }
+
+    fn scoped_path(&self, credential: &str) -> PathBuf {
+        let base = self.path();
+        let parent = base.parent().map(PathBuf::from).unwrap_or_default();
+        parent.join(format!(
+            "org_state-{}.json",
+            credential_fingerprint(credential)
+        ))
+    }
 }
 
 impl OrgStateStore for FileOrgStateStore {
+    fn for_credential(&self, credential: &str) -> Option<Arc<dyn OrgStateStore>> {
+        Some(Arc::new(FileOrgStateStore {
+            cache: Mutex::new(None),
+            fixed_path: Some(self.scoped_path(credential)),
+        }))
+    }
+
     fn load(&self) -> OrgBillingState {
         let path = self.path();
         {
@@ -418,6 +438,16 @@ fn fingerprint_str(s: &str) -> String {
     Sha256::digest(s.as_bytes())
         .iter()
         .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Stable, non-reversible scope key for org cache filenames; never includes the raw token.
+fn credential_fingerprint(credential: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(credential.as_bytes())
+        .iter()
+        .take(16)
         .map(|b| format!("{b:02x}"))
         .collect()
 }

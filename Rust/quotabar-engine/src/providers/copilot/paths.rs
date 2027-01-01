@@ -49,6 +49,8 @@ pub(super) fn auth_paths_for(
         editor_paths,
         gh_hosts_paths,
         require_gh_account: gh_override.is_some(),
+        windows_discovery: windows,
+        state_path: None,
     }
 }
 
