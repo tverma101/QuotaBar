@@ -104,6 +104,78 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn dashboard_probes_use_the_saved_base_account_in_the_blocking_worker() {
+        use crate::probe_history::account_tests::{checking_plugin, saved};
+        let _key = crate::probe_history::tests::account_test_key();
+        let data = TestData::new();
+        quotabar_core::provider_accounts::upsert_account(&data.0, saved("mock")).unwrap();
+        let plugin = checking_plugin();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let output = rt.block_on(run_probe_with_timeout(
+            Arc::new(vec![plugin.clone()]),
+            0,
+            data.0.clone(),
+            "test".into(),
+            plugin,
+            false,
+        ));
+        assert!(probe_error_message(&output).is_none(), "{output:?}");
+        assert_eq!(output.provider_id, "mock");
+        assert!(!serde_json::to_string(&output)
+            .unwrap()
+            .contains("cli-fixture-key"));
+        assert_eq!(
+            quotabar_core::usage_daily::list_all(&data.0).unwrap().len(),
+            1
+        );
+        rt.shutdown_background();
+    }
+
+    #[test]
+    fn a_busy_account_store_does_not_block_the_async_receiver() {
+        use crate::probe_history::account_tests::{checking_plugin, saved};
+        let _key = crate::probe_history::tests::account_test_key();
+        let data = TestData::new();
+        quotabar_core::provider_accounts::upsert_account(&data.0, saved("mock")).unwrap();
+        let lock_path =
+            quotabar_core::provider_accounts::store_path(&data.0).with_extension("lock");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .unwrap();
+        lock.lock().unwrap();
+        let plugin = checking_plugin();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let task = tokio::spawn(run_probe_with_timeout(
+                Arc::new(vec![plugin.clone()]),
+                0,
+                data.0.clone(),
+                "test".into(),
+                plugin,
+                false,
+            ));
+            let started = Instant::now();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "account loading blocked the async receiver"
+            );
+            assert!(
+                !task.is_finished(),
+                "the probe should wait for the account-store lock"
+            );
+            lock.unlock().unwrap();
+            let output = task.await.unwrap();
+            assert!(probe_error_message(&output).is_none(), "{output:?}");
+        });
+    }
+
+    #[test]
     fn a_successful_dashboard_probe_saves_accepted_history() {
         let data = TestData::new();
         let plugin = history_plugin();

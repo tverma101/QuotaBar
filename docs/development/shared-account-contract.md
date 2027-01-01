@@ -27,7 +27,8 @@ This mapping uses the account context already loaded by the Windows caller. Exis
 storage and publication fences remain in Windows. Synthetic tests now cover OpenRouter's complete
 saved-account dispatch and acceptance path, including both account keys, errors, cancellation and
 the absence of local history. [Local transport tests](http-transport.md) cover the host's routing
-policy; live endpoint behavior and provider metadata still need qualification before cutover.
+policy. Canonical descriptors and physical icons are prepared independently of runtime plugin assets;
+live endpoint behavior and remaining fixture differences still need qualification before cutover.
 The mapping is not a new account-store reader.
 
 ## Z.ai binding
@@ -45,8 +46,8 @@ passes and after a base-card scan has warmed the cache. Live subscription cache 
 keyed by the selected API key. A credential for another provider family fails with an account-setup
 error instead of triggering machine discovery.
 
-This prepares account isolation. Fixture parity, complete probe dispatch tests and provider
-metadata still need qualification before Windows cutover.
+This prepares account isolation. Canonical metadata is prepared without activating the provider;
+fixture parity and complete probe dispatch tests still need qualification before Windows cutover.
 
 ## Windows result acceptance
 
@@ -66,9 +67,14 @@ rejecting an old result does not erase a newer identity.
 Use `CollectedProbe` and its acceptance callback when publication is deferred. Keep cache and history
 writes inside that callback, which must not edit the account store. Dropping a collected probe saves
 neither history nor verified identity. Direct runtime helpers perform their history acceptance
-before returning. Legacy CLI list, probe, export and TUI commands still use machine discovery and
-do not select saved account overrides. These checks cover the Windows account store; native
-login-source lifecycle requirements below still apply before further engine cutovers.
+before returning. Legacy CLI list, probe, limits, live export, daemon and TUI workers load the base
+card's current saved credentials, label and registered Codex home on every refresh. Their existing
+inventory remains base cards only; use CLI `read` for saved extra instances. An absent base row still
+creates a store-backed probe context, so adding a saved login before receiver acceptance rejects an
+in-flight machine-discovery result. Unreadable stores and mismatched saved identities fail before
+provider code runs. These checks cover receiver acceptance and daily history; the TUI's later display
+queue and optional JSONL snapshots do not add a second account check. Native login-source lifecycle
+requirements below still apply before further engine cutovers.
 
 ## Provider matrix
 

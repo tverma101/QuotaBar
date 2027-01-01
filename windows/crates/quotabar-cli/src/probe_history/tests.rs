@@ -1,5 +1,23 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+pub(crate) struct AccountTestKey {
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Drop for AccountTestKey {
+    fn drop(&mut self) {
+        quotabar_core::provider_accounts::set_test_master_key(None);
+    }
+}
+
+pub(crate) fn account_test_key() -> AccountTestKey {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let lock = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    quotabar_core::provider_accounts::set_test_master_key(Some([39; 32]));
+    AccountTestKey { _guard: lock }
+}
 
 pub(crate) struct TestData(pub PathBuf);
 
@@ -126,14 +144,7 @@ fn persistence_failure_keeps_the_measurement_and_adds_a_friendly_warning() {
 #[test]
 fn saved_account_changes_reject_cli_quota_and_history_but_valid_rotation_accepts() {
     use quotabar_core::provider_accounts::{self, ProviderAccount, ProviderCredential};
-    struct TestKey;
-    impl Drop for TestKey {
-        fn drop(&mut self) {
-            provider_accounts::set_test_master_key(None);
-        }
-    }
-    provider_accounts::set_test_master_key(Some([39; 32]));
-    let _key = TestKey;
+    let _key = account_test_key();
     for mutation in [
         "unchanged",
         "rename",
