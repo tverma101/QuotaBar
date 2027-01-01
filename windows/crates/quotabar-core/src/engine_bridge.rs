@@ -423,5 +423,12 @@ mod openrouter_fixtures_tests;
 mod openrouter_dispatch_tests;
 
 #[cfg(test)]
+#[path = "engine_bridge/zai_dispatch_support.rs"]
+mod zai_dispatch_support;
+#[cfg(test)]
+#[path = "engine_bridge/zai_dispatch_tests.rs"]
+mod zai_dispatch_tests;
+
+#[cfg(test)]
 #[path = "engine_bridge_tests.rs"]
 mod tests;

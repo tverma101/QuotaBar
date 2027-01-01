@@ -23,7 +23,7 @@ use crate::model::{
 use crate::pricing::{self, PricingStore};
 use crate::{qlog, time};
 use mapper::{
-    is_no_coding_plan, map, plan_name as parse_plan_name, INVALID_RESPONSE_ERROR,
+    is_no_coding_plan, map_quota, plan_name as parse_plan_name, INVALID_RESPONSE_ERROR,
     NO_CODING_PLAN_ERROR,
 };
 use std::collections::BTreeSet;
@@ -84,6 +84,13 @@ impl ZAIProvider {
             sub_cache: Mutex::new(None),
             pricing_store: None,
         }
+    }
+
+    /// Keep downstream history fixtures off the shared pricing cache and catalog network.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_fixture_pricing_store(mut self, pricing: Arc<PricingStore>) -> Self {
+        self.pricing_store = Some(pricing);
+        self
     }
 
     fn effective_spec(&self) -> ApiKeySpec {
@@ -159,22 +166,25 @@ impl ZAIProvider {
             snap.clears_prior_menu_bar_quota_state = Some(true);
             return snap;
         }
-        // Only ask for the plan once the quota request succeeded with a usable plan. Failed,
-        // unauthorized, rate-limited, and no-plan responses already decide the snapshot, so a
-        // second request would only add latency and load.
+        // Validate the quota before fetching or caching a plan. A malformed successful response
+        // already decides the result and must not seed the next refresh's subscription cache.
+        let lines = match map_quota(&quota_resp.body, ctx.now) {
+            Ok(lines) => lines,
+            Err(_) => {
+                return ProviderSnapshot::error(
+                    &self.info,
+                    INVALID_RESPONSE_ERROR,
+                    ErrorCategory::Decoding,
+                    ctx.now,
+                )
+            }
+        };
         let sub_body = match self.subscription_body(&api_key, ctx) {
             Ok(body) => body,
             Err(()) => return cancelled_snapshot(&self.info, ctx),
         };
-        match map(&quota_resp.body, sub_body.as_deref(), ctx.now) {
-            Ok(mapped) => ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now),
-            Err(_) => ProviderSnapshot::error(
-                &self.info,
-                INVALID_RESPONSE_ERROR,
-                ErrorCategory::Decoding,
-                ctx.now,
-            ),
-        }
+        let plan = sub_body.as_deref().and_then(parse_plan_name);
+        ProviderSnapshot::new(&self.info, plan, lines, ctx.now)
     }
 
     fn subscription_body(
