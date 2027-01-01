@@ -1853,8 +1853,9 @@ pub fn run() {
                 );
             }
 
-            let (_, plugins) =
+            let (_, mut plugins) =
                 plugin_engine::initialize_plugins(&app_data_dir, resource_dir.as_deref());
+            plugin_engine::engine_metadata::supplement(&app_data_dir, &mut plugins);
             let known_plugin_ids: Vec<String> =
                 plugins.iter().map(|p| p.manifest.id.clone()).collect();
             local_http_api::init(&app_data_dir, known_plugin_ids);

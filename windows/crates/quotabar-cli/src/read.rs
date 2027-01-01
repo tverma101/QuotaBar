@@ -8,6 +8,15 @@ use std::collections::BTreeMap;
 
 pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
     let paths = super::resolve_install_paths()?;
+    run_with_paths(&paths, provider, force, diagnose)
+}
+
+pub(super) fn run_with_paths(
+    paths: &quotabar_core::paths::CliPaths,
+    provider: Option<&str>,
+    force: bool,
+    diagnose: bool,
+) -> Result<i32> {
     let mut snapshots = match read_cache(&paths.app_data) {
         Ok(snapshots) => snapshots,
         // A forced refresh replaces every value, so a damaged cache must not block it.
@@ -23,13 +32,16 @@ pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
         super::embedded_plugins::materialize_into_app_data(&paths.app_data)?;
         plugins = plugin_engine::discover_plugin_dirs(&paths.app_data, paths.resource_dir.as_deref());
     }
-    if plugins.is_empty() {
+    if plugins.is_empty() && plugin_engine::engine_metadata::selected_ids().next().is_none() {
         anyhow::bail!("No providers found. {}", quotabar_core::paths::plugins_empty_diagnostic(
             &paths.resource_resolution
         ));
     }
 
-    let known = plugins.keys().cloned().collect::<Vec<_>>();
+    let mut known = plugins.keys().cloned().collect::<Vec<_>>();
+    known.extend(plugin_engine::engine_metadata::selected_ids().map(str::to_owned));
+    known.sort();
+    known.dedup();
     let provider = provider.map(str::to_ascii_lowercase);
     let ids = selection.matching_ids(&known, provider.as_deref());
     if let (Some(provider), true) = (provider, ids.is_empty()) {
@@ -56,12 +68,15 @@ pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
         }
         let base_id = selection.base_id(id);
         if !loaded_plugins.contains_key(base_id) {
-            let plugin = plugin_engine::manifest::load_single_plugin(&plugins[base_id]);
+            let plugin = load_provider(
+                &paths.app_data, base_id, plugins.get(base_id).map(|dir| dir.as_path()),
+            );
             match plugin {
-                Ok(plugin) if plugin.manifest.id == base_id => {
+                Ok(plugin) => {
                     loaded_plugins.insert(base_id, plugin);
                 }
-                _ => {
+                Err(error) => {
+                    log::error!("[cli:{id}] could not load provider: {error:#}");
                     errors.push(LimitsError {
                         provider_id: id.clone(),
                         message: "Could not load the provider plugin.".into(),
@@ -172,4 +187,24 @@ pub fn run(provider: Option<&str>, force: bool, diagnose: bool) -> Result<i32> {
         println!("{}", serde_json::to_string_pretty(&limits)?);
     }
     Ok(if failed { 4 } else { 0 })
+}
+
+fn load_provider(
+    app_data: &std::path::Path, id: &str, disk: Option<&std::path::Path>,
+) -> Result<plugin_engine::manifest::LoadedPlugin> {
+    if let Some(dir) = disk {
+        let result = plugin_engine::manifest::load_single_plugin(dir)
+            .map_err(|error| anyhow::anyhow!("{error}"))
+            .and_then(|plugin| {
+                anyhow::ensure!(plugin.manifest.id == id, "Provider identity did not match");
+                Ok(plugin)
+            })
+            .with_context(|| format!("Could not load provider {id} at {}", dir.display()));
+        match result {
+            Ok(plugin) => return Ok(plugin),
+            Err(error) if !quotabar_core::engine_bridge::serves(id) => return Err(error),
+            Err(error) => log::error!("[cli:{id}] disk metadata unavailable: {error:#}"),
+        }
+    }
+    plugin_engine::engine_metadata::load(app_data, id)
 }

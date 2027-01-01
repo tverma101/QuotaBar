@@ -366,6 +366,34 @@ fn an_engine_provider_loads_without_a_script() {
 
 #[test]
 #[serial]
+fn compiled_metadata_reaches_normal_engine_dispatch_without_installed_assets() {
+    let data = app_data();
+    let home = hermes_home();
+    let database = rusqlite::Connection::open(home.path().join("state.db")).unwrap();
+    database
+        .execute_batch(include_str!("../../../../fixtures/providers/hermes/state.sql"))
+        .unwrap();
+    // Normal dispatch uses the wall clock; retain measured history in its current chart window.
+    let now = chrono::Utc::now().timestamp();
+    database.execute(
+        "UPDATE sessions SET started_at=?1, ended_at=?2 WHERE id='today'",
+        rusqlite::params![now - 120, now - 60],
+    ).unwrap();
+    drop(database);
+    let plugin = quotabar_core::plugin_engine::engine_metadata::load(&data, "hermes").unwrap();
+    assert!(plugin.entry_script.is_empty());
+    assert!(!plugin.plugin_dir.join("plugin.js").exists());
+    let output = run_probe(&plugin, &data, "test");
+    assert_eq!(output.provider_id, "hermes");
+    assert_eq!(output.display_name, "Hermes");
+    assert_eq!(output.icon_url, plugin.icon_data_url);
+    assert!(output.lines.iter().any(|line| matches!(line, MetricLine::BarChart { label, points, .. }
+        if label == "Usage Trend" && points.iter().any(|point| point.value > 0.0))));
+    assert!(!output.lines.iter().any(|line| matches!(line, MetricLine::Badge { label, .. } if label == "Error")));
+}
+
+#[test]
+#[serial]
 fn only_the_first_setup_counts() {
     let app_data = app_data();
     assert!(!engine_bridge::configure_once(Path::new("elsewhere")));
