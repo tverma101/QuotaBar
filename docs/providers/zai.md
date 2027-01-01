@@ -60,6 +60,11 @@ estimate cost at public API rates. This is local app usage, not the Coding Plan 
 figure. A day with no recorded ZCode usage reads "No data" rather than a zero. They appear below
 the caret and are not pinned by default. Damaged SQLite rows are skipped with a warning and a note on the card, so the rest of the history remains visible.
 
+QuotaBar reuses local history only while the database, its WAL and rollback journal, the pricing
+catalogue, and the local time zone stay unchanged. Build grants are cached separately by their
+individual LevelDB files. Recently changed files and incomplete reads are scanned again on the next
+refresh. Restarting the app preserves those checks and rechecks grant start and expiry times.
+
 ## Under the hood
 
 Two undocumented internal endpoints Z.ai's own subscription UI uses (stable in practice):

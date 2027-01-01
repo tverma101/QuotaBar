@@ -20,6 +20,8 @@ rusqlite = { version = "0.32", features = ["bundled", "functions", "hooks", "blo
 tempfile = "3"
 # Local calendar math (day keys follow the user's time zone exactly like Swift's Calendar.current).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Already used by chrono and Windows; identifies historical local-date rules for persisted history.
+iana-time-zone = "0.1"
 # Fast newline / marker search in JSONL scanners.
 memchr = "2"
 # Log redaction patterns; the same small engine the Windows app already ships.
