@@ -39,6 +39,11 @@ Use Hermes as usual. QuotaBar reads Hermes' session database at `~/.hermes/state
 `%LOCALAPPDATA%\hermes\state.db` when there is no explicit `HERMES_HOME`. This is the SQLite store Hermes keeps its sessions, token
 counters, and billing metadata in. Read-only: QuotaBar never writes to it, and no data leaves your Mac.
 
+On Windows, Hermes refreshes through QuotaBar's shared Rust engine by default. To return to the
+bundled plugin for rollback, set `QUOTABAR_ENGINE_PROVIDERS` to a value without Hermes (for example
+`openrouter`, or an empty value), then fully quit and restart QuotaBar. Saved history and settings
+are unchanged.
+
 ## Troubleshooting
 
 Replacing or restoring the session database is picked up on the next refresh, even when its

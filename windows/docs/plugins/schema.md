@@ -39,12 +39,14 @@ plugins/<id>/
 
 Bundled plugins live under `src-tauri/resources/bundled_plugins/<id>/`.
 
-Providers explicitly selected for shared engine refresh may omit the entry script. When their
-installed descriptor is missing, the host supplies compiled canonical metadata and an icon under
+Providers served by the shared engine may omit the entry script. When their installed descriptor
+is missing, the host supplies compiled canonical metadata and an icon under
 `engine-providers/<id>/` in app data. Existing disk and development descriptors take precedence.
-The registry prepares Hermes, OpenRouter and Z.ai metadata. Hermes and OpenRouter can be selected
-with `QUOTABAR_ENGINE_PROVIDERS`; Z.ai remains gated. Every provider uses its plugin by default.
-Preparing metadata does not enable a provider or change saved display settings.
+The registry prepares Hermes, OpenRouter and Z.ai metadata. Hermes refreshes in the shared engine
+by default on Windows; OpenRouter can be selected with `QUOTABAR_ENGINE_PROVIDERS`; Z.ai remains
+gated. `QUOTABAR_ENGINE_PROVIDERS` replaces the default selection, so an empty value returns every
+provider to its plugin. Preparing metadata does not enable a provider or change saved display
+settings.
 
 ## Manifest Schema (`plugin.json`)
 

@@ -54,9 +54,10 @@ the built-in providers are created, so their scanners use the configured locatio
 See the [provider path matrix](shared-provider-paths.md) for native roots, overrides, search order,
 and the remaining Windows discovery work. The [shared account contract](shared-account-contract.md)
 records credential precedence, history ownership and the remaining account lifecycle work.
-The [OpenRouter response fixtures](../../fixtures/providers/openrouter/README.md) compare the
-engine and retained Windows plugin on saved data, with the accepted differences for explicit opt-in.
-The [HTTP transport contract](http-transport.md) describes host-selected routing and proxy policy.
+The [Hermes](../../fixtures/providers/hermes/README.md) and
+[OpenRouter](../../fixtures/providers/openrouter/README.md) fixtures compare the engine and retained
+Windows plugin on saved data. The [HTTP transport contract](http-transport.md) describes
+host-selected routing and proxy policy.
 
 `windows/crates/quotabar-core/src/engine_host.rs` gives the engine the app's log, environment values
 and saved credentials. `engine_bridge.rs` runs a refresh and converts the snapshot to plugin output,
@@ -64,28 +65,34 @@ so the app, CLI and local API read it in the same shape. `plugin.json` and the i
 provider, and one refresh uses the engine or the plugin, never both. If a selected provider has no
 installed descriptor, the host loads its compiled canonical manifest and writes its icon under
 `engine-providers/<id>/` in app data for notifications. Existing disk and development descriptors
-win. The metadata registry prepares Hermes, OpenRouter and Z.ai without extending the refresh
-allowlist. The CLI runs its existing embedded-plugin installation fallback first; `read` lists
+win. The metadata registry prepares Hermes, OpenRouter and Z.ai; `serves()` decides which
+providers refresh in the engine. The CLI runs its existing embedded-plugin installation fallback first; `read` lists
 selected engine IDs without touching their assets until a refresh needs them. A failed metadata
 write is logged and cannot replace a valid installed provider or block an unrelated cached read.
 
-Every provider stays on its plugin by default. Hermes and OpenRouter support explicit engine opt-in.
-To try Hermes in the engine, set
-`QUOTABAR_ENGINE_PROVIDERS=hermes` before starting the app or CLI, and `HERMES_HOME` if Hermes keeps
-its data outside the standard folders. Without an override, Windows checks
-`%LOCALAPPDATA%\hermes\state.db` before `~/.hermes/state.db`; macOS keeps `~/.hermes/state.db`.
-To try OpenRouter, set `QUOTABAR_ENGINE_PROVIDERS=openrouter` before launching, or use
-`QUOTABAR_ENGINE_PROVIDERS=hermes,openrouter` for both. OpenRouter uses each card's saved key;
-only an unconfigured base card may discover config or environment credentials. It does not rotate
-keys or contribute machine history. The opt-in preserves specific network/HTTP errors, reports
-unreadable configuration, and accepts numeric tier flags as described in its fixture corpus.
-Live provider TLS and remote proxy behavior remain unverified. Defaults and bundled plugins remain
-in place pending the separate default cutover.
+Hermes refreshes in the shared engine by default on Windows. OpenRouter supports explicit engine
+opt-in, and every other provider stays on its plugin. `HERMES_HOME` still selects Hermes' data
+folder; without an override, Windows checks `%LOCALAPPDATA%\hermes\state.db` before
+`~/.hermes/state.db`, and macOS keeps `~/.hermes/state.db`. `QUOTABAR_ENGINE_PROVIDERS` is a
+comma-separated provider list limited to `PROVIDERS` in `engine_bridge.rs`. When unset, only the
+default Hermes selection uses the engine. When set, the list replaces that default: set
+`QUOTABAR_ENGINE_PROVIDERS=openrouter` to run only OpenRouter in the engine, or
+`QUOTABAR_ENGINE_PROVIDERS=hermes,openrouter` to run both. An empty value returns every provider to
+its plugin. Startup logs each provider that uses the engine, warns when an explicit list removes a
+default provider, and warns about unsupported IDs.
 
-For rollback, remove `openrouter` from the selection (or unset it), then fully quit and restart the
-app or CLI. Its retained plugin resumes using the same saved accounts; no credential or data migration
-is needed. The environment value is a comma-separated list limited to `PROVIDERS` in `engine_bridge.rs`;
-startup logs each accepted selection and warns about unsupported IDs.
+OpenRouter uses each card's saved key; only an unconfigured base card may discover config or
+environment credentials. It does not rotate keys or contribute machine history. Its opt-in preserves
+specific network/HTTP errors, reports unreadable configuration, and accepts numeric tier flags as
+described in its fixture corpus. Hermes keeps its existing error messages and history qualifications
+from the shared fixture corpus. Live provider TLS and remote proxy behavior remain unverified.
+OpenRouter's bundled plugin and default remain in place pending its separate default cutover;
+Hermes' retained plugin remains for rollback.
+
+For rollback, set `QUOTABAR_ENGINE_PROVIDERS` to a list without the provider to return it to its
+retained plugin (for Hermes, `openrouter` or an empty value; for OpenRouter, leave it out or unset
+it), then fully quit and restart the app or CLI. The retained plugin resumes using the same saved
+accounts and history; no credential or data migration is needed.
 
 The desktop app collects Hermes daily history in its bounded deferred queue. It saves accepted successful results
 only when Save History is enabled and the account's probe generation is still current, preserving

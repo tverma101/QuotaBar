@@ -65,12 +65,15 @@ A period spend of `$0.00` is shown as a real, measured zero (the API reports it 
 
 ## Windows Shared Engine Preview
 
-Windows and the Rust CLI still use the bundled plugin by default. To opt into the same OpenRouter
-provider engine used by macOS, set `QUOTABAR_ENGINE_PROVIDERS=openrouter` before starting the app or CLI.
-Use `hermes,openrouter` to select both supported engine providers. Each saved account uses its own key;
-an extra account without a usable saved key never borrows this machine's config or environment key.
+Windows and the Rust CLI still use the bundled OpenRouter plugin by default; Hermes is the only
+provider that uses the shared engine without a setting. To opt into the same OpenRouter provider
+engine used by macOS, set `QUOTABAR_ENGINE_PROVIDERS=openrouter` before starting the app or CLI. That
+explicit list replaces the default selection, so Hermes returns to its plugin unless you use
+`hermes,openrouter` to run both. Each saved account uses its own key; an extra account without a
+usable saved key never borrows this machine's config or environment key.
 
 The preview keeps specific network and HTTP errors and accepts the engine's existing numeric tier
 flags. Live provider TLS and remote proxy behavior have not been qualified for this preview. To
-roll back, remove OpenRouter from that environment setting and fully quit and restart the app or CLI.
-The bundled plugin resumes using the same saved accounts. No key or data migration is needed.
+roll back, leave OpenRouter out of that environment setting (or unset it) and fully quit and restart
+the app or CLI. The bundled plugin resumes using the same saved accounts. No key or data migration
+is needed.

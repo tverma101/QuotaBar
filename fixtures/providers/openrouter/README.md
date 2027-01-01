@@ -9,8 +9,9 @@ The same files run in the engine tests and the Windows core tests. The latter al
 OpenRouter JavaScript plugin in QuickJS through its ordinary account-aware runtime and mock HTTP
 host. Both paths replay every case twice. The plugin uses base and extra account IDs, with synthetic
 saved keys; local credential discovery is disabled. No live probe runs both implementations.
-The fixtures do not change provider selection. Hermes and OpenRouter support explicit engine opt-in;
-all providers still use their plugins by default.
+The fixtures do not change provider selection. Hermes refreshes in the shared engine by default on
+Windows; OpenRouter supports explicit engine opt-in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the
+selection for rollback.
 
 Windows core tests also send every case twice through saved base and extra accounts, runtime
 dispatch, the bridge and an injected engine containing the real OpenRouter provider. Each account

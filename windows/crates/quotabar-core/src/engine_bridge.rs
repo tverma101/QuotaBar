@@ -33,7 +33,12 @@ pub(crate) mod test_runtime;
 /// Providers that may refresh in the engine on Windows.
 pub const PROVIDERS: &[&str] = &["hermes", "openrouter"];
 
-/// Comma-separated provider IDs to refresh in the engine. Unset keeps every provider on its plugin.
+/// Providers that refresh in the engine unless [`PROVIDERS_ENV`] overrides the selection.
+pub const DEFAULT_PROVIDERS: &[&str] = &["hermes"];
+
+/// Comma-separated provider IDs to refresh in the engine. Unset uses [`DEFAULT_PROVIDERS`] in the
+/// engine and every other provider's plugin. When set, the list replaces the default selection;
+/// an empty value returns every provider to its plugin.
 pub const PROVIDERS_ENV: &str = "QUOTABAR_ENGINE_PROVIDERS";
 
 /// Gives the engine this app's log, credentials and data folder. Call before any engine use.
@@ -50,11 +55,21 @@ pub fn configure_once(app_data: &Path) -> bool {
             log::error!("[engine] HTTP was initialized before desktop host configuration");
             panic!("shared engine HTTP must be configured before first use");
         }
-        for id in requested(&std::env::var(PROVIDERS_ENV).unwrap_or_default()) {
-            if PROVIDERS.contains(&id) {
-                log::info!("[engine] {id} refreshes in the shared engine");
-            } else {
+        let setting = std::env::var(PROVIDERS_ENV).ok();
+        for id in requested(setting.as_deref().unwrap_or_default()) {
+            if !PROVIDERS.contains(&id) {
                 log::warn!("[engine] {PROVIDERS_ENV} names {id}, which the shared engine doesn't refresh yet");
+            }
+        }
+        for id in PROVIDERS {
+            if serves_setting(setting.as_deref(), id) {
+                if setting.is_none() && DEFAULT_PROVIDERS.contains(id) {
+                    log::info!("[engine] {id} refreshes in the shared engine (default)");
+                } else {
+                    log::info!("[engine] {id} refreshes in the shared engine");
+                }
+            } else if setting.is_some() && DEFAULT_PROVIDERS.contains(id) {
+                log::warn!("[engine] {id} uses its retained plugin ({PROVIDERS_ENV} overrides the default)");
             }
         }
     });
@@ -67,7 +82,14 @@ pub fn serves(provider_id: &str) -> bool {
     if test_runtime::engine(provider_id).is_some() {
         return true;
     }
-    std::env::var(PROVIDERS_ENV).is_ok_and(|setting| selects(&setting, provider_id))
+    serves_setting(std::env::var(PROVIDERS_ENV).ok().as_deref(), provider_id)
+}
+
+fn serves_setting(setting: Option<&str>, provider_id: &str) -> bool {
+    match setting {
+        Some(setting) => selects(setting, provider_id),
+        None => DEFAULT_PROVIDERS.contains(&provider_id),
+    }
 }
 
 fn selects(setting: &str, provider_id: &str) -> bool {
@@ -440,6 +462,10 @@ mod zai_fixtures_tests;
 #[cfg(test)]
 #[path = "engine_bridge/openrouter_rollout_tests.rs"]
 mod openrouter_rollout_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/hermes_rollout_tests.rs"]
+mod hermes_rollout_tests;
 
 #[cfg(test)]
 #[path = "engine_bridge_tests.rs"]
