@@ -81,7 +81,9 @@ Hermes and Devin database caches include file identity and metadata-change time 
 and modification time for the database, WAL and rollback journal. A same-size replacement or
 rewrite with a restored modification time invalidates cached results. These checks read only
 metadata; unavailable revision metadata disables cache reuse and leaves errors to the ordinary
-reader. Windows uses attribute-only handles shared with readers, writers and deletion.
+reader. Metadata must also have settled for two seconds before its captured stamp can be reused;
+same-tick writes stay uncached, and a later eligible stamp requires a fresh read. Windows uses
+attribute-only handles shared with readers, writers and deletion.
 
 The engine discards results when a refresh is cancelled, even if a provider finishes its final
 operation before observing cancellation. Hermes SQLite queries observe the caller's cancellation

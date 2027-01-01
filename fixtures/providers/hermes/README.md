@@ -31,7 +31,7 @@ files without checking its meaning.
 ## Database Changes And Clock Boundaries
 
 The adversarial-cases.json file replays nine portable sequences against one scanner per sequence.
-Every step runs twice, checking changed data and then the unchanged cached result. Each starts
+Every step runs twice, checking changed data and then a repeated read. Each starts
 with only the today session from state.sql. The adversarial-expected.json file supplies exact
 period, daily, model, error, cost-completeness and partial-session facts. No pricing feed, network,
 real credentials or user history is used.
@@ -74,4 +74,9 @@ Run the additional engine and Windows history-adapter checks from the repository
 The Windows check reuses the same corpus and checks raw daily totals, cost-completeness,
 partial/saturation flags, empty/error history suppression and friendly error output. Native
 engine tests also check preserved-mtime rewrites of the database, WAL and rollback journal.
+Recent metadata is deliberately ineligible for caching for two seconds: consecutive writes can
+share one filesystem timestamp tick. Eligibility is captured with the stamp, so an old cached
+result cannot become reusable merely as time passes. A newly eligible stamp forces a fresh read.
+Pure clock-controlled tests cover this rule; one credential-cache integration test waits for
+settled metadata to check a real cache hit before a new write invalidates it.
 Concurrent-writer consistency and native Windows DST remain separate fixture work in issue 343.

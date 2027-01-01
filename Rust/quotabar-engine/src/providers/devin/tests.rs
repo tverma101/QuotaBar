@@ -237,6 +237,9 @@ fn undecodable_app_auth_is_unreadable() {
 fn app_auth_is_read_once_until_the_state_database_changes() {
     let fixture = Fixture::new();
     fixture.write_app_auth(r#"{"apiKey":"first"}"#);
+    // Cache admission waits for metadata to settle so same-tick rewrites cannot be hidden.
+    // This integration test deliberately exercises an admitted cache hit, then a fresh rewrite.
+    std::thread::sleep(std::time::Duration::from_secs(3));
     let store = fixture.store();
     let db = fixture.state_db();
     assert_eq!(store.load_app_auth(&db).unwrap().unwrap().api_key, "first");

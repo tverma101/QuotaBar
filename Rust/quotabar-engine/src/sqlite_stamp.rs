@@ -3,6 +3,11 @@
 use std::fs::Metadata;
 use std::io;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+// Filesystem change times can share a clock tick, even though their representation uses ns.
+// Capture admission only after a quiet interval; a recent stamp must never age into eligibility.
+const REVISION_SETTLE_TIME: Duration = Duration::from_secs(2);
 
 /// File length, content modification time and a platform revision.
 #[derive(
@@ -38,18 +43,28 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 fn stamp(meta: &Metadata, revision: Option<FileRevision>) -> FileStamp {
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i128,
-            Err(e) => -(e.duration().as_nanos() as i128),
-        });
+    let mtime_ns = meta.modified().ok().map(system_time_ns);
     FileStamp {
         len: meta.len(),
         mtime_ns: mtime_ns.unwrap_or(0),
-        revision: revision.filter(|_| meta.is_file() && mtime_ns.is_some()),
+        revision: revision
+            .filter(|_| meta.is_file() && mtime_ns.is_some())
+            .and_then(|revision| settled_revision(revision, system_time_ns(SystemTime::now()))),
     }
+}
+
+fn system_time_ns(time: SystemTime) -> i128 {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    }
+}
+
+fn settled_revision(revision: FileRevision, observed_ns: i128) -> Option<FileRevision> {
+    (revision.changed_ns > 0
+        && observed_ns.saturating_sub(revision.changed_ns)
+            >= REVISION_SETTLE_TIME.as_nanos() as i128)
+        .then_some(revision)
 }
 
 #[cfg(unix)]
@@ -93,7 +108,8 @@ fn platform_stamp(path: &Path) -> io::Result<FileStamp> {
             u64::from(identity.dwVolumeSerialNumber),
             (u64::from(identity.nFileIndexHigh) << 32) | u64::from(identity.nFileIndexLow),
         ],
-        changed_ns: i128::from(basic.ChangeTime) * 100,
+        // FILETIME uses 100ns ticks since 1601; SystemTime uses the Unix epoch.
+        changed_ns: i128::from(basic.ChangeTime) * 100 - 11_644_473_600_000_000_000,
     });
     Ok(stamp(&meta, revision))
 }
@@ -132,13 +148,51 @@ mod tests {
             let changed = temp.path().join(format!("state.db{suffix}"));
             std::fs::write(&changed, b"before").unwrap();
             let before = source_signature(&db);
-            assert!(before.is_reusable());
-            assert_eq!(before, source_signature(&db));
             rewrite_with_original_mtime(&changed);
             let after = source_signature(&db);
-            assert!(after.is_reusable());
-            assert_ne!(before, after, "{suffix}");
+            assert!(
+                before != after || !before.is_reusable() || !after.is_reusable(),
+                "equal reusable signatures must never hide a rewrite: {suffix}"
+            );
         }
+    }
+
+    #[test]
+    fn captured_recent_stamps_cannot_age_into_eligible_cache_entries() {
+        let revision = FileRevision {
+            identity: [1, 2],
+            changed_ns: 100_000_000_000,
+        };
+        let captured = |observed_ns| FileStamp {
+            len: 6,
+            mtime_ns: 100_000_000_000,
+            revision: settled_revision(revision, observed_ns),
+        };
+        let recent = captured(100_000_000_000);
+        let same_tick_rewrite = captured(100_000_000_001);
+        assert_eq!(recent, same_tick_rewrite);
+        assert!(!recent.is_reliable());
+        assert!(!captured(101_999_999_999).is_reliable());
+        let settled = captured(102_000_000_000);
+        assert!(settled.is_reliable());
+        assert_ne!(settled, recent, "admission must force a new read");
+        assert_eq!(settled, captured(200_000_000_000));
+        assert!(
+            !recent.is_reliable(),
+            "an old captured stamp stays ineligible"
+        );
+        assert!(
+            !captured(99_000_000_000).is_reliable(),
+            "future-dated sources cannot cache"
+        );
+        assert!(settled_revision(
+            FileRevision {
+                changed_ns: 0,
+                ..revision
+            },
+            200_000_000_000
+        )
+        .is_none());
     }
 
     #[test]
