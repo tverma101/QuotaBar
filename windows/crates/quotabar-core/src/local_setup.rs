@@ -24,7 +24,6 @@ const FILES: &[(&str, &[&str])] = &[
     ("factory", &["~/.factory/auth.v2.file", "~/.factory/auth.v2.keyring", "~/.factory/auth.encrypted", "~/.factory/auth.json"]),
     ("freebuff", &["~/.config/manicode/credentials.json"]),
     ("grok", &["~/.grok/auth.json", "~/.grok/sessions"]),
-    ("hermes", &["%L/hermes/state.db", "~/.hermes/state.db"]),
     ("jetbrains-ai-assistant", &["~/.junie/secure_credentials.json", "~/.junie/sessions"]),
     ("kimi", &["~/.kimi-code/credentials/kimi-code.json", "~/.kimi/credentials/kimi-code.json"]),
     ("kiro", &["~/.aws/sso/cache/kiro-auth-token.json", "%R/Kiro/User/globalStorage/state.vscdb"]),
@@ -40,7 +39,6 @@ const SETTINGS: &[(&str, &str, Option<&str>)] = &[
     ("claude", "CLAUDE_CONFIG_DIR", Some("projects")),
     ("codex", "CODEX_HOME", Some("auth.json")),
     ("codex", "CODEX_HOME", Some("sessions")),
-    ("hermes", "HERMES_HOME", Some("state.db")),
     ("kimi", "KIMI_CODE_HOME", Some("credentials/kimi-code.json")),
     ("amp", "AMP_API_KEY", None),
     ("command-code", "COMMAND_CODE_API_KEY", None),
@@ -62,9 +60,14 @@ pub fn detected_providers() -> Vec<String> {
         dirs::config_dir().as_deref(),
         resolve_env_value,
     );
-    use crate::cursor_paths::{resolve_cursor_state_db_for, CursorInstall};
-    if resolve_cursor_state_db_for(CursorInstall::Stable).is_some() {
-        found.push("cursor".into());
+    use crate::cursor_paths::{CursorInstall, has_local_setup_for};
+    for (id, install) in [
+        ("cursor", CursorInstall::Stable),
+        ("cursor-nightly", CursorInstall::Nightly),
+    ] {
+        if has_local_setup_for(install) {
+            found.push(id.into());
+        }
     }
     found
 }
@@ -93,6 +96,11 @@ fn detect(
         if inside.is_none_or(|inside| Path::new(value.trim()).join(inside).exists()) {
             found.push((*id).into());
         }
+    }
+    if home.is_some_and(|home| {
+        quotabar_engine::providers::hermes::scanner::state_db_path_for(home, &setting).is_file()
+    }) {
+        found.push("hermes".into());
     }
     found
 }
@@ -125,5 +133,37 @@ mod tests {
         for id in FILES.iter().map(|entry| entry.0).chain(SETTINGS.iter().map(|entry| entry.0)) {
             assert!(plugins.join(id).join("plugin.json").exists(), "{id}");
         }
+    }
+
+    #[test]
+    fn hermes_setup_follows_the_selected_shared_source() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let fallback = home.join(".hermes/state.db");
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        std::fs::write(&fallback, []).unwrap();
+        let discover = |value: Option<&str>| {
+            detect(Some(home), None, None, |name| {
+                if name == "HERMES_HOME" { value.map(str::to_owned) } else { None }
+            }).iter().any(|id| id == "hermes")
+        };
+        assert!(discover(None));
+        assert!(discover(Some("  ")));
+        assert!(
+            !discover(Some("~/selected")),
+            "an explicit missing profile suppresses stale defaults"
+        );
+        let selected = home.join("selected/state.db");
+        std::fs::create_dir_all(selected.parent().unwrap()).unwrap();
+        std::fs::write(&selected, []).unwrap();
+        assert!(
+            discover(Some(" ~/selected ")),
+            "the selected source expands the home directory"
+        );
+        std::fs::remove_file(selected).unwrap();
+        assert!(
+            !discover(Some("~/selected")),
+            "removing the selected source cannot revive old history"
+        );
     }
 }

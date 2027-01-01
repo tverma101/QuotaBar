@@ -23,19 +23,10 @@ pub fn scan(
 }
 
 fn state_db_path() -> std::path::PathBuf {
-    if let Some(home) = crate::plugin_engine::host_api::resolve_env_value("HERMES_HOME") {
-        return expand_tilde(home.trim()).join("state.db");
-    }
-    #[cfg(windows)]
-    {
-        let local = crate::plugin_engine::host_api::resolve_env_value("LOCALAPPDATA")
-            .unwrap_or_else(|| "~/AppData/Local".to_string());
-        let native = expand_tilde(&local).join("hermes").join("state.db");
-        if native.exists() {
-            return native;
-        }
-    }
-    expand_tilde("~/.hermes").join("state.db")
+    quotabar_engine::providers::hermes::scanner::state_db_path_for(
+        &expand_tilde("~"),
+        &crate::plugin_engine::host_api::resolve_env_value,
+    )
 }
 
 fn scan_path(

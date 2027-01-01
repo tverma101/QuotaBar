@@ -20,6 +20,8 @@ Everything you set in Customize — providers on or off, metric layout, menu-bar
 
 On Windows, Customize checks each time it opens and labels a provider that is off but present on the PC **Setup found**. It looks only for the provider's usual files and settings, never reads the login, and never turns the provider on.
 
+Cursor setup discovery includes the Stable CLI login file, even without an IDE database. Nightly needs its own database and never borrows the Stable login. Hermes follows the same selected database as refresh and gateway accounting: an explicit `HERMES_HOME` suppresses default locations, including when that selected database is missing.
+
 The **Rescan** action in Customize checks again after you install or sign in to a provider. A row marked **Setup found** means QuotaBar found a local setup source; the provider still needs to be enabled by you and may need a refresh or additional configuration.
 
 The **Reset All Customization** button at the top of the Customize provider list restores the default set — Claude (using its preferred account-scoped card if needed), Codex, Grok Build, and registered Codex accounts — and turns other providers off. It asks for confirmation first. See [Dashboard](dashboard.md) for the metric side of that reset.
