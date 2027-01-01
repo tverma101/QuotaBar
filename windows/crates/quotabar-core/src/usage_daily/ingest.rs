@@ -49,6 +49,11 @@ pub(super) static UPSERT: LazyLock<String> = LazyLock::new(|| {
     let same_measurement = "excluded.total_tokens IS usage_daily.total_tokens
         AND excluded.source = usage_daily.source
         AND (excluded.cost_usd IS NULL OR excluded.cost_usd IS usage_daily.cost_usd)";
+    let qualification = |column: &str| format!(
+        "CASE WHEN {replaces} AND excluded.total_tokens IS NOT NULL
+            THEN COALESCE(excluded.{column}, usage_daily.{column})
+            ELSE usage_daily.{column} END"
+    );
     let fields = [
         ("display_name", label("display_name")),
         ("total_tokens", value("total_tokens")),
@@ -60,13 +65,20 @@ pub(super) static UPSERT: LazyLock<String> = LazyLock::new(|| {
             WHEN NOT {replaces} THEN usage_daily.models_json
             WHEN excluded.models_json IS NOT NULL THEN excluded.models_json
             WHEN {same_measurement} THEN usage_daily.models_json END")),
+        // An explicit daily coverage flag also works without a model breakdown. Omission
+        // preserves prior coverage on the same observation; false is a real correction.
         ("cost_incomplete", format!("CASE
+            WHEN {replaces} AND ?12
+                AND (excluded.cost_usd IS NOT NULL OR usage_daily.cost_usd IS NULL)
+                THEN excluded.cost_incomplete
             WHEN {same_measurement} AND excluded.models_json IS NULL THEN usage_daily.cost_incomplete
-            WHEN {replaces} AND excluded.cost_usd IS NOT NULL THEN excluded.cost_incomplete
+            WHEN {replaces} AND excluded.cost_usd IS NOT NULL THEN usage_daily.cost_incomplete
             WHEN {replaces} AND excluded.total_tokens > usage_daily.total_tokens THEN 1
             WHEN NOT {replaces} AND usage_daily.cost_usd IS NULL
                 AND excluded.cost_usd IS NOT NULL THEN 1
             ELSE usage_daily.cost_incomplete END")),
+        ("token_count_saturated", qualification("token_count_saturated")),
+        ("is_partial", qualification("is_partial")),
     ];
     // Compare the merged values, not the input: a smaller scan often changes nothing.
     let assignments = fields
@@ -82,8 +94,9 @@ pub(super) static UPSERT: LazyLock<String> = LazyLock::new(|| {
     format!(
         "INSERT INTO usage_daily (
             instance_id, day_key, display_name, total_tokens, input_tokens,
-            output_tokens, cost_usd, source, ingested_at_ms, models_json, cost_incomplete
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            output_tokens, cost_usd, source, ingested_at_ms, models_json, cost_incomplete,
+            token_count_saturated, is_partial
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?13, ?14)
         ON CONFLICT(instance_id, day_key) DO UPDATE SET
             {assignments}, ingested_at_ms = excluded.ingested_at_ms
         WHERE (usage_daily.source NOT IN ('cursor_billing', 'cursor_billing_csv', 'cursor_events')

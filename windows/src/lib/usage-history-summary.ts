@@ -71,7 +71,7 @@ function daysBack(now: Date, days: number): string {
   return timelineDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
 }
 
-function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated" | "source">) {
+function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated" | "isPartial" | "source">) {
   const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
   const tokens = row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
   total.cost += knownCost ?? 0
@@ -84,7 +84,7 @@ function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "tota
   // A native row at i32::MAX may be saturated; an ordinary sum of separate rows
   // equaling that value is not evidence of scanner saturation. At the JSON
   // precision ceiling the aggregate is no longer reliably exact either.
-  if (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || total.tokens >= Number.MAX_SAFE_INTEGER) {
+  if (row.isPartial === true || row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || total.tokens >= Number.MAX_SAFE_INTEGER) {
     total.tokensLowerBound = true
   }
   if ((tokens > 0 && knownCost == null) || row.costIncomplete || (total.tokensLowerBound && estimated)) total.costIncomplete = true

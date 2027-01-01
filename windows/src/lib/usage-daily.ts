@@ -20,6 +20,8 @@ export type UsageDailyRow = {
   costIncomplete?: boolean
   /** True when the scanner saturated this count at a ceiling; the value is a lower bound. */
   tokenCountSaturated?: boolean | null
+  /** True when the source day is still incomplete, such as an active local session. */
+  isPartial?: boolean | null
   source: string
   ingestedAtMs: number
 }

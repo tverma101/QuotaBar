@@ -150,7 +150,7 @@ function retainedSpendSlices(
       slice.estimated ||= isEstimatedUsageCost(row)
     }
     slice.tokenCount += tokens
-    slice.tokensLowerBound ||= row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || isSaturatedTokenCount(slice.tokenCount)
+    slice.tokensLowerBound ||= row.isPartial === true || row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || isSaturatedTokenCount(slice.tokenCount)
     slice.costIncomplete ||= (!costKnown && tokens > 0) || !!row.costIncomplete || !!slice.tokensLowerBound
     slices.set(row.instanceId, slice)
   }

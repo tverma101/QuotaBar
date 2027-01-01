@@ -220,6 +220,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             source TEXT NOT NULL DEFAULT 'ccusage',
             models_json TEXT,
             cost_incomplete INTEGER NOT NULL DEFAULT 0,
+            token_count_saturated INTEGER,
+            is_partial INTEGER,
             ingested_at_ms INTEGER NOT NULL,
             PRIMARY KEY (instance_id, day_key)
         );
@@ -239,6 +241,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         ("source", "TEXT NOT NULL DEFAULT 'ccusage'"),
         ("models_json", "TEXT"),
         ("cost_incomplete", "INTEGER NOT NULL DEFAULT 0"),
+        ("token_count_saturated", "INTEGER"),
+        ("is_partial", "INTEGER"),
     ];
     let existing = columns()?;
     if additions

@@ -13,6 +13,8 @@ use crate::usage_history::{
 mod ingest;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod flags_tests;
 mod models;
 pub use models::DailyModel;
 
@@ -28,6 +30,10 @@ pub struct UsageDailyRow {
     pub cost_usd: Option<f64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cost_incomplete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_count_saturated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_partial: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<DailyModel>,
     pub source: String,
@@ -48,6 +54,10 @@ pub struct RawUsageDailyRow {
     pub cost_usd: Option<f64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cost_incomplete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_count_saturated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_partial: Option<bool>,
     pub source: String,
     pub ingested_at_ms: String,
 }
@@ -59,7 +69,8 @@ impl From<UsageDailyRow> for RawUsageDailyRow {
             total_tokens: row.total_tokens.map(|n| n.to_string()),
             input_tokens: row.input_tokens.map(|n| n.to_string()),
             output_tokens: row.output_tokens.map(|n| n.to_string()),
-            cost_usd: row.cost_usd, cost_incomplete: row.cost_incomplete, source: row.source,
+            cost_usd: row.cost_usd, cost_incomplete: row.cost_incomplete,
+            token_count_saturated: row.token_count_saturated, is_partial: row.is_partial, source: row.source,
             ingested_at_ms: row.ingested_at_ms.to_string(),
         }
     }
@@ -91,6 +102,9 @@ struct DailyEntry {
     #[serde(rename = "costUSD")]
     legacy_cost_usd: Option<f64>,
     total_cost: Option<f64>,
+    cost_incomplete: Option<bool>,
+    token_count_saturated: Option<bool>,
+    is_partial: Option<bool>,
     #[serde(default)]
     models: serde_json::Value,
 }
@@ -187,7 +201,9 @@ pub fn ingest_json(
             continue;
         }
         let detail = models::validated(&entry.models, entry.total_tokens);
-        let incomplete = detail.iter().any(|model| model.cost_incomplete);
+        let incomplete = entry.cost_incomplete.unwrap_or(false)
+            || detail.iter().any(|model| model.cost_incomplete);
+        let has_cost_coverage = entry.cost_incomplete.is_some() || !detail.is_empty();
         let json = if detail.is_empty() {
             None
         } else {
@@ -208,6 +224,9 @@ pub fn ingest_json(
             now_ms,
             json,
             incomplete,
+            has_cost_coverage,
+            entry.token_count_saturated,
+            entry.is_partial,
         ])? > 0;
     }
     drop(stmt);
@@ -254,11 +273,11 @@ WITH antigravity_local AS (
     SELECT 'antigravity' AS instance_id, a.day_key, 'Antigravity' AS display_name,
            a.total_tokens, a.input_tokens, a.output_tokens, a.cost_usd,
            CASE WHEN a.differs THEN 'antigravity_legacy_overlap' ELSE a.source END AS source,
-           a.ingested_at_ms, a.cost_incomplete, a.models_json
+           a.ingested_at_ms, a.cost_incomplete, a.models_json, a.token_count_saturated, a.is_partial
     FROM ranked_antigravity a WHERE a.rank = 1
     UNION ALL
     SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
-           output_tokens, cost_usd, source, ingested_at_ms, cost_incomplete, models_json
+           output_tokens, cost_usd, source, ingested_at_ms, cost_incomplete, models_json, token_count_saturated, is_partial
     FROM usage_daily
     WHERE NOT (instance_id IN ('antigravity', 'antigravity-cli')
         OR (source = 'local_logs' AND (
@@ -281,7 +300,7 @@ pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<
     let conn = Connection::open(&path)?;
     init_schema(&conn)?;
     let sql = format!(
-        "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, NULL
+        "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, NULL, token_count_saturated, is_partial
          FROM projected_daily WHERE day_key IN (
              SELECT DISTINCT day_key FROM projected_daily ORDER BY day_key DESC LIMIT ?1
          )
@@ -331,7 +350,7 @@ pub fn list_all_raw(app_data_dir: &Path) -> rusqlite::Result<Vec<RawUsageDailyRo
 }
 
 fn read_raw_rows(conn: &Connection) -> rusqlite::Result<Vec<RawUsageDailyRow>> {
-    let sql = format!("SELECT {DAILY_COLUMNS}, cost_incomplete, NULL FROM usage_daily ORDER BY day_key DESC, instance_id ASC");
+    let sql = format!("SELECT {DAILY_COLUMNS}, cost_incomplete, NULL, token_count_saturated, is_partial FROM usage_daily ORDER BY day_key DESC, instance_id ASC");
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([], |row| map_daily_row(row).map(RawUsageDailyRow::from))?;
     rows.collect()
@@ -347,7 +366,7 @@ pub fn list_all_export(app_data_dir: &Path) -> rusqlite::Result<UsageDailyExport
     init_schema(&conn)?;
     let tx = conn.transaction()?;
     let mut projected = {
-        let sql = format!("{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, models_json
+        let sql = format!("{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, cost_incomplete, models_json, token_count_saturated, is_partial
                           FROM projected_daily ORDER BY day_key DESC, instance_id ASC");
         let mut stmt = tx.prepare_cached(&sql)?;
         let rows = stmt.query_map([], map_daily_row)?;
@@ -375,7 +394,7 @@ fn list_rows(
         // The retired base CLI ID remains a compatibility alias.
         let id = if id == "antigravity-cli" { "antigravity" } else { id };
         let sql = format!(
-            "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, 0, NULL
+            "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, 0, NULL, NULL, NULL
              FROM projected_daily WHERE instance_id = ?1
              ORDER BY day_key DESC LIMIT ?2",
         );
@@ -388,9 +407,9 @@ fn list_rows(
         // Only the desktop History view requests detail. The loopback API
         // continues to serve the original aggregate-only response.
         let detail = if limit < 0 {
-            "cost_incomplete, models_json"
+            "cost_incomplete, models_json, token_count_saturated, is_partial"
         } else {
-            "0, NULL"
+            "0, NULL, NULL, NULL"
         };
         let sql = format!(
             "{CANONICAL_DAILY_CTE} SELECT {DAILY_COLUMNS}, {detail}
@@ -417,6 +436,8 @@ fn map_daily_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UsageDailyRow> {
         source: r.get(7)?,
         ingested_at_ms: r.get(8)?,
         cost_incomplete: r.get(9)?,
+        token_count_saturated: r.get(11)?,
+        is_partial: r.get(12)?,
         models: models::decode(r.get_ref(10)?.as_str_or_null().map_err(|err| {
             rusqlite::Error::FromSqlConversionFailure(
                 10,

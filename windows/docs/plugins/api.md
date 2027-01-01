@@ -617,6 +617,12 @@ An incoming row with fewer measured token fields or a smaller local token total 
 gaps in the saved day. A full rescan can update prices, and a corrected Cursor billing row
 can lower a total. A repeat scan with no changes leaves the timestamp and report cache intact.
 
+Daily rows can also include day-level `costIncomplete`, `isPartial`, and
+`tokenCountSaturated` flags, even without model details. Omitted flags keep previously
+recorded qualifications; an accepted rescan with explicit true or false updates them.
+A smaller local scan cannot clear qualifications on the larger saved total. Partial days
+and saturated counts are shown as lower bounds. Original exports retain these flags.
+
 Daily rows may include `models`, keyed by recorded ID. Supply the measured `totalTokens`
 for each model and `costUsd` when known. Set `costIncomplete` for a partial price. Zero is
 a known price. Keep missing prices null. The host drops an inconsistent breakdown when
