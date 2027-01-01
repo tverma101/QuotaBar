@@ -324,7 +324,16 @@ fn latest_contributing_timestamp_tracks_appends_and_fragments() {
 
     // The fragment completes as a smaller value: its provisional maximum must not linger.
     append(&path, "\n");
+    let previous_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
     std::fs::write(&path, "n=100\nn=-5\nn=90\n").unwrap();
+    // This exercises a changed revision. Windows can give rapid same-length writes the same
+    // timestamp, so make the metadata change explicit instead of depending on clock resolution.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(previous_mtime + std::time::Duration::from_secs(1))
+        .unwrap();
     assert_eq!(scan_stamp(&scanner)[0].latest_timestamp, Some(100.0));
 }
 
