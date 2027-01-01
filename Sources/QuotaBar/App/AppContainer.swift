@@ -504,7 +504,7 @@ final class AppContainer {
             AppearanceSetting.key, TimeFormatSetting.key, DensitySetting.key, PanelStyleSetting.key, OffsetShadowColorSetting.key,
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
             TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, TotalSpendSetting.breakdownKey,
-            CostFocusedCards.key, GenerationSpeedFocus.key,
+            CostFocusedCards.key, CardPeriods.key, GenerationSpeedFocus.key,
             GenerationSpeedPeriodSettings.key, GenerationSpeedPeriodSettings.slotKey, GenerationSpeedPeriodSettings.legacyPeriodKey,
             HistoryTimelineRange.key, PopoverOpeningScreen.key,
             UsagePresentationSettings.fullModelIDsKey, UsagePresentationSettings.historyModelLimitKey,

@@ -416,14 +416,18 @@ final class ProviderCatalogWiringTests: XCTestCase {
     func testMuseAndFactoryUseApprovedMetricOrderAndPlacement() throws {
         let providers = ProviderCatalog.make()
         let expected = [
-            "factory": ["factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium"],
+            "factory": ["factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium",
+                        "factory.trend", "factory.today", "factory.yesterday", "factory.last30"],
             "muse": ["muse.session", "muse.weekly", "muse.today", "muse.last30"]
         ]
         for (providerID, order) in expected {
             let provider = try XCTUnwrap(providers.first { $0.provider.id == providerID })
             let defaults = provider.widgetDescriptors.map(\.id).filter(DefaultLayout.metricIDs.contains)
             XCTAssertEqual(defaults, order)
-            XCTAssertTrue(Set(defaults).isDisjoint(with: DefaultLayout.expandedMetricIDs))
+            XCTAssertEqual(
+                defaults.filter(DefaultLayout.expandedMetricIDs.contains),
+                providerID == "factory" ? ["factory.today", "factory.yesterday", "factory.last30"] : []
+            )
             XCTAssertTrue(Set(defaults).isDisjoint(with: DefaultLayout.pinnedMetricIDs))
         }
     }

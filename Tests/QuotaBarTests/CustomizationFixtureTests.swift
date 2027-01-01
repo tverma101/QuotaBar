@@ -74,4 +74,12 @@ final class CustomizationFixtureTests: XCTestCase {
         XCTAssertEqual(catalog.defaults.pinnedMetricIDs, DefaultLayout.pinnedMetricIDs)
         XCTAssertEqual(catalog.defaults.expandedMetricIDs, DefaultLayout.expandedMetricIDs)
     }
+
+    /// A default row missing from this list would be dropped by exporting and importing a layout.
+    func testSavedLayoutsCarryEveryDefaultRow() throws {
+        for (provider, metrics) in try PortableLayoutProfile.Catalog.load().providers {
+            let rows = DefaultLayout.metricIDs.filter { $0.hasPrefix("\(provider).") }.map { $0.dropFirst(provider.count + 1) }
+            XCTAssertEqual(rows.filter { metrics[String($0)] == nil }, [], provider)
+        }
+    }
 }

@@ -17,7 +17,7 @@ enum PortableLayoutProfile {
         var canApply: Bool { settings + providers > 0 || document.windowsDefaultSpendPeriods == true }
     }
 
-    private struct Catalog: Decodable {
+    struct Catalog: Decodable {
         let settings: Set<String>
         let providers: [String: [String: String]]
 

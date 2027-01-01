@@ -14,6 +14,7 @@ struct AccountNameText: View {
     var font: Font = .system(size: 13, weight: .semibold)
     var foregroundStyle: AnyShapeStyle = AnyShapeStyle(.primary)
     var lineLimit: Int = 1
+    var truncationMode: Text.TruncationMode = .tail
     var layoutPriority: Double = 0
     /// Tap-to-reveal on the suffix. False inside menu labels, where the gesture can never fire.
     var interactiveReveal: Bool = true
@@ -22,9 +23,17 @@ struct AccountNameText: View {
     var masksEntireText: Bool = false
     /// VoiceOver label used when `masksEntireText` hides the text.
     var maskedAccessibilityLabel: String = "Account name hidden"
+    /// Shares one reveal state between rows, so a tap on any of them reveals them all.
+    var sharedReveal: Binding<Bool>?
 
     @AppStorage(AccountNamePrivacySetting.key) private var maskEnabled = AccountNamePrivacySetting.defaultValue
-    @State private var revealed = false
+    @State private var ownReveal = false
+
+    private var revealed: Bool { sharedReveal?.wrappedValue ?? ownReveal }
+
+    private func toggleReveal() {
+        if let sharedReveal { sharedReveal.wrappedValue.toggle() } else { ownReveal.toggle() }
+    }
 
     /// Splits `"Family — Account"` into the prefix to keep visible and the account suffix to mask.
     /// Returns nil when the name carries no account suffix (ordinary single-account cards).
@@ -45,17 +54,18 @@ struct AccountNameText: View {
         maskedLabel: String = "Account name hidden"
     ) -> String {
         guard maskEnabled else { return text }
-        if let split = splitAccountSuffix(text) {
-            return "\(split.family), account name hidden"
-        }
+        // A bare label can contain its own " — ", and no part of it may stay readable.
         if masksEntireText, !text.isEmpty {
             return maskedLabel
+        }
+        if let split = splitAccountSuffix(text) {
+            return "\(split.family), account name hidden"
         }
         return text
     }
 
     private var split: (family: String, account: String)? {
-        guard maskEnabled else { return nil }
+        guard maskEnabled, !masksEntireText else { return nil }
         return Self.splitAccountSuffix(text)
     }
 
@@ -87,6 +97,7 @@ struct AccountNameText: View {
                 .font(font)
                 .foregroundStyle(foregroundStyle)
                 .lineLimit(lineLimit)
+                .truncationMode(truncationMode)
                 .layoutPriority(layoutPriority)
         }
     }
@@ -103,6 +114,7 @@ struct AccountNameText: View {
             .font(font)
             .foregroundStyle(foregroundStyle)
             .lineLimit(lineLimit)
+            .truncationMode(truncationMode)
         return Group {
             if interactiveReveal && revealed {
                 label
@@ -118,6 +130,6 @@ struct AccountNameText: View {
             }
         }
         .contentShape(Rectangle())
-        .gesture(TapGesture().onEnded { revealed.toggle() }, including: interactiveReveal ? .all : .none)
+        .gesture(TapGesture().onEnded { toggleReveal() }, including: interactiveReveal ? .all : .none)
     }
 }

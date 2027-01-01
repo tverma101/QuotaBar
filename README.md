@@ -57,14 +57,14 @@ On Windows, follow the [Windows build and setup guide](windows/README.md). On Li
 
 ## Providers
 
-- **[Antigravity](docs/providers/antigravity.md)** — local conversation token history and estimated spend
+- **[Antigravity](docs/providers/antigravity.md)** — session and weekly limits for one or more accounts through the official CLI, local token history and estimated spend
 - **[Capy](docs/providers/capy.md)** — local token history and estimated spend on macOS, optional billing and balance (API key)
 - **[Claude](docs/providers/claude.md)** — session, weekly, model-specific limits, extra usage, local daily spend
 - **[Codex](docs/providers/codex.md)** — session, weekly, credits, local daily spend
 - **[Copilot](docs/providers/copilot.md)** — AI credits, extra usage, organization billing, chat and completions
 - **[Grok Build](docs/providers/cursor.md)** — credits, total usage, Grok Bot, model breakdowns, requests, on-demand, per-day spend
 - **[Devin](docs/providers/devin.md)** — weekly and daily quota, extra usage balance
-- **[Factory Droid](docs/providers/factory.md)** — subscription limits
+- **[Factory Droid](docs/providers/factory.md)** — subscription limits, and local daily spend on macOS
 - **[Freebuff](docs/providers/freebuff.md)** — Daily Hours, Hours Balance, active sessions, and measured token and spend history
 - **[Grok](docs/providers/grok.md)** — weekly shared pool, pay-as-you-go, local daily spend
 - **[Hermes](docs/providers/hermes.md)** — session and weekly quota, local daily spend

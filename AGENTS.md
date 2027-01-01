@@ -34,9 +34,11 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
   Do not treat the Settings section as a working feature.
 - **Public builds follow Google's Antigravity and Gemini terms.** They read local Antigravity
   conversation history. The macOS engine may consult one official command: the user's own installed
-  `agy usage --json`, run as-is (no copied credentials, no custom home, launched only when local
-  Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). The
-  public presentation policy currently hides quota meters. Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
+  `agy usage --json`, run as-is (no copied credentials, launched only when local Antigravity activity,
+  a passed reset, or a 30-minute idle ceiling says limits could have moved, one account at a time). It runs in the user's
+  normal home, and in folders the user registered with `quotabar provider account add antigravity`
+  after signing in there themselves. Those may only be the user's own accounts: never detect, import or
+  suggest homes automatically, run the sign-in, or combine or rotate accounts. Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
   refreshes Google tokens, probes Antigravity's language server, wraps other `agy` commands, reads
   Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Private Google
   access is unavailable in this repository; build and plugin host gates must stay fail-closed.

@@ -257,13 +257,31 @@ final class FactoryProvider: ProviderRuntime {
     let provider = Provider(id: "factory", displayName: "Factory Droid", icon: .providerMark("factory"))
     private let auth: FactoryAuthStore
     private let client: FactoryUsageClient
+    private let history: FactoryLocalHistory
+    private let pricing: @Sendable () async -> ModelPricing
     private let now: @Sendable () -> Date
 
-    init(auth: FactoryAuthStore = .init(), client: FactoryUsageClient = .init(), now: @escaping @Sendable () -> Date = Date.init) {
+    private static let historyDescriptor = UsageHistoryDescriptor(
+        scope: .machineLocal, estimatedCost: true,
+        sourceNote: "From Factory Droid sessions saved on this Mac; dollar amounts are estimates"
+    )
+
+    init(
+        auth: FactoryAuthStore = .init(),
+        client: FactoryUsageClient = .init(),
+        history: FactoryLocalHistory = .configured(),
+        pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() },
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.auth = auth
         self.client = client
+        self.history = history
+        self.pricing = pricing
         self.now = now
     }
+
+    /// Only changed files are read, so there is little to hand to a worker.
+    var usesAccountingWorker: Bool { false }
 
     var widgetDescriptors: [WidgetDescriptor] {
         [
@@ -276,16 +294,55 @@ final class FactoryProvider: ProviderRuntime {
             .boundedCount(id: "factory.standard", provider: provider, title: "Standard", limit: 100, suffix: "tokens")
                 .exportingLimit("standard", unit: "tokens").hidingWhenEmpty(),
             .boundedCount(id: "factory.premium", provider: provider, title: "Premium", limit: 100, suffix: "tokens")
-                .exportingLimit("premium", unit: "tokens").hidingWhenEmpty()
-        ]
+                .exportingLimit("premium", unit: "tokens").hidingWhenEmpty(),
+            .usageTrend(provider: provider).exportingHistory(
+                scope: .machineLocal, estimatedCost: true, sourceNote: Self.historyDescriptor.sourceNote
+            )
+        ] + WidgetDescriptor.spendTiles(provider: provider)
     }
 
     func hasLocalCredentials() async -> Bool {
-        let auth = auth
-        return await loadOffMainActor { (try? auth.login(allowInteraction: false)) != nil }
+        let auth = auth, history = history
+        return await loadOffMainActor {
+            history.hasLocalHistory() || (try? auth.login(allowInteraction: false)) != nil
+        }
     }
 
     func refresh() async -> ProviderSnapshot {
+        let scope = ProviderRefreshContext.scope
+        let date = now()
+        let history = history
+        let hasHistory = await loadOffMainActor { history.hasLocalHistory() }
+
+        var snapshot = ProviderSnapshot.make(provider: provider, plan: nil, lines: [], refreshedAt: date)
+        if !scope.suppressesLiveQuota {
+            snapshot = await quota(keepsLocalUsage: hasHistory)
+            if snapshot.errorCategory != nil { return snapshot }
+        }
+        guard hasHistory, !scope.skipsLocalAccounting else { return snapshot }
+
+        let pricing = await pricing()
+        let scan = await loadOffMainActor { history.scan(now: date, pricing: pricing) }
+        guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
+        snapshot = UsageHistorySnapshotRenderer.render(
+            local: snapshot,
+            history: ProviderUsageHistory(
+                series: scan.usage.series, modelUsage: scan.usage.modelUsage,
+                unknownModelsByDay: scan.usage.unknownModelsByDay, apiEstimateByDay: scan.usage.apiEstimateByDay,
+                apiEstimateIncompleteDays: scan.usage.apiEstimateIncompleteDays,
+                partialDays: scan.usage.unmeasuredUsageDays, estimatedCostDays: scan.usage.estimatedCostDays
+            ),
+            descriptor: Self.historyDescriptor, now: date, combined: false
+        )
+        snapshot.historyRefreshedAt = date
+        if scan.isIncomplete {
+            snapshot.historyWarning = "Some Factory sessions could not be read. QuotaBar will retry."
+        }
+        return snapshot
+    }
+
+    /// The live limits. With saved sessions to show, a failed request becomes a warning beside them.
+    private func quota(keepsLocalUsage: Bool) async -> ProviderSnapshot {
         do {
             let auth = auth
             let login = try await loadOffMainActor { try auth.login() }
@@ -294,12 +351,16 @@ final class FactoryProvider: ProviderRuntime {
             return .make(provider: provider, plan: nil, lines: lines, refreshedAt: now(),
                          replacesPriorQuotaProgress: true)
         } catch {
-            switch error as? FactoryUsageError {
-            case .signIn, .noQuota:
-                return .error(provider: provider, error: error, clearsPriorMenuBarQuotaState: true)
-            default:
-                return .error(provider: provider, error: error)
+            let clearsPriorQuota = switch error as? FactoryUsageError {
+            case .signIn, .noQuota: true
+            default: false
             }
+            guard keepsLocalUsage, !Task.isCancelled, !(error is CancellationError) else {
+                return .error(provider: provider, error: error, clearsPriorMenuBarQuotaState: clearsPriorQuota ? true : nil)
+            }
+            return .make(provider: provider, plan: nil, lines: [], refreshedAt: now(),
+                         warning: error.localizedDescription,
+                         clearsPriorMenuBarQuotaState: clearsPriorQuota ? true : nil)
         }
     }
 }

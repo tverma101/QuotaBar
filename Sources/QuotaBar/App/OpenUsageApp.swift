@@ -12,6 +12,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingProviderCatalogReloads = ProviderCatalogReloadQueue()
     private var codexAccountsCLIObserver: (any NSObjectProtocol)?
     private var providerCardsObserver: (any NSObjectProtocol)?
+    private var antigravityAccountsObserver: (any NSObjectProtocol)?
     private var providerCustomizationObserver: (any NSObjectProtocol)?
 
     public override init() {
@@ -108,6 +109,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         observeCodexAccountsCLI()
         observeProviderCards()
+        observeAntigravityAccounts()
         if providerCustomizationObserver == nil, let bundleID = Bundle.main.bundleIdentifier {
             providerCustomizationObserver = ProviderCustomizationCLI.observe(bundleIdentifier: bundleID) { [weak self] request in
                 guard let container = self?.container else {
@@ -359,6 +361,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 AppLog.info(.lifecycle, "Provider cards changed from the command line")
                 self?.reloadAfterCodexAccountRegistration()
+            }
+        }
+    }
+
+    /// `quotabar provider account add|remove` changes the list from another process. The engine reads
+    /// the list on every refresh, so only the one card needs to update.
+    private func observeAntigravityAccounts() {
+        guard antigravityAccountsObserver == nil else { return }
+        antigravityAccountsObserver = DistributedNotificationCenter.default().addObserver(
+            forName: AntigravityAccounts.changedNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                AppLog.info(.lifecycle, "Antigravity accounts changed from the command line")
+                guard let store = self?.container?.dataStore else { return }
+                Task { await store.retryLiveStatus(for: "antigravity") }
             }
         }
     }

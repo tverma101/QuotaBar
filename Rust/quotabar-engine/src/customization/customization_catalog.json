@@ -19,6 +19,7 @@
       "devin.daily", "devin.weekly", "devin.extra", "devin.trend",
       "devin.today", "devin.yesterday", "devin.last30",
       "factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium",
+      "factory.trend", "factory.today", "factory.yesterday", "factory.last30",
       "freebuff.session", "freebuff.daily", "freebuff.weekly", "freebuff.fiveDay",
       "freebuff.monthly", "freebuff.premiumSessions", "freebuff.freePremiumSessions", "freebuff.freebucksDaily",
       "freebuff.freebucksBalance", "freebuff.monthlySpend", "freebuff.trend",
@@ -74,6 +75,7 @@
       "cursor.today", "cursor.yesterday", "cursor.last30",
       "copilot.orgCredits", "copilot.orgSpend", "copilot.chat", "copilot.completions",
       "devin.extra", "devin.today", "devin.yesterday", "devin.last30",
+      "factory.today", "factory.yesterday", "factory.last30",
       "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30",
       "hermes.trend",
       "opencode.today", "opencode.yesterday", "opencode.last30",
@@ -225,7 +227,11 @@
         { "key": "weekly", "label": "Weekly", "pinnable": true, "defaultOnDemand": false },
         { "key": "monthly", "label": "Monthly", "pinnable": true, "defaultOnDemand": false },
         { "key": "standard", "label": "Standard", "pinnable": true, "defaultOnDemand": false },
-        { "key": "premium", "label": "Premium", "pinnable": true, "defaultOnDemand": false }
+        { "key": "premium", "label": "Premium", "pinnable": true, "defaultOnDemand": false },
+        { "key": "trend", "label": "Usage Trend", "pinnable": false, "defaultOnDemand": false },
+        { "key": "today", "label": "Today", "pinnable": false, "defaultOnDemand": true },
+        { "key": "yesterday", "label": "Yesterday", "pinnable": false, "defaultOnDemand": true },
+        { "key": "last30", "label": "Last 30 Days", "pinnable": false, "defaultOnDemand": true }
       ]
     },
     {

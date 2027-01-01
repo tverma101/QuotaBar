@@ -454,16 +454,18 @@ impl AntigravityScanner {
         folds().lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// Silent, local-only setup probe for public builds: true when a conversation database exists
-    /// under a known client root. Lists directories and file names only — no database open, no
-    /// credential read, and no network access.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     /// A stat-only fingerprint of every conversation database and its WAL/journal (size, times,
     /// inode). It changes whenever any Antigravity client records a turn, so callers can tell that
-    /// quota may have moved without opening a database or launching anything.
-    pub fn activity_fingerprint(&self) -> u64 {
+    /// quota may have moved without opening a database or launching anything. Covers one home, so
+    /// work in one account does not relaunch `agy` for the others.
+    pub fn activity_fingerprint(home: &Path) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for dir in roots::ConversationRoots::discover(&self.home).directories {
+        for dir in roots::ConversationRoots::discover_in(home).directories {
             for path in database_files(&dir).unwrap_or_default() {
                 path.hash(&mut hasher);
                 let Ok(revision) = DatabaseRevision::read(&path) else {
@@ -480,6 +482,9 @@ impl AntigravityScanner {
         hasher.finish()
     }
 
+    /// Silent, local-only setup probe for public builds: true when a conversation database exists
+    /// under a known client root. Lists directories and file names only — no database open, no
+    /// credential read, and no network access.
     pub fn has_local_history(&self) -> bool {
         roots::ConversationRoots::discover(&self.home)
             .directories
@@ -808,11 +813,16 @@ mod tests {
         fs::create_dir_all(&conversations).unwrap();
         let db = conversations.join("a.db");
         fs::write(&db, b"one").unwrap();
-        let scanner = AntigravityScanner::with_home(home.path().to_path_buf());
-        let before = scanner.activity_fingerprint();
-        assert_eq!(before, scanner.activity_fingerprint());
+        let before = AntigravityScanner::activity_fingerprint(home.path());
+        assert_eq!(
+            before,
+            AntigravityScanner::activity_fingerprint(home.path())
+        );
         fs::write(conversations.join("a.db-wal"), b"turn").unwrap();
-        assert_ne!(before, scanner.activity_fingerprint());
+        assert_ne!(
+            before,
+            AntigravityScanner::activity_fingerprint(home.path())
+        );
     }
 
     fn pricing() -> ModelPricing {

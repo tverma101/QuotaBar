@@ -418,6 +418,24 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         XCTAssertNil(reloaded?.line(label: "Session"))
         XCTAssertEqual(reloaded?.usageHistory?.series.daily.first?.totalTokens, 500)
     }
+
+    func testPublicAntigravityShowsLimitsReadThroughAgy() {
+        let defaults = makeUserDefaults("public-antigravity-limits")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", ttl: 600)
+        var saved = snapshot("antigravity", used: 70)
+        saved.accountQuotas = [ProviderAccountQuota(id: 1, name: "Main", plan: nil, meters: saved.lines, notice: nil)]
+        cache.store(saved)
+        let runtime = RustAntigravityProvider()
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [runtime.provider], descriptors: runtime.widgetDescriptors),
+            providers: [runtime],
+            cache: cache,
+            defaults: defaults
+        )
+
+        XCTAssertNotNil(store.snapshots["antigravity"]?.line(label: "Session"))
+        XCTAssertEqual(store.snapshots["antigravity"]?.accountQuotas?.first?.name, "Main")
+    }
     #endif
 
     func testAntigravityCredentialMismatchClearsQuotaAndRetainsMachineHistory() {

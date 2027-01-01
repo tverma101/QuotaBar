@@ -3,6 +3,8 @@
 //!
 //! QuotaBar runs the user's own installed `agy` with the user's normal environment. It never reads,
 //! copies, or refreshes the CLI's sign-in: `agy` reads its own login and prints the quota buckets.
+//! For an extra account the user registered (`super::accounts`), the only difference is `HOME`, which
+//! points `agy` at the folder the user signed in with.
 //!
 //! Each launch is heavy, so reads are event-driven instead of timed: limits only move when the user
 //! works in Antigravity, when a window resets, or when another machine uses the same account. A
@@ -19,18 +21,21 @@ use crate::model::MetricLine;
 use crate::qlog;
 use crate::time::parse_iso8601;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Floor between background launches while the user is actively working in Antigravity.
-pub const MIN_ACTIVE_SECONDS: f64 = 120.0;
+pub const MIN_ACTIVE_SECONDS: f64 = 300.0;
 /// Floor between launches for a manual refresh.
 pub const MIN_MANUAL_SECONDS: f64 = 60.0;
 /// Ceiling for an idle Mac, so usage on another machine still shows up.
 pub const MAX_IDLE_SECONDS: f64 = 1_800.0;
+/// Ceiling for an extra account while nothing on this Mac used Antigravity since its reading.
+pub const MAX_QUIET_SECONDS: f64 = 14_400.0;
 /// Retry delay after a transient failure (timeout, crash, unreadable output).
 pub const FAILURE_RETRY_SECONDS: f64 = 300.0;
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -42,6 +47,10 @@ pub const UPDATE_WARNING: &str =
     "Update the Antigravity CLI (agy) to 1.5.22 or newer to see limits.";
 pub const FAILED_WARNING: &str =
     "Antigravity limits could not be read. Last known values are shown.";
+pub const ACCOUNT_SIGN_IN_WARNING: &str =
+    "Sign in to agy in this account's folder, then refresh to see limits.";
+pub const ACCOUNT_FOLDER_WARNING: &str =
+    "This account's folder is missing. Restore it, or remove the account.";
 
 const BUCKETS: [(&str, &str, i64); 4] = [
     ("gemini-5h", SESSION_LABEL, SESSION_MS),
@@ -52,8 +61,6 @@ const BUCKETS: [(&str, &str, i64); 4] = [
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CliUsage {
-    /// No `agy` executable was found; the card shows local history only.
-    NotInstalled,
     Limits(Vec<MetricLine>),
     /// A read that produced no meters. `keeps_prior` is true for transient failures so the store
     /// keeps the last good meters beside the warning.
@@ -63,12 +70,30 @@ pub enum CliUsage {
     },
 }
 
+/// One account's latest reading.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountReading {
+    pub usage: CliUsage,
+    /// The last meters this account reported, kept through transient failures only.
+    pub last_meters: Option<Vec<MetricLine>>,
+}
+
+/// Cheap fingerprints of local history (`AntigravityScanner::activity_fingerprint`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Activity {
+    /// This account's own folder. `None` disables that trigger.
+    pub own: Option<u64>,
+    /// For an extra account, the user's normal home. Other clients there, such as T3 Code, may be
+    /// signed in to any account, so their work keeps the shorter idle ceiling.
+    pub elsewhere: Option<u64>,
+}
+
 struct CachedRead {
-    executable: PathBuf,
     read_at: f64,
-    /// Local conversation activity when the read ran (`AntigravityScanner::activity_fingerprint`).
-    activity: Option<u64>,
+    /// Local activity when the read ran.
+    activity: Activity,
     usage: CliUsage,
+    last_meters: Option<Vec<MetricLine>>,
 }
 
 impl CachedRead {
@@ -89,7 +114,7 @@ impl CachedRead {
 }
 
 /// Whether a cached reading still describes the account. Pure so the policy is testable.
-fn is_current(cached: &CachedRead, now: f64, manual: bool, activity: Option<u64>) -> bool {
+fn is_current(cached: &CachedRead, now: f64, manual: bool, activity: Activity) -> bool {
     let age = now - cached.read_at;
     if !(0.0..).contains(&age) {
         return false;
@@ -104,18 +129,24 @@ fn is_current(cached: &CachedRead, now: f64, manual: bool, activity: Option<u64>
         CliUsage::Unavailable {
             keeps_prior: true, ..
         } => FAILURE_RETRY_SECONDS,
+        _ if activity.elsewhere.is_some() && activity.elsewhere == cached.activity.elsewhere => {
+            MAX_QUIET_SECONDS
+        }
         _ => MAX_IDLE_SECONDS,
     };
     if age >= ceiling {
         return false;
     }
-    let used_antigravity = activity.is_some() && activity != cached.activity;
+    let used_antigravity = activity.own.is_some() && activity.own != cached.activity.own;
     let window_reset = cached.next_reset().is_some_and(|reset| now >= reset);
     !used_antigravity && !window_reset
 }
 
-fn cache() -> &'static Mutex<Option<CachedRead>> {
-    static CACHE: Mutex<Option<CachedRead>> = Mutex::new(None);
+/// The executable and, for an extra account, the folder it runs in.
+type CacheKey = (PathBuf, Option<PathBuf>);
+
+fn cache() -> &'static Mutex<HashMap<CacheKey, CachedRead>> {
+    static CACHE: LazyLock<Mutex<HashMap<CacheKey, CachedRead>>> = LazyLock::new(Mutex::default);
     &CACHE
 }
 
@@ -156,46 +187,79 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// Reads limits through `agy`, reusing the last reading while nothing could have moved them.
-/// `activity` is a cheap fingerprint of local Antigravity history; `None` disables that trigger.
-pub fn read(ctx: &RefreshContext, activity: impl FnOnce() -> Option<u64>) -> CliUsage {
-    let Some(executable) = locate() else {
-        return CliUsage::NotInstalled;
-    };
-    let activity = activity();
-    if let Ok(guard) = cache().lock() {
-        if let Some(cached) = guard.as_ref() {
-            if cached.executable == executable
-                && is_current(cached, ctx.now, ctx.is_manual, activity)
-            {
-                return cached.usage.clone();
-            }
+/// Reads one account's limits through `agy`, reusing the last reading while nothing could have moved
+/// them. `home` is an extra account's folder; `None` is the user's normal sign-in. After
+/// `launch_until` nothing new starts: the account keeps its last meters and the next pass reads it.
+pub fn read(
+    executable: &Path,
+    home: Option<&Path>,
+    ctx: &RefreshContext,
+    activity: Activity,
+    launch_until: Instant,
+) -> AccountReading {
+    let key = (executable.to_path_buf(), home.map(Path::to_path_buf));
+    let mut previous_meters = None;
+    if let Some(cached) = cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&key)
+    {
+        if is_current(cached, ctx.now, ctx.is_manual, activity) {
+            return AccountReading {
+                usage: cached.usage.clone(),
+                last_meters: cached.last_meters.clone(),
+            };
         }
+        previous_meters = cached.last_meters.clone();
     }
-    let usage = run(&executable, ctx);
-    if ctx.is_cancelled() {
-        return usage;
+    if ctx.is_cancelled() || Instant::now() >= launch_until {
+        return AccountReading {
+            usage: CliUsage::Unavailable {
+                warning: FAILED_WARNING,
+                keeps_prior: true,
+            },
+            last_meters: previous_meters,
+        };
     }
-    if let Ok(mut guard) = cache().lock() {
-        *guard = Some(CachedRead {
-            executable,
-            read_at: ctx.now,
-            activity,
-            usage: usage.clone(),
-        });
+    // `agy` creates its folders on launch, so a deleted account folder must not be launched into.
+    let usage = if home.is_some_and(|home| !home.is_dir()) {
+        CliUsage::Unavailable {
+            warning: ACCOUNT_FOLDER_WARNING,
+            keeps_prior: false,
+        }
+    } else {
+        run(executable, home, ctx)
+    };
+    let last_meters = match &usage {
+        CliUsage::Limits(lines) => Some(lines.clone()),
+        CliUsage::Unavailable {
+            keeps_prior: true, ..
+        } => previous_meters,
+        CliUsage::Unavailable { .. } => None,
+    };
+    if !ctx.is_cancelled() {
+        cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                key,
+                CachedRead {
+                    read_at: ctx.now,
+                    activity,
+                    usage: usage.clone(),
+                    last_meters: last_meters.clone(),
+                },
+            );
     }
-    usage
+    AccountReading { usage, last_meters }
 }
 
-#[cfg(test)]
-pub fn clear_cache() {
-    if let Ok(mut guard) = cache().lock() {
-        *guard = None;
+fn run(executable: &Path, home: Option<&Path>, ctx: &RefreshContext) -> CliUsage {
+    let mut command = Command::new(executable);
+    if let Some(home) = home {
+        command.env("HOME", home);
     }
-}
-
-fn run(executable: &Path, ctx: &RefreshContext) -> CliUsage {
-    let spawned = Command::new(executable)
+    let spawned = command
         .args(["usage", "--json"])
         // A limits read must never self-update the user's CLI.
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -383,215 +447,5 @@ fn trim(bytes: &[u8]) -> &[u8] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SAMPLE: &str = r#"{
-      "status": "SUCCESS",
-      "command": { "name": "usage", "data": { "groups": [
-        { "name": "Gemini", "buckets": [
-          { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-12-05T20:00:00Z" },
-          { "id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.4, "reset_time": "2026-12-09T00:00:00Z" }
-        ]},
-        { "name": "Claude & GPT", "buckets": [
-          { "id": "3p-5h", "window": "5h", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z" },
-          { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.9 }
-        ]}
-      ]}}
-    }"#;
-
-    fn progress(line: &MetricLine) -> (String, f64, Option<f64>) {
-        match line {
-            MetricLine::Progress {
-                label,
-                used,
-                resets_at,
-                ..
-            } => (label.clone(), *used, *resets_at),
-            other => panic!("unexpected line {other:?}"),
-        }
-    }
-
-    #[test]
-    fn maps_every_bucket_to_the_existing_meters() {
-        let CliUsage::Limits(lines) = parse(SAMPLE.as_bytes()) else {
-            panic!("expected limits");
-        };
-        let mapped: Vec<_> = lines.iter().map(progress).collect();
-        assert_eq!(mapped.len(), 4);
-        assert_eq!(mapped[0].0, SESSION_LABEL);
-        assert!((mapped[0].1 - 25.0).abs() < 1e-9);
-        assert!(mapped[0].2.is_some());
-        assert_eq!(mapped[1].0, WEEKLY_LABEL);
-        assert!((mapped[1].1 - 60.0).abs() < 1e-9);
-        assert_eq!(mapped[2].0, CLAUDE_LABEL);
-        assert_eq!(
-            mapped[2].2, None,
-            "an epoch reset means the window has not started"
-        );
-        assert_eq!(mapped[3].0, CLAUDE_WEEKLY_LABEL);
-    }
-
-    #[test]
-    fn rejects_unsuccessful_or_empty_output() {
-        assert!(matches!(
-            parse(br#"{"status":"ERROR"}"#),
-            CliUsage::Unavailable {
-                keeps_prior: true,
-                ..
-            }
-        ));
-        assert!(matches!(
-            parse(br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#),
-            CliUsage::Unavailable {
-                keeps_prior: true,
-                ..
-            }
-        ));
-        assert!(matches!(parse(b"not json"), CliUsage::Unavailable { .. }));
-    }
-
-    #[test]
-    fn classifies_sign_in_and_old_cli_failures() {
-        assert_eq!(
-            classify_failure(Some(1), "Error: Please sign in to view account usage."),
-            CliUsage::Unavailable {
-                warning: SIGN_IN_WARNING,
-                keeps_prior: false
-            }
-        );
-        assert_eq!(
-            classify_failure(Some(2), "Error: unexpected argument \"usage\"."),
-            CliUsage::Unavailable {
-                warning: UPDATE_WARNING,
-                keeps_prior: false
-            }
-        );
-        assert!(matches!(
-            classify_failure(Some(3), "boom"),
-            CliUsage::Unavailable {
-                keeps_prior: true,
-                ..
-            }
-        ));
-    }
-
-    fn cached(usage: CliUsage, activity: Option<u64>) -> CachedRead {
-        CachedRead {
-            executable: PathBuf::from("/usr/local/bin/agy"),
-            read_at: 1_000.0,
-            activity,
-            usage,
-        }
-    }
-
-    fn limits(reset: Option<f64>) -> CliUsage {
-        CliUsage::Limits(vec![line(SESSION_LABEL, 0.5, reset, SESSION_MS)])
-    }
-
-    #[test]
-    fn idle_reading_is_reused_until_the_ceiling() {
-        let read = cached(limits(None), Some(7));
-        assert!(is_current(&read, 1_000.0 + 600.0, false, Some(7)));
-        assert!(is_current(
-            &read,
-            1_000.0 + MAX_IDLE_SECONDS - 1.0,
-            false,
-            Some(7)
-        ));
-        assert!(!is_current(
-            &read,
-            1_000.0 + MAX_IDLE_SECONDS,
-            false,
-            Some(7)
-        ));
-    }
-
-    #[test]
-    fn local_activity_rereads_after_the_active_floor() {
-        let read = cached(limits(None), Some(7));
-        assert!(is_current(
-            &read,
-            1_000.0 + MIN_ACTIVE_SECONDS - 1.0,
-            false,
-            Some(8)
-        ));
-        assert!(!is_current(
-            &read,
-            1_000.0 + MIN_ACTIVE_SECONDS,
-            false,
-            Some(8)
-        ));
-    }
-
-    #[test]
-    fn a_passed_reset_rereads() {
-        let read = cached(limits(Some(1_500.0)), Some(7));
-        assert!(is_current(&read, 1_400.0, false, Some(7)));
-        assert!(!is_current(&read, 1_500.0, false, Some(7)));
-    }
-
-    #[test]
-    fn manual_refresh_and_transient_failures_use_their_own_windows() {
-        let read = cached(limits(None), Some(7));
-        assert!(is_current(
-            &read,
-            1_000.0 + MIN_MANUAL_SECONDS - 1.0,
-            true,
-            Some(7)
-        ));
-        assert!(!is_current(
-            &read,
-            1_000.0 + MIN_MANUAL_SECONDS,
-            true,
-            Some(7)
-        ));
-        let failed = cached(
-            CliUsage::Unavailable {
-                warning: FAILED_WARNING,
-                keeps_prior: true,
-            },
-            Some(7),
-        );
-        assert!(is_current(
-            &failed,
-            1_000.0 + FAILURE_RETRY_SECONDS - 1.0,
-            false,
-            Some(7)
-        ));
-        assert!(!is_current(
-            &failed,
-            1_000.0 + FAILURE_RETRY_SECONDS,
-            false,
-            Some(7)
-        ));
-        assert!(
-            !is_current(&read, 900.0, false, Some(7)),
-            "a clock step back rereads"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn runs_the_cli_once_per_interval() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::TempDir::new().unwrap();
-        let counter = dir.path().join("count");
-        let script = dir.path().join("agy");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n[ \"$1 $2\" = \"usage --json\" ] || exit 9\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] || exit 8\necho x >> '{}'\ncat <<'EOF'\n{}\nEOF\n",
-                counter.display(),
-                SAMPLE
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        clear_cache();
-        let first = RefreshContext::new(crate::context::Scope::MenuBar);
-        assert!(matches!(run(&script, &first), CliUsage::Limits(_)));
-        let reads = std::fs::read_to_string(&counter).unwrap();
-        assert_eq!(reads.lines().count(), 1);
-    }
-}
+#[path = "cli_usage_tests.rs"]
+mod tests;

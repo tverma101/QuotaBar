@@ -12,6 +12,14 @@ final class RustAntigravityProvider: ProviderRuntime {
         icon: .providerMark("antigravity")
     )
 
+    /// Used only when the user registered extra accounts; each window then lists every account.
+    let accountQuotaWindows: [ProviderAccountQuotaWindow] = [
+        .init(title: "Session", meterLabel: AntigravityMetric.sessionLabel),
+        .init(title: "Weekly", meterLabel: AntigravityMetric.weeklyLabel),
+        .init(title: "Claude", meterLabel: AntigravityMetric.claudeLabel, hidesWhenUnused: true),
+        .init(title: "Claude Weekly", meterLabel: AntigravityMetric.claudeWeeklyLabel, hidesWhenUnused: true)
+    ]
+
     private static let usageSourceNote = "From your Antigravity conversations"
 
     var widgetDescriptors: [WidgetDescriptor] {
