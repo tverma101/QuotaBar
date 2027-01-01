@@ -1,0 +1,78 @@
+# Shared engine account contract
+
+Windows keeps the encrypted account store, account editing and Codex sign-in. The engine receives
+credentials for one refresh. Provider family selects the runtime; Windows instance ID and label
+select the card and saved history. Do not reinterpret Windows IDs such as `openrouter:work` as the
+engine's identity-checked Claude/Codex `@` card IDs.
+
+Every Windows provider still uses its plugin by default. Only Hermes can opt into engine refresh.
+The OpenRouter binding below is preparation; it does not enable OpenRouter engine refresh.
+
+## OpenRouter binding
+
+The bridge checks that the supplied account has the requested instance and provider family. A saved
+access token (or the existing session-key alias) becomes a typed, per-refresh
+`AccountCredentials::OpenRouterApiKey`. Its debug output is redacted; it is not serialized into
+`RefreshContext.config` or copied into process environment. Renaming the card changes its label,
+not its key.
+
+A saved key is exclusive, for both base and extra accounts. Invalid, empty or cancelled explicit
+keys never retry through machine discovery. An extra account without a usable saved key fails with
+a friendly error. Only the base account without a usable saved key may discover local config and
+environment credentials, in the existing order. The engine has no OpenRouter credential writes,
+rotation or local daily history to attach to an extra account.
+
+This mapping uses the account context already loaded by the Windows caller. Existing encrypted
+storage and publication fences remain in Windows. Enabling another provider still needs fixture
+parity and the remaining lifecycle checks below; this mapping is not a new account-store reader.
+
+## Provider matrix
+
+This table records the behavior that Windows engine refresh must preserve. Except for Hermes and
+the prepared OpenRouter binding, these are requirements for later work, not implemented mappings.
+All saved-account rotations must use the existing expected-credential update operation. A late
+refresh must not recreate a removed account or overwrite a replacement credential.
+
+| Family | Base account discovery | Extra or saved account | Rotation or clearing target | History ownership |
+| --- | --- | --- | --- | --- |
+| Antigravity | Public local conversation history only | Reject extras; no Google credential binding | None | Machine-local base only; retain all public Google gates and hidden quota meters |
+| Claude | Existing CLI, Keychain, Desktop and environment sources | Saved access/session and optional refresh token; bind account/org identity before history | Saved account store, or the exact local source; Desktop/environment stay read-only | Verified account/org; disable unattributed machine sessions and Pi history for extras |
+| Codex | Registered home first, then saved token, then base discovery | Registered home must match its account; pasted extras must not borrow machine auth | Registered/local home or item, or saved account store | Registered-home ownership and verified identity; no unattributed shared rollouts for pasted extras |
+| Copilot | Selected editor/GitHub account and existing plugin caches | Saved access/session token is exclusive | Source-specific cache only; never clear an injected account key as a machine cache | No local daily history; keep org cache account scoped |
+| Cursor | Selected Stable/Nightly DB; Stable also has CLI Keychain/file discovery | Saved access/session plus refresh token; no borrowing Stable/Nightly login | Saved account store, or exact DB/Keychain source; preserve read-only sources | Token-derived identity; local augmentation base-only and variant roots/caches separate |
+| Devin | Saved key, otherwise CLI TOML/IDE DB | Explicit saved key required | No token rotation | Machine history base-only, including accounting-only scopes |
+| Grok | Saved token, otherwise local auth file | Saved access/refresh token required | Saved account store including expiry, or matching file entry with conflict check | Machine CLI history base-only; plan cache account scoped |
+| Hermes | Local state DB | Reject extras | None | Machine-local base only; deferred rows saved after accepted publication |
+| OpenCode | Saved key, otherwise local DB/auth file | Saved key required; map Windows `opencode-go` family deliberately | Preserve the owning key store | DB/gateway history base-only; extras get only their key's live data |
+| OpenRouter | Saved key, otherwise config then environment | Prepared typed key binding; extras require a saved key | No writes or rotation | Live key/account totals; no machine-history migration |
+| Z.ai | Saved key, otherwise config/environment | Saved key required | No token rotation | ZCode history base-only; subscription cache keyed by API key |
+
+## Configuration and host work still required
+
+Reuse the existing Claude account/org, expected identity, Desktop policy and history-root config.
+Codex needs its selected auth/log/peer homes, fallback policy and shared-attribution identity.
+OpenCode needs its data directory, selected key inventory and gateway account mappings. These
+non-secret settings belong in provider configuration; saved credential values do not.
+
+The Windows host currently reuses platform keyring read/write/delete helpers. It does not yet
+provide the full account-scoped lifecycle:
+
+- `secure_exists` remains unavailable. An implementation must inspect attributes without reading a
+  secret or prompting.
+- Background reads must never prompt. Interaction budgets, deferred retries, blocked-item rechecks
+  and cancellation need explicit outcomes before credential-bearing providers switch.
+- A request ID on reads does not make writes safe. Saved-account writes need an explicit selected
+  account and expected-credential comparison. Local writes must target the source that supplied the
+  credential.
+- Claude/Codex history needs verified identity completion, generation fencing and preservation of
+  the Windows identity registry. The bridge must not treat an unverified snapshot as proof of
+  account ownership.
+- Explicit credentials alone cannot scope machine history. Devin's direct key refresh still reads
+  local history in accounting scopes and appends it during full refresh. Cursor, Grok, OpenCode and
+  Z.ai also need an explicit base/extra history policy before cutover.
+
+Tests must use synthetic credentials, fake HTTP and temporary stores. Cover saved-key precedence,
+missing and invalid extras without fallback, base discovery, two-account isolation, cancellation,
+redaction, rename, deletion, replacement and correct rotation targets. Native credential-store and
+application checks remain separate from pure mapping tests. See issues #342–#346 and the
+[cross-platform consolidation plan](cross-platform-consolidation.md).

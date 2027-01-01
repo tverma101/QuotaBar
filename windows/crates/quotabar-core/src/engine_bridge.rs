@@ -6,6 +6,7 @@
 use crate::engine_host::EngineHost;
 use crate::plugin_engine::host_api::DeferredUsage;
 use crate::plugin_engine::manifest::LoadedPlugin;
+use crate::provider_accounts::ProviderAccountContext;
 use crate::plugin_engine::runtime::{
     BarChartPoint, MetricLine, ModelSpendBreakdown, PluginOutput, ProgressFormat, UsageMeasurement,
     probe_fault_output,
@@ -24,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
+mod accounts;
 mod history;
 
 /// Providers that may refresh in the engine on Windows.
@@ -145,20 +147,23 @@ pub(crate) fn probe(
     plugin: &LoadedPlugin,
     instance_id: &str,
     display_name: &str,
+    account: Option<&ProviderAccountContext>,
     timeout: Duration,
     deferred_usage: Option<DeferredUsage>,
 ) -> PluginOutput {
     let failed = |message: String| probe_fault_output(plugin, instance_id, display_name, message);
     let name = &plugin.manifest.name;
-    // Every provider in `PROVIDERS` reads this PC's own history, so a second account would repeat it.
-    if instance_id != plugin.manifest.id {
-        return failed(format!(
-            "Extra {name} accounts need a separate {name} login. QuotaBar reads only this PC's local {name} history."
-        ));
-    }
+    let credentials = match accounts::credentials(&plugin.manifest.id, instance_id, account) {
+        Ok(credentials) => credentials,
+        Err(message) => {
+            log::warn!("[engine] account binding failed: {message}");
+            return failed(message.to_string());
+        }
+    };
     let deadline = Instant::now() + timeout;
     let mut ctx = RefreshContext::new(Scope::Full);
     ctx.cancel = CancelToken::with_deadline(deadline);
+    ctx.account_credentials = credentials;
     let Some(snapshot) = refresh(&plugin.manifest.id, instance_id, ctx) else {
         return failed(format!("{name} isn't available in the shared engine."));
     };

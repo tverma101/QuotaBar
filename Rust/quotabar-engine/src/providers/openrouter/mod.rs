@@ -4,11 +4,13 @@ pub mod auth;
 pub mod mapper;
 
 #[cfg(test)]
+mod account_tests;
+#[cfg(test)]
 mod tests;
 
 use super::api_key::ApiKeySpec;
 use super::{cancelled_snapshot, ProviderRuntime};
-use crate::context::RefreshContext;
+use crate::context::{AccountCredentials, RefreshContext};
 use crate::http::{self, HttpClient, HttpError, Request};
 use crate::model::{ErrorCategory, ProviderInfo, ProviderSnapshot};
 use serde_json::{Map, Value};
@@ -116,30 +118,26 @@ impl OpenRouterProvider {
         };
         Ok(EndpointResult::Success(data))
     }
-}
 
-impl ProviderRuntime for OpenRouterProvider {
-    fn info(&self) -> &ProviderInfo {
-        &self.info
-    }
+    /// Refresh only this saved account's key. Never reads or writes local credentials.
+    pub fn refresh_with_api_key(&self, api_key: &str, ctx: &RefreshContext) -> ProviderSnapshot {
+        if ctx.is_cancelled() {
+            return cancelled_snapshot(&self.info, ctx);
+        }
+        let api_key = api_key.trim();
+        if api_key.is_empty() {
+            return ProviderSnapshot::error(
+                &self.info,
+                auth::MISSING_ACCOUNT_KEY_ERROR,
+                ErrorCategory::NotLoggedIn,
+                ctx.now,
+            );
+        }
 
-    fn has_local_credentials(&self) -> bool {
-        self.effective_spec().has_key_or_unreadable_config()
-    }
-
-    fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
-        let spec = self.effective_spec();
-        let api_key = match auth::load_for_refresh(&spec) {
-            Ok(key) => key,
-            Err((msg, category)) => {
-                return ProviderSnapshot::error(&self.info, msg, category, ctx.now)
-            }
-        };
-
-        let Ok(credits) = self.load_endpoint(CREDITS_URL, &api_key, ctx) else {
+        let Ok(credits) = self.load_endpoint(CREDITS_URL, api_key, ctx) else {
             return cancelled_snapshot(&self.info, ctx);
         };
-        let Ok(key_res) = self.load_endpoint(KEY_URL, &api_key, ctx) else {
+        let Ok(key_res) = self.load_endpoint(KEY_URL, api_key, ctx) else {
             return cancelled_snapshot(&self.info, ctx);
         };
 
@@ -175,5 +173,30 @@ impl ProviderRuntime for OpenRouterProvider {
                 )
             });
         ProviderSnapshot::error(&self.info, &msg, category, ctx.now)
+    }
+}
+
+impl ProviderRuntime for OpenRouterProvider {
+    fn info(&self) -> &ProviderInfo {
+        &self.info
+    }
+
+    fn has_local_credentials(&self) -> bool {
+        self.effective_spec().has_key_or_unreadable_config()
+    }
+
+    fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+        if ctx.is_cancelled() {
+            return cancelled_snapshot(&self.info, ctx);
+        }
+        if let Some(AccountCredentials::OpenRouterApiKey(key)) = &ctx.account_credentials {
+            return self.refresh_with_api_key(key, ctx);
+        }
+        match auth::load_for_refresh(&self.effective_spec()) {
+            Ok(key) => self.refresh_with_api_key(&key, ctx),
+            Err((message, category)) => {
+                ProviderSnapshot::error(&self.info, message, category, ctx.now)
+            }
+        }
     }
 }

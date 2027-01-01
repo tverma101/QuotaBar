@@ -14,6 +14,7 @@ pub const ENV_NAMES: [&str; 2] = ["OPENROUTER_API_KEY", "OPENROUTER_KEY"];
 
 pub const MISSING_KEY_ERROR: &str =
     "No OpenRouter API key. Set OPENROUTER_API_KEY or add it to ~/.config/quotabar/openrouter.json.";
+pub const MISSING_ACCOUNT_KEY_ERROR: &str = "No saved OpenRouter API key for this account.";
 pub const CREDENTIALS_UNREADABLE_ERROR: &str =
     "Couldn't read the saved OpenRouter API key. Check the config file permissions, then refresh again.";
 pub const INVALID_KEY_ERROR: &str =
