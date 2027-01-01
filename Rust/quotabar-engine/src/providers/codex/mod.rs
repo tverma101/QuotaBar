@@ -6,6 +6,7 @@ pub mod auth;
 pub mod client;
 pub mod event;
 mod local_history;
+mod physical_files;
 pub mod mapper;
 pub mod proxy;
 mod quota_rollout;

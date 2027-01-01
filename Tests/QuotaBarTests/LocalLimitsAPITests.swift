@@ -266,9 +266,12 @@ final class LocalLimitsAPITests: XCTestCase {
     @MainActor
     func testEveryProviderDeclaresTheApprovedPublicResourceKeys() {
         let defaults = UserDefaults(suiteName: "LocalLimitsAPITests.\(UUID().uuidString)")!
-        // Built-in providers only: this Mac may have provider cards of its own.
-        let noCards = ProviderCardStore(directory: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)"))
-        let registry = WidgetRegistry.from(ProviderCatalog.make(defaults: defaults, providerCards: noCards))
+        // Built-in providers only: this Mac may have provider cards or history sources of its own.
+        let nowhere = URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)")
+        let registry = WidgetRegistry.from(ProviderCatalog.make(
+            defaults: defaults, providerCards: ProviderCardStore(directory: nowhere),
+            codexHistorySources: CodexHistorySources(home: nowhere)
+        ))
         let actual = registry.limitDescriptorsByProvider.mapValues { descriptors in
             Set(descriptors.flatMap(\.limitResources).map(\.key))
         }

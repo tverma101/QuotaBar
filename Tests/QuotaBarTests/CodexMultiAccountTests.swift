@@ -3,6 +3,9 @@ import XCTest
 
 @MainActor
 final class CodexMultiAccountTests: XCTestCase {
+    /// This Mac may have registered history sources of its own.
+    private let noHistorySources = CodexHistorySources(home: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)"))
+
     private func makeScratchDefaults() -> UserDefaults {
         let suiteName = "OpenUsageTests.CodexMultiAccount.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -511,7 +514,7 @@ final class CodexMultiAccountTests: XCTestCase {
             ),
         ]
 
-        let runtimes = ProviderCatalog.make(codexCards: cards)
+        let runtimes = ProviderCatalog.make(codexCards: cards, codexHistorySources: noHistorySources)
             .compactMap { $0 as? CodexProvider }
 
         XCTAssertEqual(runtimes.map(\.provider.id), ["codex", secondID])
@@ -820,6 +823,7 @@ final class CodexMultiAccountTests: XCTestCase {
         var enabledProviderIDs = Set(cards.map(\.id))
         let runtimes = ProviderCatalog.make(
             codexCards: cards,
+            codexHistorySources: noHistorySources,
             isProviderEnabled: { enabledProviderIDs.contains($0) }
         )
             .compactMap { $0 as? CodexProvider }
