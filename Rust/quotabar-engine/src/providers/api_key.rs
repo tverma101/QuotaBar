@@ -39,6 +39,15 @@ pub struct ApiKeySpec {
 }
 
 impl ApiKeySpec {
+    /// A setup hint checks source presence without reading config contents or verifying a login.
+    pub fn has_setup_source(&self, environment: impl Fn(&str) -> Option<String>) -> bool {
+        self.config_paths.iter().any(|path| path.exists())
+            || self
+                .env_names
+                .iter()
+                .any(|name| environment(name).is_some_and(|value| !value.trim().is_empty()))
+    }
+
     /// Effective key (`config > env`) without distinguishing unreadable files (used by `currentAPIKey()`).
     pub fn load_key(&self) -> Option<String> {
         self.key_from_config_file()
