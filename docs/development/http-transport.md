@@ -1,0 +1,32 @@
+# Shared engine HTTP transport
+
+The embedding app selects HTTP policy before the first engine or pricing client is created.
+The native macOS app keeps its existing redirect, address-family and proxy behavior. The
+desktop/CLI host selects its existing plugin policy on Windows, Linux and macOS:
+
+- Return redirects to the provider without following them.
+- Bind outgoing connections to IPv4, matching the plugin host's workaround for unusable IPv6 routes.
+- Reuse the plugin host's resolved app proxy, including fallback from the QuotaBar config to the
+  legacy config. Both paths use the same cached proxy and loopback exclusions.
+
+Configuration freezes at first client use. Desktop/CLI startup logs and stops if another caller
+initialized the client before host configuration; it cannot silently run with a different policy.
+A client construction failure produces a friendly transport error and an error log. It never
+creates a replacement client that discards the selected policy.
+
+The normal client still validates TLS certificates. The separate relaxed TLS client remains
+restricted to explicit loopback requests and receives the same routing policy. Timeouts and
+cancellation still abort the in-flight request without starting a retry.
+
+## Verification and limits
+
+Local socket tests cover redirects with a native-following control, authenticated proxy routing,
+direct loopback bypass, IPv4 restriction with an IPv6 native control, construction failures,
+timeouts and cancellation. Process-isolated tests check that first configuration or client use
+freezes policy. Proxy resolver tests exercise primary precedence and legacy fallback for missing,
+disabled, malformed and unreadable primary configuration.
+
+The tests use synthetic credentials and local listeners. They do not qualify live provider
+endpoints, remote proxy connectivity or TLS certificates. Provider metadata and the remaining
+provider contracts still need qualification before expanding the Windows engine rollout; Hermes
+remains the only provider that can opt in.
