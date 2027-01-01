@@ -8,6 +8,9 @@ pub mod scanner;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod day_zone_tests;
+
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::context::RefreshContext;
 use crate::model::{ErrorCategory, ProviderInfo, ProviderSnapshot};

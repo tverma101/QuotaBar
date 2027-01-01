@@ -9,7 +9,7 @@ use crate::context::CancelToken;
 use crate::model::{DailyUsageEntry, DailyUsageSeries, Timestamp};
 use crate::scan::incremental::FUTURE_TOLERANCE_SECONDS;
 use crate::sqlite::{self, SourceSignature};
-use chrono::{Datelike, Days, FixedOffset, Local, LocalResult, NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, Days, Local, LocalResult, NaiveDate, TimeZone, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -149,10 +149,14 @@ impl HermesUsageScanner {
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
-        let daily_json =
-            query(&path, &daily_sql(cutoff, Some(max_ts)), cancel)?.ok_or_else(|| {
-                HermesScanError::DatabaseUnreadable("daily query returned no result".into())
-            })?;
+        let daily_json = query(
+            &path,
+            &daily_sql_in_zone(cutoff, Some(max_ts), self.zone),
+            cancel,
+        )?
+        .ok_or_else(|| {
+            HermesScanError::DatabaseUnreadable("daily query returned no result".into())
+        })?;
         let (series, partial_days) = parse_daily(&daily_json).ok_or_else(|| {
             HermesScanError::DatabaseUnreadable(
                 "daily query returned malformed accounting data".into(),
@@ -290,12 +294,20 @@ pub fn models_sql(start: Timestamp, detailed: bool, max_timestamp: Option<Timest
 }
 
 pub fn daily_sql(cutoff: Timestamp, max_timestamp: Option<Timestamp>) -> String {
+    daily_sql_in_zone(cutoff, max_timestamp, DayZone::Local)
+}
+
+fn daily_sql_in_zone(cutoff: Timestamp, max_timestamp: Option<Timestamp>, zone: DayZone) -> String {
     let tok = token_sum_expr(None);
     let comp = cost_completeness_expr(&tok, "estimated_cost_usd");
     let invalid = invalid_rows_expr(None, None, max_timestamp);
     let billing = non_opencode_billing_predicate(None);
+    let modifier = match zone {
+        DayZone::Local => "localtime".to_string(),
+        DayZone::Fixed(offset) => format!("{} seconds", offset.local_minus_utc()),
+    };
     format!(
-        "SELECT json_group_array(json_array(day, tokens, cost, cost_is_complete, invalid_rows, active_sessions)) FROM (SELECT date(CAST(started_at AS INTEGER),'unixepoch','localtime') AS day, CAST(SUM({tok}) AS REAL) AS tokens, COALESCE(SUM(estimated_cost_usd),0) AS cost, {comp} AS cost_is_complete, {invalid} AS invalid_rows, CASE WHEN SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) > 0 THEN 1 ELSE 0 END AS active_sessions FROM sessions WHERE started_at >= {} AND {billing} GROUP BY day);",
+        "SELECT json_group_array(json_array(day, tokens, cost, cost_is_complete, invalid_rows, active_sessions)) FROM (SELECT date(CAST(started_at AS INTEGER),'unixepoch','{modifier}') AS day, CAST(SUM({tok}) AS REAL) AS tokens, COALESCE(SUM(estimated_cost_usd),0) AS cost, {comp} AS cost_is_complete, {invalid} AS invalid_rows, CASE WHEN SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) > 0 THEN 1 ELSE 0 END AS active_sessions FROM sessions WHERE started_at >= {} AND {billing} GROUP BY day);",
         literal(cutoff)
     )
 }
@@ -463,7 +475,6 @@ fn parse_daily(json_text: &str) -> Option<(DailyUsageSeries, BTreeSet<String>)> 
             });
         }
     }
-    let _ = FixedOffset::east_opt(0);
     Some((DailyUsageSeries { daily }, partial))
 }
 

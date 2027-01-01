@@ -1,0 +1,13 @@
+{
+  "now": 1784115000,
+  "session": "today",
+  "totalTokens": 9300,
+  "costUSD": 0.5,
+  "cases": [
+    {"name": "UTC", "offsetSeconds": 0, "date": "2026-07-15"},
+    {"name": "UTC Plus 14", "offsetSeconds": 50400, "date": "2026-07-16"},
+    {"name": "UTC Minus 12", "offsetSeconds": -43200, "date": "2026-07-14"},
+    {"name": "Half Hour Offset", "offsetSeconds": 19800, "date": "2026-07-15"},
+    {"name": "Negative Half Hour Offset", "offsetSeconds": -12600, "date": "2026-07-15"}
+  ]
+}
