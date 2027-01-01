@@ -11,16 +11,27 @@ pub fn windows_history_dirs(
     local_data: Option<&Path>,
     additional: Option<&str>,
 ) -> Result<Vec<PathBuf>, &'static str> {
+    fn directory_exists(path: &Path) -> Result<bool, &'static str> {
+        match path.metadata() {
+            Ok(metadata) if metadata.is_dir() => Ok(true),
+            Ok(_) => Err("OpenCode history root is not a directory"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err("OpenCode history directory could not be inspected"),
+        }
+    }
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
-    let mut push = |path: PathBuf| {
-        if path.is_dir() {
+    let mut push = |path: PathBuf| -> Result<(), &'static str> {
+        if directory_exists(&path)? {
             // Keep the original spelling for the scanner, but suppress directory aliases.
-            let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let identity = path
+                .canonicalize()
+                .map_err(|_| "OpenCode history directory could not be resolved")?;
             if seen.insert(identity) {
                 roots.push(path);
             }
         }
+        Ok(())
     };
     if let Some(explicit) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
         let literal = if explicit == "~" {
@@ -35,9 +46,10 @@ pub fn windows_history_dirs(
         } else {
             PathBuf::from(explicit)
         };
-        if literal.is_dir() {
+        let literal_exists = directory_exists(&literal);
+        if literal_exists == Ok(true) {
             // A comma can be part of an ordinary directory name. The literal wins.
-            push(literal);
+            push(literal)?;
         } else {
             // Legacy native history accepted comma-separated OPENCODE_DATA_DIR. Retain
             // it only when every entry is an existing absolute directory. Never use
@@ -47,14 +59,20 @@ pub fn windows_history_dirs(
                 .map(str::trim)
                 .map(PathBuf::from)
                 .collect();
-            if legacy.len() > 1
-                && legacy
+            if legacy.len() > 1 && legacy.iter().all(|path| path.is_absolute()) {
+                // A list of drive-qualified Windows paths is not itself a valid filename.
+                // Check its components before interpreting a literal-path metadata error.
+                let available = legacy
                     .iter()
-                    .all(|path| path.is_absolute() && path.is_dir())
-            {
-                for path in legacy {
-                    push(path);
+                    .map(|path| directory_exists(path))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if available.into_iter().all(|exists| exists) {
+                    for path in legacy {
+                        push(path)?;
+                    }
                 }
+            } else {
+                literal_exists?;
             }
         }
     } else if let Some(xdg) = xdg {
@@ -62,13 +80,13 @@ pub fn windows_history_dirs(
         if !xdg.is_absolute() {
             return Err("OpenCode XDG data directory must be an absolute path");
         }
-        push(xdg.join("opencode"));
+        push(xdg.join("opencode"))?;
     } else {
         if let Some(home) = home {
-            push(home.join(".local").join("share").join("opencode"));
+            push(home.join(".local").join("share").join("opencode"))?;
         }
         if let Some(local_data) = local_data {
-            push(local_data.join("opencode"));
+            push(local_data.join("opencode"))?;
         }
     }
 
@@ -84,7 +102,7 @@ pub fn windows_history_dirs(
         return Err("OpenCode additional history directories must be absolute paths");
     }
     for path in additional {
-        push(path);
+        push(path)?;
     }
     Ok(roots)
 }
@@ -101,6 +119,21 @@ pub fn database_override(raw: Option<&str>, primary: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_non_directory_roots_are_errors_and_missing_roots_stay_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let data = home.join(".local/share/opencode");
+        assert!(windows_history_dirs(None, None, Some(home), None, None)
+            .unwrap()
+            .is_empty());
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        std::fs::write(&data, []).unwrap();
+        assert!(windows_history_dirs(None, None, Some(home), None, None).is_err());
+        assert!(windows_history_dirs(data.to_str(), None, Some(home), None, None).is_err());
+        assert!(windows_history_dirs(None, None, None, None, data.to_str()).is_err());
+    }
 
     #[test]
     fn resolves_custom_files_without_consulting_other_profiles() {
