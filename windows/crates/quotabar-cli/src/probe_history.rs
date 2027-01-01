@@ -56,9 +56,23 @@ impl PendingProbe {
 
     /// Call only after the timeout/interrupt receiver has accepted this result.
     pub fn accept(self, app_data: &Path, expected_id: &str) -> PluginOutput {
-        self.0
-            .accept(|output, payloads| accept_history(output, payloads, app_data, expected_id))
-            .unwrap_or_else(|output| output)
+        self.accept_with(app_data, expected_id, |output| output)
+    }
+
+    /// The callback and daily writes share the account guard. It must not edit saved accounts.
+    pub fn accept_with<T>(
+        self,
+        app_data: &Path,
+        expected_id: &str,
+        publish: impl FnOnce(PluginOutput) -> T,
+    ) -> T {
+        let mut publish = Some(publish);
+        match self.0.accept(|output, payloads| {
+            publish.take().unwrap()(accept_history(output, payloads, app_data, expected_id))
+        }) {
+            Ok(accepted) => accepted,
+            Err(error) => publish.take().unwrap()(error),
+        }
     }
 }
 

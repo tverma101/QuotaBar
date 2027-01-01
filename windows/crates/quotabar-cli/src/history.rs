@@ -58,7 +58,10 @@ fn record_from_parts(
 
 /// Append one line to the default history file (used when `persist_history` is on in the TUI).
 pub fn append_jsonl(rec: &SnapshotRecord) -> Result<()> {
-    let path = history_jsonl_path();
+    append_jsonl_at(&history_jsonl_path(), rec)
+}
+
+pub(crate) fn append_jsonl_at(path: &std::path::Path, rec: &SnapshotRecord) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create_dir_all {:?}", parent))?;
     }

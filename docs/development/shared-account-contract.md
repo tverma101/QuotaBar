@@ -72,9 +72,12 @@ card's current saved credentials, label and registered Codex home on every refre
 inventory remains base cards only; use CLI `read` for saved extra instances. An absent base row still
 creates a store-backed probe context, so adding a saved login before receiver acceptance rejects an
 in-flight machine-discovery result. Unreadable stores and mismatched saved identities fail before
-provider code runs. These checks cover receiver acceptance and daily history; the TUI's later display
-queue and optional JSONL snapshots do not add a second account check. Native login-source lifecycle
-requirements below still apply before further engine cutovers.
+provider code runs. The TUI retains the same account guard through queued output, sparkline and
+optional JSONL publication. Account-store checks and daily writes run on blocking workers; discarding
+a queued result releases its guard. A paused dashboard or slow JSONL write can delay saved-account
+reads and edits across providers until that publication finishes. Shutdown discards queued results
+before stopping workers. Native login-source lifecycle requirements below still apply before further
+engine cutovers.
 
 ## Provider matrix
 
