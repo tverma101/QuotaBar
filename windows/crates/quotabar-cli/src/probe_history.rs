@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 
 use quotabar_core::limits_export::probe_error_message;
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
-use quotabar_core::plugin_engine::runtime::{CollectedProbe, MetricLine, PluginOutput};
-use quotabar_core::provider_accounts::{AccountProbe, ProviderAccountContext};
+use quotabar_core::plugin_engine::runtime::{
+    probe_fault_output, CollectedProbe, MetricLine, PluginOutput,
+};
+use quotabar_core::provider_accounts::{self, AccountProbe, ProviderAccountContext};
 
 pub struct PendingProbe(CollectedProbe);
 
@@ -16,8 +18,31 @@ impl PendingProbe {
         version: &str,
         account: Option<ProviderAccountContext>,
     ) -> Self {
+        // Batch and TUI callers select base cards. Resolve their saved account in this
+        // blocking worker on every refresh; an unreadable store must not select a different login.
+        let account = match account {
+            Some(account) => account,
+            None => match load_base_account(app_data, &plugin.manifest.id) {
+                Ok(account) => account,
+                Err(error) => {
+                    log::error!(
+                        "[cli:{}] could not load configured account: {error}",
+                        plugin.manifest.id
+                    );
+                    return Self::without_history(probe_fault_output(
+                        plugin, &plugin.manifest.id, &plugin.manifest.name,
+                        "Could not read the configured provider account. Check account setup and refresh again.".into(),
+                    ));
+                }
+            },
+        };
         Self(CollectedProbe::collect(
-            plugin, app_data, version, account, false, None,
+            plugin,
+            app_data,
+            version,
+            Some(account),
+            false,
+            None,
         ))
     }
 
@@ -35,6 +60,30 @@ impl PendingProbe {
             .accept(|output, payloads| accept_history(output, payloads, app_data, expected_id))
             .unwrap_or_else(|output| output)
     }
+}
+
+fn load_base_account(app_data: &Path, id: &str) -> std::io::Result<ProviderAccountContext> {
+    let store = provider_accounts::load_store(app_data)?;
+    let saved = store.accounts.get(id);
+    if saved.is_some_and(|account| account.instance_id != id || account.base_provider_id != id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "The saved base account has a different provider identity",
+        ));
+    }
+    Ok(ProviderAccountContext {
+        instance_id: id.into(),
+        base_provider_id: id.into(),
+        label: saved
+            .map(|account| account.label.clone())
+            .unwrap_or_default(),
+        credential: saved
+            .filter(|account| !account.credential.is_empty())
+            .map(|account| account.credential.clone()),
+        codex_home: saved.and_then(|account| account.codex_home.clone()),
+        // Bind even a missing base row: a newly saved key must invalidate an in-flight local probe.
+        store_path: Some(provider_accounts::store_path(app_data)),
+    })
 }
 
 fn accept_history(
@@ -84,5 +133,7 @@ fn history_warning(output: &mut PluginOutput, message: &str) {
     });
 }
 
+#[cfg(test)]
+pub(crate) mod account_tests;
 #[cfg(test)]
 pub(crate) mod tests;

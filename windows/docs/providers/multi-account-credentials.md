@@ -65,8 +65,10 @@ The app and CLI `read` refreshes check the saved account again before showing ne
 another process removes or clears the account, replaces its credentials or changes its Codex home
 during a refresh, the old result is rejected. An unreadable account store also shows an account-setup
 error. Select the account and refresh again. Renaming and normal token renewal still work.
-Other CLI commands and the terminal dashboard continue to use this PC's login rather than saved
-account overrides.
+Other live CLI commands, daemon polling and the terminal dashboard also use each base card's saved
+credentials and registered Codex home. Their receiver rejects a login changed during the refresh;
+an unreadable store stops that refresh. They still list base cards only. Use CLI `read` for a saved
+extra account.
 
 ---
 

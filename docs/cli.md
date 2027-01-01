@@ -360,6 +360,12 @@ when a refresh fails, with an error and a nonzero exit code. The tray app remain
 writer of the usage snapshot cache. Windows diagnostics (`quotabar.windows.diagnostics.v1`)
 include provider snapshots, freshness, warnings and errors.
 
+Live CLI commands and the terminal dashboard use each base card's saved credentials and registered
+Codex home from the app. They reload that selection on every refresh. An unreadable account store
+shows an error instead of switching to this PC's login. Changes to the login before the probe's
+receiver accepts it reject the old quota and daily history. Their provider inventory still contains
+base cards only; use `read` to select a saved extra account.
+
 Live probes also retain daily usage when Save History is enabled in the desktop app. The CLI
 saves rows after its timeout receiver accepts a successful result; the dashboard saves them in the
 background so keyboard input stays responsive.
