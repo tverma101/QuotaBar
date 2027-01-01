@@ -206,6 +206,8 @@ struct LocalHistoryChangeSchedule: Sendable {
                 homeDirectory: homeDirectory,
                 discoveredRouterHomes: routerHomes
             ))
+            do { paths.append(contentsOf: try CodexHistorySources(home: homeDirectory).homes()) }
+            catch { AppLog.error(.refresh, "Codex-compatible history watch could not read settings: \(error.localizedDescription)") }
             return Array(Set(paths.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }))
                 .sorted { $0.path < $1.path }
         }

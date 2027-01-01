@@ -16,6 +16,7 @@ enum ProviderCatalog {
         codexDefaultIdentityKey: String? = nil,
         codexDefaultHome: String? = nil,
         codexLogHomes: [String] = [],
+        codexHistorySources: CodexHistorySources = CodexHistorySources(),
         openCodeClaudeRoots: @escaping @Sendable () -> [URL] = {
             OpenCodeUsageScanner.discoverClaudeRoots()
         },
@@ -159,6 +160,29 @@ enum ProviderCatalog {
         }
 
         providers += codexProviders
+        // Only verified subscription owners reserve a home. A non-subscription adapter may
+        // itself be CODEX_HOME; an unverified default must not swallow its explicit history source.
+        let verifiedDefaultHomes = codexCards.isEmpty && codexDefaultIdentityKey?.isEmpty == false
+            ? [codexDefaultHome ?? openUsageEnvironment.value(for: "CODEX_HOME")
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path]
+            : []
+        var assignedHistoryHomes = Set((codexCards.flatMap { $0.logHomes.isEmpty ? [$0.home] : $0.logHomes }
+            + verifiedDefaultHomes).map {
+                URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path
+            })
+        for entry in codexHistorySources.catalogSources() {
+            let source = entry.source
+            let homes = source.homes.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path }
+                .filter { assignedHistoryHomes.insert($0).inserted }
+            providers.append(CodexProvider(
+                provider: CodexProvider.makeProvider(id: source.providerID, displayName: "Codex — \(source.name)"),
+                engineConfig: ["cardID": source.providerID, "displayName": "Codex — \(source.name)",
+                               "historyOnly": true, "logHomes": homes,
+                               "estimateCosts": source.cost == .estimates,
+                               "historyConfigurationError": entry.error ?? "",
+                               "allowsKeychainFallback": false, "allowsUnattributedPiUsage": false]
+            ))
+        }
         let claudeProviderIDs = providers.map(\.provider.id).filter {
             ProviderAccountID.family(of: $0) == "claude"
         }

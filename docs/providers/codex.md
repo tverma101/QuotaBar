@@ -2,6 +2,40 @@
 
 Tracks your ChatGPT/Codex subscription limits using the login from the Codex CLI.
 
+## Local ChatGPT History Sources
+
+Register non-subscription ChatGPT adapters or other Codex-compatible homes through the CLI:
+
+```sh
+quotabar provider history set chatgpt --name ChatGPT \
+  --home ~/.local/share/my-chatgpt/codex-home \
+  --home ~/.local/share/my-other-chatgpt/codex-home
+quotabar provider history list
+quotabar provider history set chatgpt --name "My ChatGPT"
+quotabar provider history set chatgpt --cost estimates
+quotabar provider history remove chatgpt
+```
+
+Each home contains `sessions` or `archived_sessions` with native Codex JSONL logs. Sources
+start enabled after explicit registration and share the existing Codex card while **Combine
+Accounts on Dashboard** is on. Their tokens and estimated dollars join Usage History; measured
+responses join Codex's Token Speed, including model and history views. Dollar estimates use the
+shared model pricing catalog, including cached-token rates, and represent API-equivalent value,
+not billed spend. Estimates are on by default; `--cost none` keeps tokens only and `--cost estimates`
+restores dollar estimates. Unknown models keep their tokens and show missing pricing instead of
+invented costs. Sources add no subscription meters or sign-in actions, and QuotaBar never reads
+their credentials or requests subscription usage.
+
+Names, folders, and cost modes are saved in `~/.quotabar/codex-history/`. CLI changes apply to the running
+app without rebuilding or restarting. Repeating `set` keeps the source's stable identity and
+customization; omitted fields stay unchanged, and supplied `--home` values replace its folders.
+Canonical duplicate homes are counted once, including homes already owned by a subscription card.
+Each source ID has its own usage breakdown row. Use different source IDs for separate adapters;
+multiple `--home` values on one source combine into one row. The Codex card still stays combined.
+Breakdown rows only appear for sources with usage in the selected period.
+Removing a source stops future reads but keeps saved history; use `quotabar customize history`
+to include or exclude retained totals. T3 Code providers work through the same registration commands.
+
 ## What it tracks
 
 | Metric | Meaning |

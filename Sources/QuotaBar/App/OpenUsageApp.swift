@@ -349,16 +349,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// `quotabar provider card add|remove` edits recipes from another process. The Codex path is the
-    /// full catalog rebuild, so a new card appears without relaunching.
+    /// CLI card recipes and local history sources share the full catalog reload. This replaces
+    /// runtimes and watchers without rebuilding the binary or relaunching the app.
     private func observeProviderCards() {
         guard providerCardsObserver == nil else { return }
         providerCardsObserver = DistributedNotificationCenter.default().addObserver(
             forName: ProviderCardStore.changedNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                AppLog.info(.lifecycle, "Provider cards changed from the command line")
+                AppLog.info(.lifecycle, "Provider cards or history sources changed from the command line")
                 self?.reloadAfterCodexAccountRegistration()
+                GenerationSpeedStore.shared.requestRefresh()
             }
         }
     }

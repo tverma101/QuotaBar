@@ -429,7 +429,8 @@ final class ProviderCatalogWiringTests: XCTestCase {
     }
 
     func testFreebuffIsRegisteredAlphabeticallyWithOwnerConfirmedDefaults() throws {
-        let providers = ProviderCatalog.make()
+        let emptyHistory = CodexHistorySources(home: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let providers = ProviderCatalog.make(codexHistorySources: emptyHistory)
         let ids = providers.map { $0.provider.id }
         let freebuff = try XCTUnwrap(providers.compactMap { $0 as? FreebuffProvider }.first)
         let metrics = Set(freebuff.widgetDescriptors.map(\.id))

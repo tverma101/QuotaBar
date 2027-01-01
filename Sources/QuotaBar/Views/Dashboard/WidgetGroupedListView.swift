@@ -101,6 +101,7 @@ struct ProviderSectionView: View {
             ? dataStore.codexLiveQuotaError(for: providerID)
             : nil
         let isStandaloneCodex = codexPoolIDs.isEmpty && ProviderAccountID.family(of: providerID) == "codex"
+            && !dataStore.isCodexHistoryOnly(providerID: providerID)
         let codexRequiresBrowser = isStandaloneCodex
             && codexLiveError == nil && CodexReloginRunner.needsSignIn(snapshot)
         let codexHome = isStandaloneCodex ? dataStore.codexReloginHome(for: providerID) : nil

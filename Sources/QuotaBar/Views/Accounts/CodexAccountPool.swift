@@ -36,7 +36,7 @@ enum CodexAccountPool {
         isMetricEnabled: (String) -> Bool,
         maskAccountNames: Bool = AccountNamePrivacySetting.isBlurEnabled()
     ) -> [PooledAccountQuota] {
-        poolIDs.enumerated().map { index, id in
+        poolIDs.filter { !dataStore.isCodexHistoryOnly(providerID: $0) }.enumerated().map { index, id in
             let snapshot = dataStore.dashboardSnapshot(for: id).value
             let meters = snapshot?.lines.filter { line in
                 if case .progress(let label, _, _, .percent, _, _, _, _) = line {

@@ -63,10 +63,15 @@ impl Engine {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             };
-            // The family provider needs the card's own identity to scope its credential reads.
-            value("expectedIdentityKey")?;
             if value("cardID").or_else(|| value("providerID"))? != id {
                 return None;
+            }
+            // Subscription cards need their own identity to scope credential reads. Codex's
+            // explicit history-only mode exits before all auth, quota, and pricing requests.
+            let local_history = family == "codex"
+                && config.get("historyOnly").and_then(Value::as_bool) == Some(true);
+            if !local_history {
+                value("expectedIdentityKey")?;
             }
             self.provider(family)
         })
@@ -378,6 +383,48 @@ mod tests {
                 assert_eq!(call("refresh", params.clone())["error"], expected);
                 assert_eq!(call("hasLocalCredentials", params)["error"], expected);
             }
+        }
+    }
+
+    #[test]
+    fn codex_history_cards_route_without_a_subscription_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("history/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let http = crate::http::mock::MockClient::new(Vec::new());
+        let engine = Engine::new(vec![Arc::new(providers::codex::CodexProvider::new(
+            http.clone(),
+            temp.path().to_owned(),
+        ))]);
+        let id = "codex@1234abcd";
+        let config =
+            json!({"cardID":id,"historyOnly":true,"logHomes":[temp.path().join("history")]});
+        let call = |method: &str, config: Value| -> Value {
+            serde_json::from_str(
+                &engine.call(
+                    &json!({"method":method,"params":{
+                        "providerId":id,"includeIdentity":true,"config":config
+                    }})
+                    .to_string(),
+                ),
+            )
+            .unwrap()
+        };
+        assert_eq!(call("hasLocalCredentials", config.clone())["ok"], true);
+        let reply = call("refresh", config.clone());
+        assert_eq!(reply["ok"]["snapshot"]["providerID"], id);
+        assert!(reply["ok"]["identityKey"].is_null());
+        assert!(reply["ok"]["snapshot"]["usageHistory"].is_object());
+        assert!(http.requests.lock().unwrap().is_empty());
+        for invalid in [
+            json!({"cardID":id,"historyOnly":false}),
+            json!({"cardID":id,"historyOnly":"true"}),
+            json!({"cardID":"codex@other","historyOnly":true}),
+        ] {
+            assert_eq!(
+                call("refresh", invalid)["error"],
+                format!("unknown provider: {id}")
+            );
         }
     }
 
