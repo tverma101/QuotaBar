@@ -7,6 +7,8 @@ pub mod mapper;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod plan_cache_tests;
 
 use super::auth_retry::{fetch_with_retry, RetryOutcome};
 use super::{cancelled_snapshot, ProviderRuntime};
@@ -33,6 +35,7 @@ pub const LOCAL_SOURCE_NOTE: &str = "From your Grok logs";
 struct PlanCache {
     plan: Option<String>,
     account: String,
+    credential: String,
     cached_at: f64,
 }
 
@@ -207,10 +210,15 @@ impl GrokProvider {
         if ctx.is_cancelled() {
             return Err(());
         }
+        // The auth-file entry names a client, so different logins can share it.
+        let credential = stable_fingerprint(access_token);
         if !ctx.is_manual {
             let guard = self.plan_cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(c) = guard.as_ref() {
-                if c.account == account && (ctx.now - c.cached_at) < PLAN_CACHE_INTERVAL_SECS {
+                if c.account == account
+                    && c.credential == credential
+                    && (ctx.now - c.cached_at) < PLAN_CACHE_INTERVAL_SECS
+                {
                     return Ok(c.plan.clone());
                 }
             }
@@ -222,6 +230,7 @@ impl GrokProvider {
                 *self.plan_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(PlanCache {
                     plan: plan.clone(),
                     account: account.to_string(),
+                    credential,
                     cached_at: ctx.now,
                 });
                 Ok(plan)
@@ -235,7 +244,7 @@ impl GrokProvider {
                         "plan label request failed (HTTP {code})"
                     );
                 });
-                Ok(self.cached_plan_for(account))
+                Ok(self.cached_plan_for(account, &credential))
             }
             Err(HttpError::Cancelled) => Err(()),
             Err(err) => {
@@ -246,17 +255,17 @@ impl GrokProvider {
                         "plan label request failed (transport): {err}"
                     );
                 });
-                Ok(self.cached_plan_for(account))
+                Ok(self.cached_plan_for(account, &credential))
             }
         }
     }
 
-    fn cached_plan_for(&self, account: &str) -> Option<String> {
+    fn cached_plan_for(&self, account: &str, credential: &str) -> Option<String> {
         self.plan_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|c| c.account == account)
+            .filter(|c| c.account == account && c.credential == credential)
             .and_then(|c| c.plan.clone())
     }
 
