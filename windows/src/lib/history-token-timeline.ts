@@ -157,7 +157,7 @@ export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
     } else if (!names.has(family)) {
       names.set(family, familyName(family) ?? row.displayName)
     }
-    const saturated = tokens > 0 && (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens))
+    const saturated = row.isPartial === true || (tokens > 0 && (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens)))
     if (!values) {
       values = new Map<string, DayProviderTotal>()
       byDay.set(key, values)
