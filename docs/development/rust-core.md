@@ -219,6 +219,11 @@ cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib
 swift test --filter RustEngineBridgeTests
 ```
 
+Windows CI also runs the shared engine's library tests through the Windows workspace. Building the
+engine as a dependency alone does not compile its test fixtures; this separate step catches native
+path and test portability regressions. Shell-execution fixtures run only on Unix, while parsing and
+cache-policy tests run on both platforms.
+
 The Rust suites cover provider behavior and the engine's parsers/scanners. The Swift bridge suite
 pins the JSON contract and the C ABI round trip. Where a Swift reference implementation is kept as
 an oracle (for example `ClaudeSwiftReferenceProvider`, `CodexSwiftReferenceProvider`, or the retained
