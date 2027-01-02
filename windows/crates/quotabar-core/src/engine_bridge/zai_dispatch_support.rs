@@ -81,17 +81,7 @@ impl Accounts {
     }
 
     pub fn context(&self, instance: &str) -> ProviderAccountContext {
-        let saved = provider_accounts::get_account(self.path(), instance)
-            .unwrap()
-            .unwrap();
-        ProviderAccountContext {
-            instance_id: saved.instance_id,
-            base_provider_id: saved.base_provider_id,
-            label: saved.label,
-            credential: (!saved.credential.is_empty()).then_some(saved.credential),
-            codex_home: saved.codex_home,
-            store_path: Some(provider_accounts::store_path(self.path())),
-        }
+        super::rollout_support::account(self.path(), instance)
     }
 
     pub fn engine(&self, http: Arc<dyn HttpClient>) -> Arc<Engine> {
@@ -189,14 +179,6 @@ pub fn assert_output(output: &PluginOutput, instance: &str, label: &str, data: &
         }
     );
     assert_eq!(output.icon_url, plugin().icon_data_url);
-    fn contains(value: &Value, text: &str) -> bool {
-        match value {
-            Value::String(value) => value.contains(text),
-            Value::Array(values) => values.iter().any(|value| contains(value, text)),
-            Value::Object(values) => values.values().any(|value| contains(value, text)),
-            _ => false,
-        }
-    }
     let value = serde_json::to_value(output).unwrap();
     for forbidden in [
         BASE,
@@ -207,7 +189,7 @@ pub fn assert_output(output: &PluginOutput, instance: &str, label: &str, data: &
         data.to_str().unwrap(),
     ] {
         assert!(
-            !contains(&value, forbidden),
+            !super::rollout_support::json_contains(&value, forbidden),
             "dispatch output contains a forbidden fixture value"
         );
     }

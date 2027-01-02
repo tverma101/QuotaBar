@@ -1,5 +1,6 @@
 //! Production default selection and env rollback for Hermes, isolated from the test runner.
 
+use super::rollout_support;
 use super::*;
 use crate::limits_export::probe_error_message;
 use crate::plugin_engine::{
@@ -8,7 +9,6 @@ use crate::plugin_engine::{
     runtime::{MetricLine, run_probe},
 };
 use std::path::PathBuf;
-use std::process::Command;
 
 const TEST_ROOT: &str = "QUOTABAR_HERMES_ROLLOUT_TEST_ROOT";
 const TRAP: &str = "Hermes rollback JavaScript control";
@@ -43,34 +43,16 @@ fn hermes_default_and_explicit_rollback_restart_cleanly() {
     {
         let case_root = root.path().join(format!("case-{index}"));
         std::fs::create_dir_all(&case_root).unwrap();
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args([
-            "--exact",
-            "engine_bridge::hermes_rollout_tests::isolated_default_and_rollback_dispatch",
-            "--nocapture",
-            "--test-threads=1",
-        ]);
-        command.env(TEST_ROOT, &case_root);
+        let mut command = rollout_support::isolated_command(
+            "hermes_rollout_tests",
+            "isolated_default_and_rollback_dispatch",
+            TEST_ROOT,
+            &case_root,
+            selection,
+        );
         command.env("HERMES_HOME", case_root.join("hermes-home"));
-        match selection {
-            Some(value) => {
-                command.env(PROVIDERS_ENV, value);
-            }
-            None => {
-                command.env_remove(PROVIDERS_ENV);
-            }
-        }
         let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "selection {selection:?}\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains("hermes rollout cases completed"),
-            "selection {selection:?}"
-        );
+        rollout_support::assert_case_output(&output, selection, "hermes rollout cases completed");
     }
 }
 
