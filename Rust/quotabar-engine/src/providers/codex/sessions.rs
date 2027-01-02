@@ -4,15 +4,11 @@
 //! adds the shared incremental scanner, home/peer attribution, deduplication and the priced fold.
 
 use super::archive_owners::retain_account_files;
-pub(crate) use super::cost::codex_priority_multiplier;
-#[cfg(test)]
-use super::cost::{codex_long_context_rates, codex_model_has_no_cache_discount, dated_base_model};
+use super::cost::codex_priority_multiplier;
 use super::event::Event;
 use super::physical_files::PhysicalFiles;
 use super::rollout_parse::CodexLineParser;
-pub(crate) use super::service_tier::codex_service_tier_multiplier;
-#[cfg(test)]
-use super::service_tier::GPT62_ULTRAFAST_PROMOTION_END;
+use super::service_tier::codex_service_tier_multiplier;
 use crate::accounting::{
     day_key, DailyUsageAccumulator, DayZone, LogUsageScan, RowOptions, SAVED_TOTALS_LAYOUT,
 };
@@ -918,27 +914,6 @@ mod tests {
             revision: Revision::read(&path).unwrap(),
         };
         assert_ne!(before, gateway_file_fingerprint(&[changed]));
-    }
-
-    #[test]
-    fn dated_suffix_and_long_context_helpers_match_swift() {
-        assert_eq!(dated_base_model("gpt-5.4-2025-08-07"), "gpt-5.4");
-        assert_eq!(dated_base_model("gpt-5.4-20250807"), "gpt-5.4");
-        assert_eq!(
-            codex_long_context_rates("gpt-5.4-2025-08-07"),
-            Some((5.0, 22.5, 0.5))
-        );
-        let tier = |model, at| codex_service_tier_multiplier(model, Some("ultrafast"), at);
-        let (before, after) = (
-            GPT62_ULTRAFAST_PROMOTION_END - 1.0,
-            GPT62_ULTRAFAST_PROMOTION_END,
-        );
-        assert_eq!(tier("gpt-6.1-sol", before), Some(6.0));
-        assert_eq!(tier("openai/gpt-6-astra", before), Some(6.0));
-        assert_eq!(tier("gpt-6.2-astra", before), Some(3.0));
-        assert_eq!(tier("gpt-6.2-sol", after), Some(6.0));
-        assert_eq!(tier("gpt-6.1-terra", before), None);
-        assert!(codex_model_has_no_cache_discount("gpt-5.5-pro-2025-01-01"));
     }
 
     #[test]

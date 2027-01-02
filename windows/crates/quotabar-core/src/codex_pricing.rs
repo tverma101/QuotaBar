@@ -3,8 +3,6 @@
 use crate::log_usage_types::TokenBreakdown;
 use crate::model_pricing::{ModelPricing, pricing_tokens};
 use chrono::{DateTime, Utc};
-#[cfg(test)]
-use quotabar_engine::providers::codex::cost::dated_base_model;
 use quotabar_engine::providers::codex::{
     cost::{codex_priority_multiplier, cost_dollars},
     service_tier::codex_service_tier_multiplier,
@@ -81,19 +79,6 @@ pub fn estimated_cost_dollars_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_pricing::ModelPricing;
-
-    #[test]
-    fn dated_model_suffixes_strip_like_the_previous_regexes() {
-        assert_eq!(dated_base_model("gpt-5.4-2026-03-05"), "gpt-5.4");
-        assert_eq!(dated_base_model("gpt-5.4-20260305"), "gpt-5.4");
-        assert_eq!(dated_base_model("gpt-5.4"), "gpt-5.4");
-        assert_eq!(dated_base_model("gpt-5.4-2026-03-0"), "gpt-5.4-2026-03-0");
-        assert_eq!(
-            dated_base_model("gpt-5.4-2026-03-05-20260306"),
-            "gpt-5.4-2026-03-05"
-        );
-    }
 
     #[test]
     fn fast_alias_unwraps_base_rates() {

@@ -4,7 +4,7 @@
 use crate::pricing::{ModelRates, TokenBreakdown};
 
 /// Trim a trailing `-YYYY-MM-DD` or `-YYYYMMDD` release date without allocating.
-pub fn dated_base_model(model: &str) -> &str {
+pub(super) fn dated_base_model(model: &str) -> &str {
     strip_dated_suffix(model, true)
         .or_else(|| strip_dated_suffix(model, false))
         .unwrap_or(model)
@@ -47,12 +47,12 @@ pub fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
     }
 }
 
-pub fn codex_model_has_no_cache_discount(model: &str) -> bool {
+fn codex_model_has_no_cache_discount(model: &str) -> bool {
     matches!(dated_base_model(model), "gpt-5.4-pro" | "gpt-5.5-pro")
 }
 
 /// Published long-context input, output and cache-read rates above 272k tokens.
-pub fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
+fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
     match dated_base_model(model) {
         "gpt-5.4" => Some((5.0, 22.5, 0.5)),
         "gpt-5.4-pro" => Some((60.0, 270.0, 60.0)),

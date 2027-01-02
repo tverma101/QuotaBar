@@ -83,3 +83,22 @@ pub fn codex_service_tier_multiplier(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ultrafast_schedule_handles_provider_prefixes_and_promotion_end() {
+        let tier = |model, at| codex_service_tier_multiplier(model, Some("ultrafast"), at);
+        let (before, after) = (
+            GPT62_ULTRAFAST_PROMOTION_END - 1.0,
+            GPT62_ULTRAFAST_PROMOTION_END,
+        );
+        assert_eq!(tier("gpt-6.1-sol", before), Some(6.0));
+        assert_eq!(tier("openai/gpt-6-astra", before), Some(6.0));
+        assert_eq!(tier("gpt-6.2-astra", before), Some(3.0));
+        assert_eq!(tier("gpt-6.2-sol", after), Some(6.0));
+        assert_eq!(tier("gpt-6.1-terra", before), None);
+    }
+}
