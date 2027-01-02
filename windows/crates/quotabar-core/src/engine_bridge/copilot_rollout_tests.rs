@@ -72,6 +72,7 @@ fn isolated_production_dispatch() {
     assert!(!serves("zai"));
 
     let listener = rollout_support::local_proxy();
+    // One usage endpoint for each of the two saved tokens.
     let server = selected.then(|| {
         rollout_support::reject_tunnels(
             listener.try_clone().unwrap(),

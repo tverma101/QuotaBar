@@ -157,6 +157,7 @@ fn isolated_production_dispatch() {
     assert!(!serves("copilot"));
 
     let listener = rollout_support::local_proxy();
+    // One quota endpoint for each of the two saved keys.
     let server = selected.then(|| {
         rollout_support::reject_tunnels(listener.try_clone().unwrap(), "api.z.ai", 2, "fixture-key")
     });

@@ -72,6 +72,7 @@ fn isolated_production_dispatch() {
     assert!(!serves("zai"));
 
     let listener = rollout_support::local_proxy();
+    // Two endpoints for each of the two saved keys. The missing-key account makes no request.
     let server = selected.then(|| {
         rollout_support::reject_tunnels(
             listener.try_clone().unwrap(),
