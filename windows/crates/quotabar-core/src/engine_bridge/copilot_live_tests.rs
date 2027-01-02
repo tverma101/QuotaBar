@@ -37,6 +37,17 @@ impl Drop for TestKey {
     }
 }
 
+fn value_contains(value: &serde_json::Value, needle: &str) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.contains(needle),
+        serde_json::Value::Array(items) => items.iter().any(|item| value_contains(item, needle)),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .any(|(key, item)| key.contains(needle) || value_contains(item, needle)),
+        _ => false,
+    }
+}
+
 #[test]
 #[ignore = "live network qualification; see the module documentation"]
 fn live_copilot_transport() {
@@ -46,9 +57,14 @@ fn live_copilot_transport() {
     );
     let token = std::env::var(TOKEN_ENV)
         .ok()
-        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
         .expect("set QUOTABAR_LIVE_COPILOT_TOKEN");
     let expected = std::env::var(EXPECT_ENV).unwrap_or_else(|_| "invalid-token".to_string());
+    assert!(
+        matches!(expected.as_str(), "invalid-token" | "transport" | "success"),
+        "unknown {EXPECT_ENV} value {expected:?}"
+    );
     let proxy = std::env::var(PROXY_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -109,7 +125,13 @@ fn live_copilot_transport() {
     .expect("the live result must pass account acceptance");
     assert!(payloads.is_empty(), "Copilot emits no local history");
     let serialized = serde_json::to_string(&output).unwrap();
-    assert!(!serialized.contains(&token), "the token leaked into output");
+    let parsed = serde_json::to_value(&output).unwrap();
+    assert!(
+        !serialized.contains(&token)
+            && !value_contains(&parsed, &token)
+            && !format!("{output:?}").contains(&token),
+        "the token leaked into output"
+    );
 
     let error = probe_error_message(&output);
     match expected.as_str() {
@@ -130,7 +152,7 @@ fn live_copilot_transport() {
                 "a live usage refresh returned no lines"
             );
         }
-        other => panic!("unknown {EXPECT_ENV} value {other:?}"),
+        _ => unreachable!("the expected value was validated above"),
     }
     println!(
         "copilot live transport: {expected} -> {:?} ({} lines, plan {:?})",
