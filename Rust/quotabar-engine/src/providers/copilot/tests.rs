@@ -864,14 +864,12 @@ fn windows_discovery_cancelled_read_with_candidates_returns_cancelled_snapshot()
     });
 }
 
-#[cfg(unix)]
 #[test]
 fn windows_discovery_unreadable_gh_hosts_skips_gh_keychain() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
+    // A directory at the file path fails to read as a file on every platform.
     let gh = dir.path().join("gh_hosts.yml");
-    std::fs::write(&gh, "github.com:\n  user: octo\n").unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::create_dir(&gh).unwrap();
     let store = CopilotAuthStore {
         editor_paths: vec![dir.path().join("apps.json")],
         gh_hosts_paths: vec![gh.clone()],
@@ -899,7 +897,6 @@ fn windows_discovery_unreadable_gh_hosts_skips_gh_keychain() {
         );
         assert!(provider.has_local_credentials());
     });
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 #[test]

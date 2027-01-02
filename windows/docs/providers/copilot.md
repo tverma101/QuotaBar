@@ -28,6 +28,25 @@ Choose "GitHub.com" and follow the prompts. The plugin will automatically read t
 
 GitHub Enterprise host entries are not used against GitHub.com. For organization-managed seats, QuotaBar can show a personal credits count and, if authorized, separate organization-wide credits and spend. Denied organization billing does not hide personal usage.
 
+## Windows Shared Engine Preview
+
+Windows and the Rust CLI use the bundled Copilot plugin by default. To opt into the shared Rust
+engine, set `QUOTABAR_ENGINE_PROVIDERS=copilot` before starting the app or CLI. Explicit lists
+replace the default, so use `hermes,copilot` to keep Hermes in the engine too. The bundled plugin
+remains the default and rollback path.
+
+Saved accounts use their own token. Additional accounts without a usable saved token show an error
+and never use local discovery; an unconfigured base account may read editor files, GitHub CLI
+configuration, credential-store sources, cached tokens and state files in plugin order, retrying
+rejected tokens. The engine writes no local history or legacy caches, and its org billing state is
+scoped per saved account.
+
+Engine refresh uses the shared engine's Copilot-prefixed error messages and rate-limit handling,
+follows GitHub org pagination, and shows fractional counts to one decimal. To roll back, remove
+`copilot` from `QUOTABAR_ENGINE_PROVIDERS` (or unset the variable) and fully quit and restart the
+app or CLI. The bundled plugin resumes with the same saved accounts; no migration is needed. Live
+endpoint TLS and remote proxy behavior remain unqualified for the preview.
+
 ## API
 
 **Endpoint:** `https://api.github.com/copilot_internal/user`
