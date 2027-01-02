@@ -31,7 +31,7 @@ mod history;
 pub(crate) mod test_runtime;
 
 /// Providers that may refresh in the engine on Windows.
-pub const PROVIDERS: &[&str] = &["hermes", "openrouter"];
+pub const PROVIDERS: &[&str] = &["hermes", "openrouter", "copilot"];
 
 /// Providers that refresh in the engine unless [`PROVIDERS_ENV`] overrides the selection.
 pub const DEFAULT_PROVIDERS: &[&str] = &["hermes"];
@@ -466,6 +466,18 @@ mod openrouter_rollout_tests;
 #[cfg(test)]
 #[path = "engine_bridge/hermes_rollout_tests.rs"]
 mod hermes_rollout_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/copilot_fixtures_tests.rs"]
+mod copilot_fixtures_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/copilot_dispatch_tests.rs"]
+mod copilot_dispatch_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/copilot_rollout_tests.rs"]
+mod copilot_rollout_tests;
 
 #[cfg(test)]
 #[path = "engine_bridge_tests.rs"]

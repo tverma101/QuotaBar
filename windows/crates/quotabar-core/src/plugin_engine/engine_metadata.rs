@@ -35,6 +35,7 @@ macro_rules! descriptor {
 const DESCRIPTORS: &[Descriptor] = &[
     descriptor!("hermes"),
     descriptor!("openrouter"),
+    descriptor!("copilot"),
     descriptor!("zai"),
 ];
 

@@ -57,6 +57,23 @@ Using Copilot in a supported editor is enough on its own — the editor writes t
 - **"GitHub denied access to Copilot usage"** — GitHub returned 403. Check the account's Copilot license and organization policy before changing credentials.
 - **An explicitly enabled row shows "No data" but the plan is shown** — expected on an org-managed Copilot Business/Enterprise seat whose response carries no personal `credits_used` and, if you aren't an org owner or billing manager, no org billing access either (GitHub doesn't expose per-seat quota otherwise, and org billing is admin-only). Missing Credits and organization rows stay hidden by default. If you *are* an org admin and still see no Org Credits, make sure your token can list your orgs — the GitHub CLI token from `gh auth login` can; some editor-plugin tokens can't.
 
+## Windows Shared Engine Preview
+
+Windows and the Rust CLI still use the bundled Copilot plugin by default; Hermes is the only
+provider that uses the shared engine without a setting. To opt into the same Copilot provider
+engine used by macOS, set `QUOTABAR_ENGINE_PROVIDERS=copilot` before starting the app or CLI. That
+explicit list replaces the default selection, so Hermes returns to its plugin unless you use
+`hermes,copilot` to run both. Each saved account uses its own token; an extra account without a
+usable saved token reports an error and never borrows this machine's editor, GitHub CLI, keychain
+cache or state-file credentials. The base account can discover those sources, including the
+retained plugin's cached token and state file, and retries rejected tokens in order.
+
+The preview keeps the engine's specific error messages and org billing pagination, shows fractional
+counts to one decimal, and remembers org billing state per saved account. Live provider TLS and
+remote proxy behavior have not been qualified for this preview. To roll back, leave Copilot out of
+that environment setting (or unset it) and fully quit and restart the app or CLI. The bundled
+plugin resumes using the same saved accounts. No token or data migration is needed.
+
 ## Under the hood
 
 `GET https://api.github.com/copilot_internal/user` with the standard Copilot client headers (API version `2025-04-01`). The response reports each bucket as percent *remaining*; the meters show percent *used*.

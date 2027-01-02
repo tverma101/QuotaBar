@@ -27,12 +27,16 @@ fn default_and_explicit_selection_choose_engine_providers() {
     assert!(!selects("cursor", "cursor"));
     assert!(serves_setting(None, "hermes"));
     assert!(!serves_setting(None, "openrouter"));
+    assert!(!serves_setting(None, "copilot"));
     assert!(!serves_setting(None, "zai"));
     assert!(serves_setting(Some("openrouter"), "openrouter"));
     assert!(!serves_setting(Some("openrouter"), "hermes"));
     assert!(!serves_setting(Some(""), "hermes"));
     assert!(serves_setting(Some("hermes,openrouter"), "hermes"));
     assert!(serves_setting(Some("hermes,openrouter"), "openrouter"));
+    assert!(serves_setting(Some("copilot"), "copilot"));
+    assert!(!serves_setting(Some("copilot"), "hermes"));
+    assert!(selects("hermes,openrouter,copilot", "copilot"));
     assert!(!serves_setting(Some("zai"), "zai"));
     for id in PROVIDERS {
         assert!(Engine::global().provider(id).is_some(), "{id}");

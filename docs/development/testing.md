@@ -71,6 +71,15 @@ Run the focused comparisons with `cargo test --locked --manifest-path Rust/Cargo
 and `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib openrouter_fixtures_tests`.
 No live requests or provider cutover happen in these tests.
 
+Copilot's [shared response fixtures](../../fixtures/providers/copilot/README.md) check exact engine
+facts and Windows presentation, then run the retained plugin in QuickJS on the same saved responses
+twice per saved account. They cover paid quotas, org billing and pagination, token-based billing,
+malformed data, HTTP errors and saved base/extra accounts. Eleven documented legacy differences
+remain explicit. Run the focused comparisons with `cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib copilot::fixture_support`
+and `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib copilot_fixtures_tests`;
+the account dispatch and rollout suites run as `copilot_dispatch_tests` and `copilot_rollout_tests`.
+No live requests, credential discovery, default cutover or provider TLS happen in these tests.
+
 Z.ai account dispatch tests run the real provider through the ordinary runtime and acceptance path
 with encrypted temporary accounts, a fixed clock, fake HTTP, isolated pricing and synthetic ZCode
 history. They cover saved-key aliases, base-only history and grants, cache isolation, cancellation,

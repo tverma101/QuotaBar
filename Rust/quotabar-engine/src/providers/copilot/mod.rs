@@ -6,6 +6,9 @@ pub mod mapper;
 pub mod org;
 mod paths;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture_support;
+
 #[cfg(test)]
 mod tests;
 

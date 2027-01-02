@@ -1,0 +1,1310 @@
+[
+  {
+    "name": "paid-plan",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"pro\",\"quota_reset_date\":\"2026-08-01T00:00:00Z\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":300,\"remaining\":123,\"percent_remaining\":41},\"chat\":{\"entitlement\":-1,\"remaining\":-1,\"unlimited\":true},\"completions\":{\"entitlement\":-1,\"remaining\":-1,\"unlimited\":true}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Pro",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1785542400.0
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-08-01T00:00:00.000Z"
+        }
+      ],
+      "plan": "Pro"
+    }
+  },
+  {
+    "name": "paid-with-overage",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"pro\",\"quota_reset_date\":\"2026-08-01T00:00:00Z\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":300,\"remaining\":180,\"percent_remaining\":40,\"overage_permitted\":true,\"overage_count\":12},\"chat\":{\"entitlement\":-1,\"remaining\":-1,\"unlimited\":true},\"completions\":{\"entitlement\":-1,\"remaining\":-1,\"unlimited\":true}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Pro",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 60.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1785542400.0
+        },
+        {
+          "type": "values",
+          "label": "Extra Usage",
+          "values": [
+            {
+              "number": 12.0,
+              "kind": "count",
+              "estimated": false
+            }
+          ]
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 60.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-08-01T00:00:00.000Z"
+        },
+        {
+          "type": "text",
+          "label": "Extra Usage",
+          "value": "12"
+        }
+      ],
+      "plan": "Pro"
+    }
+  },
+  {
+    "name": "computed-percent-and-buckets",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"quota_reset_date\":\"2026-08-01T00:00:00Z\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":200,\"remaining\":150},\"chat\":{\"entitlement\":500,\"remaining\":450},\"completions\":{\"entitlement\":4000,\"remaining\":3600}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Business",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 25.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1785542400.0
+        },
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1785542400.0
+        },
+        {
+          "type": "progress",
+          "label": "Completions",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1785542400.0
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 25.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-08-01T00:00:00.000Z"
+        },
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-08-01T00:00:00.000Z"
+        },
+        {
+          "type": "progress",
+          "label": "Completions",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-08-01T00:00:00.000Z"
+        }
+      ],
+      "plan": "Business"
+    }
+  },
+  {
+    "name": "free-limited-quotas",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"individual\",\"limited_user_quotas\":{\"chat\":410,\"completions\":3800},\"monthly_quotas\":{\"chat\":500,\"completions\":4000},\"limited_user_reset_date\":\"2026-02-11\"}"
+      }
+    ],
+    "expected": {
+      "plan": "Individual",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 18.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1770768000.0
+        },
+        {
+          "type": "progress",
+          "label": "Completions",
+          "used": 5.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1770768000.0
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 18.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-02-11T00:00:00.000Z"
+        },
+        {
+          "type": "progress",
+          "label": "Completions",
+          "used": 5.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-02-11T00:00:00.000Z"
+        }
+      ],
+      "plan": "Individual"
+    }
+  },
+  {
+    "name": "unlimited-and-zero-entitlement-fallback",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"individual\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0},\"chat\":{\"entitlement\":-1,\"remaining\":-1,\"unlimited\":true},\"completions\":{\"entitlement\":100,\"remaining\":-1}},\"limited_user_quotas\":{\"chat\":25},\"monthly_quotas\":{\"chat\":100}}"
+      }
+    ],
+    "expected": {
+      "plan": "Individual",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 75.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 75.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ],
+      "plan": "Individual"
+    }
+  },
+  {
+    "name": "overage-missing-count",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"pro\",\"quota_reset_date\":\"2026-08-01T00:00:00Z\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":300,\"remaining\":123,\"percent_remaining\":41,\"overage_permitted\":true}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Pro",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": 1785542400.0
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-08-01T00:00:00.000Z"
+        }
+      ],
+      "plan": "Pro"
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000,
+          "resetsAt": "2026-08-01T00:00:00.000Z"
+        },
+        {
+          "type": "text",
+          "label": "Extra Usage",
+          "value": "0"
+        }
+      ],
+      "plan": "Pro"
+    },
+    "legacyDifference": "The engine omits Extra Usage when overage_count is absent because the count is unknown; the retained plugin renders zero."
+  },
+  {
+    "name": "fractional-overage",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"pro\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":300,\"remaining\":123,\"percent_remaining\":41,\"overage_permitted\":true,\"overage_count\":12.7}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Pro",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "values",
+          "label": "Extra Usage",
+          "values": [
+            {
+              "number": 12.7,
+              "kind": "count",
+              "estimated": false
+            }
+          ]
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "text",
+          "label": "Extra Usage",
+          "value": "12.7"
+        }
+      ],
+      "plan": "Pro"
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "text",
+          "label": "Extra Usage",
+          "value": "12"
+        }
+      ],
+      "plan": "Pro"
+    },
+    "legacyDifference": "The engine shows fractional counts to one decimal; the retained plugin floors them to a whole number."
+  },
+  {
+    "name": "numeric-strings",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"pro\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":\"300\",\"remaining\":\"123\",\"percent_remaining\":\"41\"},\"chat\":{\"entitlement\":\"100\",\"remaining\":\"90\"},\"completions\":{\"entitlement\":\"4000\",\"remaining\":\"3600\"}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Pro",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "progress",
+          "label": "Completions",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 59.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "progress",
+          "label": "Completions",
+          "used": 10.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ],
+      "plan": "Pro"
+    }
+  },
+  {
+    "name": "plan-label-separators",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"copilot_pro_plus\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":100,\"remaining\":80,\"percent_remaining\":20}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Copilot Pro Plus",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 80.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 80.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ],
+      "plan": "Copilot Pro Plus"
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 80.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ],
+      "plan": "Copilot_pro_plus"
+    },
+    "legacyDifference": "The engine splits plan identifiers on underscores, hyphens and spaces and title-cases each word; the retained plugin capitalizes only word starts and keeps separators."
+  },
+  {
+    "name": "snapshot-clamping",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"pro\",\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":100,\"remaining\":150,\"percent_remaining\":120},\"chat\":{\"entitlement\":100,\"remaining\":-20}}}"
+      }
+    ],
+    "expected": {
+      "plan": "Pro",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 0.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 100.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "progress",
+          "label": "Credits",
+          "used": 0.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        },
+        {
+          "type": "progress",
+          "label": "Chat",
+          "used": 100.0,
+          "limit": 100.0,
+          "format": {
+            "kind": "percent"
+          },
+          "periodDurationMs": 2592000000
+        }
+      ],
+      "plan": "Pro"
+    }
+  },
+  {
+    "name": "token-based-personal-credits",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0,\"credits_used\":150}}}"
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100",
+        "status": 200,
+        "bodyText": "[]"
+      }
+    ],
+    "expected": {
+      "plan": "Business",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "values",
+          "label": "Credits",
+          "values": [
+            {
+              "number": 150.0,
+              "kind": "count",
+              "estimated": false
+            }
+          ]
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "150"
+        }
+      ],
+      "plan": "Business"
+    }
+  },
+  {
+    "name": "token-based-org-billing",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0,\"credits_used\":150}}}"
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100",
+        "status": 200,
+        "bodyText": "[{\"login\":\"acme\"}]"
+      },
+      {
+        "url": "https://api.github.com/orgs/acme/settings/billing/usage/summary",
+        "status": 200,
+        "bodyText": "{\"organization\":\"acme\",\"usageItems\":[{\"product\":\"copilot\",\"unitType\":\"ai-credits\",\"grossQuantity\":298,\"netAmount\":12.34},{\"product\":\"actions\",\"unitType\":\"minutes\",\"grossQuantity\":500,\"netAmount\":7}]}"
+      }
+    ],
+    "expected": {
+      "plan": "Business",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "values",
+          "label": "Credits",
+          "values": [
+            {
+              "number": 150.0,
+              "kind": "count",
+              "estimated": false
+            }
+          ]
+        },
+        {
+          "type": "values",
+          "label": "Org Credits",
+          "values": [
+            {
+              "number": 298.0,
+              "kind": "count",
+              "estimated": false,
+              "label": "credits"
+            }
+          ]
+        },
+        {
+          "type": "values",
+          "label": "Org Spend",
+          "values": [
+            {
+              "number": 12.34,
+              "kind": "dollars",
+              "estimated": false
+            }
+          ]
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "150"
+        },
+        {
+          "type": "text",
+          "label": "Org Credits",
+          "value": "298 credits"
+        },
+        {
+          "type": "text",
+          "label": "Org Spend",
+          "value": "$12.34"
+        }
+      ],
+      "plan": "Business"
+    }
+  },
+  {
+    "name": "org-pagination",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0,\"credits_used\":100}}}"
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100",
+        "status": 200,
+        "bodyText": "[{\"login\":\"member\"}]",
+        "headers": {
+          "Link": "<https://api.github.com/user/orgs?per_page=100&page=2>; rel=\"next\""
+        }
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100&page=2",
+        "status": 200,
+        "bodyText": "[{\"login\":\"acme\"}]"
+      },
+      {
+        "url": "https://api.github.com/orgs/member/settings/billing/usage/summary",
+        "status": 404,
+        "bodyText": "{\"message\":\"Not Found\"}"
+      },
+      {
+        "url": "https://api.github.com/orgs/acme/settings/billing/usage/summary",
+        "status": 200,
+        "bodyText": "{\"organization\":\"acme\",\"usageItems\":[{\"product\":\"copilot\",\"unitType\":\"ai-units\",\"grossQuantity\":45,\"netAmount\":2.5}]}"
+      }
+    ],
+    "expected": {
+      "plan": "Business",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "values",
+          "label": "Credits",
+          "values": [
+            {
+              "number": 100.0,
+              "kind": "count",
+              "estimated": false
+            }
+          ]
+        },
+        {
+          "type": "values",
+          "label": "Org Credits",
+          "values": [
+            {
+              "number": 45.0,
+              "kind": "count",
+              "estimated": false,
+              "label": "credits"
+            }
+          ]
+        },
+        {
+          "type": "values",
+          "label": "Org Spend",
+          "values": [
+            {
+              "number": 2.5,
+              "kind": "dollars",
+              "estimated": false
+            }
+          ]
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "100"
+        },
+        {
+          "type": "text",
+          "label": "Org Credits",
+          "value": "45 credits"
+        },
+        {
+          "type": "text",
+          "label": "Org Spend",
+          "value": "$2.5"
+        }
+      ],
+      "plan": "Business"
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "100"
+        }
+      ],
+      "plan": "Business"
+    },
+    "legacyResponses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0,\"credits_used\":100}}}"
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100",
+        "status": 200,
+        "bodyText": "[{\"login\":\"member\"}]"
+      },
+      {
+        "url": "https://api.github.com/orgs/member/settings/billing/usage/summary",
+        "status": 404,
+        "bodyText": "{\"message\":\"Not Found\"}"
+      }
+    ],
+    "legacyDifference": "The engine follows GitHub pagination links when listing organizations; the retained plugin reads only the first page, so an org found on a later page is missing there."
+  },
+  {
+    "name": "org-missing-quantities",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0,\"credits_used\":50}}}"
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100",
+        "status": 200,
+        "bodyText": "[{\"login\":\"acme\"}]"
+      },
+      {
+        "url": "https://api.github.com/orgs/acme/settings/billing/usage/summary",
+        "status": 200,
+        "bodyText": "{\"organization\":\"acme\",\"usageItems\":[{\"product\":\"copilot\",\"unitType\":\"ai-credits\"}]}"
+      }
+    ],
+    "expected": {
+      "plan": "Business",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "values",
+          "label": "Credits",
+          "values": [
+            {
+              "number": 50.0,
+              "kind": "count",
+              "estimated": false
+            }
+          ]
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "50"
+        }
+      ],
+      "plan": "Business"
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "50"
+        },
+        {
+          "type": "text",
+          "label": "Org Credits",
+          "value": "0 credits"
+        },
+        {
+          "type": "text",
+          "label": "Org Spend",
+          "value": "$0"
+        }
+      ],
+      "plan": "Business"
+    },
+    "legacyDifference": "The engine omits org usage rows when a matching usage item lacks grossQuantity or netAmount; the retained plugin treats missing quantities as zero."
+  },
+  {
+    "name": "token-based-no-data",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0}}}"
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100",
+        "status": 200,
+        "bodyText": "[]"
+      }
+    ],
+    "expected": {
+      "plan": "Business",
+      "errorCategory": null,
+      "lines": []
+    },
+    "presentation": {
+      "lines": [],
+      "plan": "Business"
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Status",
+          "text": "No usage data",
+          "color": "#a3a3a3"
+        }
+      ],
+      "plan": "Business"
+    },
+    "legacyDifference": "The engine returns an empty row list when an org-managed seat has no personal or org usage; the retained plugin adds a Status badge saying No usage data."
+  },
+  {
+    "name": "invalid-token-401",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 401,
+        "bodyText": "{\"message\":\"fixture-response-secret\"}"
+      }
+    ],
+    "expected": {
+      "plan": null,
+      "errorCategory": "auth_invalid",
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Token invalid. Update this Copilot account's saved token.",
+          "colorHex": "#EF4444"
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Token invalid. Update this Copilot account's saved token.",
+          "color": "#ef4444"
+        }
+      ]
+    }
+  },
+  {
+    "name": "forbidden-403",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 403,
+        "bodyText": "{\"message\":\"fixture-response-secret\"}"
+      }
+    ],
+    "expected": {
+      "plan": null,
+      "errorCategory": "auth_invalid",
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Token invalid. Update this Copilot account's saved token.",
+          "colorHex": "#EF4444"
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Token invalid. Update this Copilot account's saved token.",
+          "color": "#ef4444"
+        }
+      ]
+    }
+  },
+  {
+    "name": "rate-limit-403",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 403,
+        "bodyText": "{\"message\":\"You have exceeded a secondary rate limit\"}",
+        "headers": {
+          "Retry-After": "60"
+        }
+      }
+    ],
+    "expected": {
+      "plan": null,
+      "errorCategory": "rate_limited",
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "GitHub rate-limited the Copilot usage request. Try again later.",
+          "colorHex": "#EF4444"
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "GitHub rate-limited the Copilot usage request. Try again later.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Token invalid. Update this Copilot account's saved token.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyDifference": "The engine recognizes a 403 secondary rate limit as throttling; the retained plugin reports every 403 with a saved token as an invalid token."
+  },
+  {
+    "name": "rate-limit-429",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 429,
+        "bodyText": "{\"message\":\"fixture-response-secret\"}"
+      }
+    ],
+    "expected": {
+      "plan": null,
+      "errorCategory": "rate_limited",
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage request failed (HTTP 429). Try again later.",
+          "colorHex": "#EF4444"
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage request failed (HTTP 429). Try again later.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Usage request failed (HTTP 429). Try again later.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyDifference": "The engine names Copilot and keeps rate_limited for HTTP 429; the retained plugin uses shorter HTTP error text and exposes no category."
+  },
+  {
+    "name": "server-failure-503",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 503,
+        "bodyText": "{\"message\":\"fixture-response-secret\"}"
+      }
+    ],
+    "expected": {
+      "plan": null,
+      "errorCategory": "http_5xx",
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage request failed (HTTP 503). Try again later.",
+          "colorHex": "#EF4444"
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage request failed (HTTP 503). Try again later.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Usage request failed (HTTP 503). Try again later.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyDifference": "The engine names Copilot and keeps http_5xx for HTTP 503; the retained plugin uses shorter HTTP error text and exposes no category."
+  },
+  {
+    "name": "invalid-json",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "not-json"
+      }
+    ],
+    "expected": {
+      "plan": null,
+      "errorCategory": "decoding",
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage response invalid. Try again later.",
+          "colorHex": "#EF4444"
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage response invalid. Try again later.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Usage response invalid. Try again later.",
+          "color": "#ef4444"
+        }
+      ]
+    },
+    "legacyDifference": "The engine names Copilot in its decoding error; the retained plugin uses shorter invalid-response text."
+  },
+  {
+    "name": "no-usage-data",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"pro\"}"
+      }
+    ],
+    "expected": {
+      "plan": null,
+      "errorCategory": "not_available",
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage data is unavailable for this account.",
+          "colorHex": "#EF4444"
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "badge",
+          "label": "Error",
+          "text": "Copilot usage data is unavailable for this account.",
+          "color": "#ef4444"
+        }
+      ]
+    }
+  },
+  {
+    "name": "fractional-personal-credits",
+    "responses": [
+      {
+        "url": "https://api.github.com/copilot_internal/user",
+        "status": 200,
+        "bodyText": "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_snapshots\":{\"premium_interactions\":{\"entitlement\":0,\"remaining\":0,\"credits_used\":150.9}}}"
+      },
+      {
+        "url": "https://api.github.com/user/orgs?per_page=100",
+        "status": 200,
+        "bodyText": "[]"
+      }
+    ],
+    "expected": {
+      "plan": "Business",
+      "errorCategory": null,
+      "lines": [
+        {
+          "type": "values",
+          "label": "Credits",
+          "values": [
+            {
+              "number": 150.9,
+              "kind": "count",
+              "estimated": false
+            }
+          ]
+        }
+      ]
+    },
+    "presentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "150.9"
+        }
+      ],
+      "plan": "Business"
+    },
+    "legacyPresentation": {
+      "lines": [
+        {
+          "type": "text",
+          "label": "Credits",
+          "value": "150"
+        }
+      ],
+      "plan": "Business"
+    },
+    "legacyDifference": "The engine shows fractional counts to one decimal; the retained plugin floors them to a whole number."
+  }
+]

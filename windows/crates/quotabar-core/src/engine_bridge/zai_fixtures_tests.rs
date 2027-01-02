@@ -33,7 +33,7 @@ fn shared_zai_quota_fixtures_match_bridge_and_retained_plugin_twice_per_account(
     let plugin = isolated_plugin();
     assert_eq!(
         PROVIDERS,
-        ["hermes", "openrouter"],
+        ["hermes", "openrouter", "copilot"],
         "quota fixtures must not activate Z.ai"
     );
     for case in fixtures::cases() {
