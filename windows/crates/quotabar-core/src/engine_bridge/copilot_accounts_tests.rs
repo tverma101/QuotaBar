@@ -84,7 +84,7 @@ fn saved_tokens_bind_base_and_extra_without_local_discovery() {
     );
     assert_eq!(
         crate::engine_bridge::PROVIDERS,
-        ["hermes", "openrouter", "copilot"]
+        ["hermes", "openrouter", "copilot", "zai"]
     );
     assert!(crate::engine_bridge::selects("copilot", "copilot"));
     assert!(!crate::engine_bridge::selects(

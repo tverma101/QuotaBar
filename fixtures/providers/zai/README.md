@@ -15,7 +15,14 @@ isolation, cancellation and real temporary ZCode data.
 
 Local credential discovery is disabled. The shared provider has empty temporary ZCode sources;
 the plugin receives an empty ZCode scan. Neither path uses live HTTP or a native credential store.
-No live probe compares both implementations, and Z.ai remains outside the Windows engine allowlist.
+No live probe compares both implementations. Z.ai supports explicit engine opt-in on Windows
+(`QUOTABAR_ENGINE_PROVIDERS=zai`); the bundled plugin remains the default and rollback path.
+Process-isolated rollout tests drive the real global engine and HTTP client through a local
+CONNECT-rejecting proxy, then restart without the selection to prove routing returns to the
+retained plugin while the same encrypted saved accounts stay on disk; no live provider request is
+made. The rollback launch replaces the plugin script with a trap, so it verifies routing and
+preserved accounts, not plugin transport. The production rollout case has empty ZCode sources, so
+history payload emission is covered by the synthetic dispatch tests.
 
 ## Checked Rules
 
@@ -57,5 +64,6 @@ Every differing case records its expected legacy presentation and explanation:
 - The shared engine accepts decimal numeric strings. JavaScript's Number conversion also accepts
   hexadecimal strings; that nondecimal input remains intentionally invalid in the shared engine.
 
-These fixtures qualify quota normalization only. Windows cutover still requires full history detail
-and input/output preservation, followed by separate rollout and rollback evidence.
+These fixtures qualify quota normalization only. Default cutover still requires full history detail
+and input/output preservation, plus live TLS and remote proxy qualification. The explicit opt-in
+has local rollout routing and account-preservation coverage.

@@ -31,7 +31,7 @@ mod history;
 pub(crate) mod test_runtime;
 
 /// Providers that may refresh in the engine on Windows.
-pub const PROVIDERS: &[&str] = &["hermes", "openrouter", "copilot"];
+pub const PROVIDERS: &[&str] = &["hermes", "openrouter", "copilot", "zai"];
 
 /// Providers that refresh in the engine unless [`PROVIDERS_ENV`] overrides the selection.
 pub const DEFAULT_PROVIDERS: &[&str] = &["hermes"];
@@ -437,6 +437,10 @@ fn iso_time(at: Timestamp) -> Option<String> {
 mod fixture_support;
 
 #[cfg(test)]
+#[path = "engine_bridge/provider_test_support.rs"]
+mod provider_test_support;
+
+#[cfg(test)]
 #[path = "engine_bridge/hermes_fixtures_tests.rs"]
 mod hermes_fixtures_tests;
 
@@ -458,6 +462,10 @@ mod zai_dispatch_tests;
 #[cfg(test)]
 #[path = "engine_bridge/zai_fixtures_tests.rs"]
 mod zai_fixtures_tests;
+
+#[cfg(test)]
+#[path = "engine_bridge/zai_rollout_tests.rs"]
+mod zai_rollout_tests;
 
 #[cfg(test)]
 #[path = "engine_bridge/openrouter_rollout_tests.rs"]

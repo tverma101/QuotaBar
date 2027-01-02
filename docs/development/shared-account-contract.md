@@ -6,8 +6,8 @@ select the card and saved history. Do not reinterpret Windows IDs such as `openr
 engine's identity-checked Claude/Codex `@` card IDs.
 
 Hermes refreshes in the shared Windows engine by default. `QUOTABAR_ENGINE_PROVIDERS` overrides
-the selection: it opts OpenRouter or Copilot in, and listing a subset (or an empty value) rolls
-Hermes back to its retained plugin. Z.ai remains gated. See the
+the selection: it opts OpenRouter, Copilot or Z.ai in, and listing a subset (or an empty value)
+rolls Hermes back to its retained plugin. See the
 [rollout and rollback steps](rust-core.md#refreshing-a-windows-provider-in-the-engine).
 
 ## OpenRouter binding
@@ -89,13 +89,19 @@ acceptance. A temporary ZCode database and entitlement prove that the base card 
 while extras exclude it even after caches warm. Cancellation, account edits and a JavaScript trap
 cover rejected results and fallback. Invalid quota data cannot seed the subscription cache.
 
-Canonical metadata is prepared without activating the provider. The shared synthetic
+Z.ai supports explicit engine opt-in (`QUOTABAR_ENGINE_PROVIDERS=zai`); the bundled plugin remains
+the default and rollback path. The shared synthetic
 [quota fixtures](../../fixtures/providers/zai/README.md) compare response/window shapes, alias
 priority, row ordering, deduplication, damaged siblings and errors against the retained plugin for
 base and extra identities. The documented diagnostic and nondecimal-input differences remain
-explicit. Full history fixture parity still gates Windows cutover. The current deferred history
-adapter carries daily totals and coverage flags; model detail and input/
-output preservation still need qualification before moving Z.ai history persistence.
+explicit. Process-isolated rollout tests drive the real global engine and HTTP client through a
+local proxy that rejects CONNECT, then restart without the selection to prove routing returns to
+the retained plugin while the same saved accounts remain; no live provider request is made. The
+production rollout case has empty ZCode sources, so engine history payload emission is covered by
+the synthetic dispatch tests. Full history fixture parity and live TLS and remote proxy
+qualification still gate default cutover. The deferred history adapter carries daily totals and
+coverage flags; model detail and input/output preservation still need qualification before default
+cutover treats Z.ai history persistence as qualified.
 
 ## Windows result acceptance
 
@@ -130,8 +136,7 @@ engine cutovers.
 ## Provider matrix
 
 This table records the behavior that Windows engine refresh must preserve. Hermes, OpenRouter,
-Copilot and the prepared Z.ai binding have implemented mappings; other rows are requirements for
-later work.
+Copilot and Z.ai have implemented mappings; other rows are requirements for later work.
 All saved-account rotations must use the existing expected-credential update operation. A late
 refresh must not recreate a removed account or overwrite a replacement credential.
 
@@ -147,7 +152,7 @@ refresh must not recreate a removed account or overwrite a replacement credentia
 | Hermes | Local state DB | Reject extras | None | Machine-local base only; deferred rows saved after accepted publication |
 | OpenCode | Saved key, otherwise local DB/auth file | Saved key required; map Windows `opencode-go` family deliberately | Preserve the owning key store | DB/gateway history base-only; extras get only their key's live data |
 | OpenRouter | Saved key, otherwise config then environment | Typed key binding; extras require a saved key | No writes or rotation | Live key/account totals; no machine-history migration |
-| Z.ai | Saved key, otherwise config/environment | Prepared typed key binding; extras require a saved key | No writes or rotation | Prepared base-only ZCode history/entitlements; subscription cache keyed by API key |
+| Z.ai | Saved key, otherwise config/environment | Typed key binding behind explicit opt-in; extras require a saved key | No writes or rotation | Base-only ZCode history/entitlements; subscription cache keyed by API key |
 
 ## Configuration and host work still required
 

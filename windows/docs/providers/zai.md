@@ -45,6 +45,28 @@ set -Ux ZAI_API_KEY "YOUR_API_KEY"
 
 3. Enable the Z.ai plugin in OpenUsage settings
 
+## Windows Shared Engine Preview
+
+Windows and the Rust CLI use the bundled Z.ai plugin by default. To opt into the shared Rust engine,
+set `QUOTABAR_ENGINE_PROVIDERS=zai` before starting the app or CLI. Explicit lists replace the
+default, so use `hermes,zai` to keep Hermes in the engine too. The bundled plugin remains the
+default and rollback path.
+
+Saved accounts use their own key. Additional accounts without a usable saved key show an error and
+never use local configuration, environment keys or local ZCode history. An unconfigured base
+account may read local configuration and environment keys. The base card can show local ZCode
+history and entitlements; extra cards never scan or display them. The engine writes and rotates no
+keys, and its subscription cache is keyed by the selected API key.
+
+Engine refresh keeps the shared engine's quota diagnostics: invalid-key wording names the key
+management page, no Coding Plan is an error that clears stale quota, and decimal numeric strings
+are accepted while hexadecimal input is rejected. The
+[Z.ai fixture guide](../../../fixtures/providers/zai/README.md) records these differences. Live
+provider TLS and remote proxy behavior remain unqualified for the preview, and full history detail
+still gates default cutover. To roll back, remove `zai` from `QUOTABAR_ENGINE_PROVIDERS` (or unset
+the variable) and fully quit and restart the app or CLI. The bundled plugin resumes with the same
+saved accounts; no migration is needed.
+
 ## Endpoints
 
 ### GET /api/biz/subscription/list

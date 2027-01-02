@@ -80,12 +80,19 @@ and `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --l
 the account dispatch and rollout suites run as `copilot_dispatch_tests` and `copilot_rollout_tests`.
 No live requests, credential discovery, default cutover or provider TLS happen in these tests.
 
+Z.ai's [shared response fixtures](../../fixtures/providers/zai/README.md) check exact engine facts
+and Windows presentation twice per saved account, with three documented legacy differences. Run
+the focused comparisons with `cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib zai::fixture_support`
+and `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib zai_fixtures_tests`.
 Z.ai account dispatch tests run the real provider through the ordinary runtime and acceptance path
 with encrypted temporary accounts, a fixed clock, fake HTTP, isolated pricing and synthetic ZCode
 history. They cover saved-key aliases, base-only history and grants, cache isolation, cancellation,
 account edits and a JavaScript fallback trap. Run them with
 `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib zai_dispatch_tests`.
-They do not enable engine refresh for Z.ai or replace the remaining fixture-parity gate.
+The process-isolated `zai_rollout_tests` suite exercises the production opt-in and restart rollback
+through a local CONNECT-rejecting proxy. `QUOTABAR_ENGINE_PROVIDERS=zai` selects the engine, the
+bundled plugin remains the default, and full history fixture parity plus live transport
+qualification still gate default cutover.
 
 Run `bun scripts/benchmark-reports.ts` in `windows/` to measure six History range changes,
 30 selections of one day's model details, and the first Token Speed chart. It measures the

@@ -37,7 +37,10 @@ fn default_and_explicit_selection_choose_engine_providers() {
     assert!(serves_setting(Some("copilot"), "copilot"));
     assert!(!serves_setting(Some("copilot"), "hermes"));
     assert!(selects("hermes,openrouter,copilot", "copilot"));
-    assert!(!serves_setting(Some("zai"), "zai"));
+    assert!(selects("hermes,openrouter,copilot,zai", "zai"));
+    assert!(serves_setting(Some("zai"), "zai"));
+    assert!(!serves_setting(Some("zai"), "hermes"));
+    assert!(!serves_setting(Some("hermes"), "zai"));
     for id in PROVIDERS {
         assert!(Engine::global().provider(id).is_some(), "{id}");
         assert!(!crate::google_terms::is_antigravity_plugin(id), "{id}");

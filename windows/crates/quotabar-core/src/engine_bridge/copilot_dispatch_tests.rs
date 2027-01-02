@@ -193,7 +193,7 @@ fn scripted_http(case: &fixtures::Case, seen: Arc<Mutex<Vec<(String, String)>>>)
 #[test]
 #[serial]
 fn every_fixture_runs_through_saved_account_runtime_dispatch_twice() {
-    assert_eq!(PROVIDERS, ["hermes", "openrouter", "copilot"]);
+    assert_eq!(PROVIDERS, ["hermes", "openrouter", "copilot", "zai"]);
     assert!(!serves("copilot"));
     let accounts = Accounts::new();
     let base = accounts.save("copilot", Some(BASE_TOKEN));

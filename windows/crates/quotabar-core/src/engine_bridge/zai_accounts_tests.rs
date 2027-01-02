@@ -83,9 +83,11 @@ fn saved_zai_keys_are_exclusive_and_only_the_base_card_can_use_machine_history()
     );
     assert_eq!(
         crate::engine_bridge::PROVIDERS,
-        ["hermes", "openrouter", "copilot"]
+        ["hermes", "openrouter", "copilot", "zai"]
     );
-    assert!(!crate::engine_bridge::selects("zai,hermes", "zai"));
+    assert!(crate::engine_bridge::selects("zai,hermes", "zai"));
+    assert!(!crate::engine_bridge::selects("hermes,openrouter", "zai"));
+    assert!(!crate::engine_bridge::serves_setting(None, "zai"));
 }
 
 #[test]
