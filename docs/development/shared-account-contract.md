@@ -95,11 +95,13 @@ the default and rollback path. The shared synthetic
 priority, row ordering, deduplication, damaged siblings and errors against the retained plugin for
 base and extra identities. The documented diagnostic and nondecimal-input differences remain
 explicit. Process-isolated rollout tests drive the real global engine and HTTP client through a
-local proxy that rejects CONNECT, then restart without the selection to prove JavaScript rollback
-against the same saved accounts; no live provider request is made. Full history fixture parity and
-live TLS and remote proxy qualification still gate default cutover. The current deferred history
-adapter carries daily totals and coverage flags; model detail and input/
-output preservation still need qualification before moving Z.ai history persistence.
+local proxy that rejects CONNECT, then restart without the selection to prove routing returns to
+the retained plugin while the same saved accounts remain; no live provider request is made. The
+production rollout case has empty ZCode sources, so engine history payload emission is covered by
+the synthetic dispatch tests. Full history fixture parity and live TLS and remote proxy
+qualification still gate default cutover. The deferred history adapter carries daily totals and
+coverage flags; model detail and input/output preservation still need qualification before default
+cutover treats Z.ai history persistence as qualified.
 
 ## Windows result acceptance
 
