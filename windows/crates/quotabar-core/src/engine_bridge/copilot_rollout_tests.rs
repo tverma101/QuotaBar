@@ -91,6 +91,8 @@ fn reject_tunnels(listener: TcpListener) -> thread::JoinHandle<()> {
                     Err(error) => panic!("proxy accept failed: {error}"),
                 }
             };
+            // Windows accepted sockets inherit the listener's non-blocking mode.
+            stream.set_nonblocking(false).unwrap();
             let headers = read_headers(&mut stream);
             assert!(headers.starts_with("CONNECT api.github.com:443 HTTP/1.1\r\n"));
             assert!(!headers.contains("fixture-token"));
