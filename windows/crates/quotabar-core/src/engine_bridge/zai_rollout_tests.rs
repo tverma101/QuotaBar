@@ -1,6 +1,6 @@
 //! Production Z.ai opt-in and rollback routing, isolated from the runner and network.
 
-use super::rollout_support;
+use super::provider_test_support;
 use super::*;
 use crate::limits_export::probe_error_message;
 use crate::plugin_engine::{
@@ -21,16 +21,14 @@ const TRAP: &str = "Z.ai rollback JavaScript control";
 fn production_opt_in_and_restart_rollback_keep_the_saved_accounts() {
     let root = tempfile::tempdir().unwrap();
     for selection in [Some("zai"), None, Some("hermes")] {
-        let output = rollout_support::isolated_command(
+        provider_test_support::run_isolated_case(
             "zai_rollout_tests",
             "isolated_production_dispatch",
             TEST_ROOT,
             root.path(),
             selection,
-        )
-        .output()
-        .unwrap();
-        rollout_support::assert_case_output(&output, selection, "zai rollout cases completed");
+            "zai rollout cases completed",
+        );
     }
 }
 
@@ -156,10 +154,15 @@ fn isolated_production_dispatch() {
     assert!(!serves("openrouter"));
     assert!(!serves("copilot"));
 
-    let listener = rollout_support::local_proxy();
+    let listener = provider_test_support::local_proxy();
     // One quota endpoint for each of the two saved keys.
     let server = selected.then(|| {
-        rollout_support::reject_tunnels(listener.try_clone().unwrap(), "api.z.ai", 2, "fixture-key")
+        provider_test_support::reject_tunnels(
+            listener.try_clone().unwrap(),
+            "api.z.ai",
+            2,
+            "fixture-key",
+        )
     });
     let mut plugin = if selected {
         let plugin = engine_metadata::load(data, "zai").unwrap();
@@ -179,7 +182,7 @@ fn isolated_production_dispatch() {
             &plugin,
             &data.to_path_buf(),
             "test",
-            Some(rollout_support::account(data, instance)),
+            Some(provider_test_support::account(data, instance)),
             false,
             None,
         )
@@ -215,7 +218,7 @@ fn isolated_production_dispatch() {
             }
             for forbidden in forbidden {
                 assert!(
-                    !rollout_support::json_contains(&serialized, forbidden),
+                    !provider_test_support::json_contains(&serialized, forbidden),
                     "dispatch output contains a forbidden fixture value: {forbidden}"
                 );
             }
@@ -225,7 +228,7 @@ fn isolated_production_dispatch() {
     if let Some(server) = server {
         server.join().unwrap();
     }
-    rollout_support::assert_no_extra_connection(&listener);
+    provider_test_support::assert_no_extra_connection(&listener);
     assert_eq!(std::fs::read(store).unwrap(), original);
     assert!(!crate::usage_history::usage_history_db_path(data).exists());
     crate::provider_accounts_crypto::set_test_master_key(None);

@@ -1,6 +1,6 @@
 //! Production Copilot opt-in and rollback routing, isolated from the runner and network.
 
-use super::rollout_support;
+use super::provider_test_support;
 use super::*;
 use crate::limits_export::probe_error_message;
 use crate::plugin_engine::{
@@ -15,16 +15,14 @@ const TRAP: &str = "Copilot rollback JavaScript control";
 fn production_opt_in_and_restart_rollback_keep_the_saved_accounts() {
     let root = tempfile::tempdir().unwrap();
     for selection in [Some("copilot"), None, Some("hermes")] {
-        let output = rollout_support::isolated_command(
+        provider_test_support::run_isolated_case(
             "copilot_rollout_tests",
             "isolated_production_dispatch",
             TEST_ROOT,
             root.path(),
             selection,
-        )
-        .output()
-        .unwrap();
-        rollout_support::assert_case_output(&output, selection, "copilot rollout cases completed");
+            "copilot rollout cases completed",
+        );
     }
 }
 
@@ -71,10 +69,10 @@ fn isolated_production_dispatch() {
     assert_eq!(serves("hermes"), !selected);
     assert!(!serves("zai"));
 
-    let listener = rollout_support::local_proxy();
+    let listener = provider_test_support::local_proxy();
     // One usage endpoint for each of the two saved tokens.
     let server = selected.then(|| {
-        rollout_support::reject_tunnels(
+        provider_test_support::reject_tunnels(
             listener.try_clone().unwrap(),
             "api.github.com",
             2,
@@ -99,7 +97,7 @@ fn isolated_production_dispatch() {
             &plugin,
             &data.to_path_buf(),
             "test",
-            Some(rollout_support::account(data, instance)),
+            Some(provider_test_support::account(data, instance)),
             false,
             None,
         )
@@ -129,7 +127,7 @@ fn isolated_production_dispatch() {
     if let Some(server) = server {
         server.join().unwrap();
     }
-    rollout_support::assert_no_extra_connection(&listener);
+    provider_test_support::assert_no_extra_connection(&listener);
     assert_eq!(std::fs::read(store).unwrap(), original);
     assert!(!crate::usage_history::usage_history_db_path(data).exists());
     crate::provider_accounts_crypto::set_test_master_key(None);

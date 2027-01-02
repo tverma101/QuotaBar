@@ -1,6 +1,6 @@
 //! Production default selection and env rollback for Hermes, isolated from the test runner.
 
-use super::rollout_support;
+use super::provider_test_support;
 use super::*;
 use crate::limits_export::probe_error_message;
 use crate::plugin_engine::{
@@ -43,7 +43,7 @@ fn hermes_default_and_explicit_rollback_restart_cleanly() {
     {
         let case_root = root.path().join(format!("case-{index}"));
         std::fs::create_dir_all(&case_root).unwrap();
-        let mut command = rollout_support::isolated_command(
+        let mut command = provider_test_support::isolated_command(
             "hermes_rollout_tests",
             "isolated_default_and_rollback_dispatch",
             TEST_ROOT,
@@ -52,7 +52,11 @@ fn hermes_default_and_explicit_rollback_restart_cleanly() {
         );
         command.env("HERMES_HOME", case_root.join("hermes-home"));
         let output = command.output().unwrap();
-        rollout_support::assert_case_output(&output, selection, "hermes rollout cases completed");
+        provider_test_support::assert_case_output(
+            &output,
+            selection,
+            "hermes rollout cases completed",
+        );
     }
 }
 

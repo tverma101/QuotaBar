@@ -81,7 +81,7 @@ impl Accounts {
     }
 
     pub fn context(&self, instance: &str) -> ProviderAccountContext {
-        super::rollout_support::account(self.path(), instance)
+        super::provider_test_support::account(self.path(), instance)
     }
 
     pub fn engine(&self, http: Arc<dyn HttpClient>) -> Arc<Engine> {
@@ -189,7 +189,7 @@ pub fn assert_output(output: &PluginOutput, instance: &str, label: &str, data: &
         data.to_str().unwrap(),
     ] {
         assert!(
-            !super::rollout_support::json_contains(&value, forbidden),
+            !super::provider_test_support::json_contains(&value, forbidden),
             "dispatch output contains a forbidden fixture value"
         );
     }

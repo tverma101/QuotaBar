@@ -437,8 +437,8 @@ fn iso_time(at: Timestamp) -> Option<String> {
 mod fixture_support;
 
 #[cfg(test)]
-#[path = "engine_bridge/rollout_support.rs"]
-mod rollout_support;
+#[path = "engine_bridge/provider_test_support.rs"]
+mod provider_test_support;
 
 #[cfg(test)]
 #[path = "engine_bridge/hermes_fixtures_tests.rs"]

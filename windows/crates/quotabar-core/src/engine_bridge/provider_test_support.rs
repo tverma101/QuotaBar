@@ -1,4 +1,4 @@
-//! Shared process isolation and local-proxy helpers for provider rollout tests.
+//! Shared process isolation, local-proxy and fixture helpers for provider tests.
 
 use super::*;
 use crate::provider_accounts;
@@ -44,6 +44,21 @@ pub(super) fn assert_case_output(output: &Output, selection: Option<&str>, compl
         String::from_utf8_lossy(&output.stdout).contains(completion),
         "selection {selection:?}"
     );
+}
+
+/// Run a child case and assert that it reached its completion marker.
+pub(super) fn run_isolated_case(
+    module: &str,
+    test: &str,
+    root_env: &str,
+    root: &Path,
+    selection: Option<&str>,
+    completion: &str,
+) {
+    let output = isolated_command(module, test, root_env, root, selection)
+        .output()
+        .unwrap();
+    assert_case_output(&output, selection, completion);
 }
 
 pub(super) fn account(data: &Path, instance: &str) -> ProviderAccountContext {
