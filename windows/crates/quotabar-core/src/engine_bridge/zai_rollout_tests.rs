@@ -47,8 +47,8 @@ fn production_opt_in_and_restart_rollback_keep_the_saved_accounts() {
     }
 }
 
-// Keep production credential, log and environment behavior while redirecting known folders so
-// Windows never reads a real ZCode entitlement store during the base account refresh.
+// Keep production logging while redirecting known folders and denying host credential and
+// environment reads, so Windows never reads a real ZCode store or saved login during the test.
 struct IsolatedHost {
     inner: EngineHost,
     roaming: PathBuf,
