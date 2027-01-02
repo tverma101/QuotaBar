@@ -28,9 +28,9 @@ impl CodexProvider {
         let scanner = CodexSessionScanner::new(self.home.clone(), homes, Vec::new(), None);
         let days = UsageHistoryWindow::lifetime_days(ctx.now, DayZone::Local);
         let pricing = if config.estimate_costs {
-            pricing::shared().current(ctx.skip_model_catalog_refresh)
+            crate::pricing::shared().current(ctx.skip_model_catalog_refresh)
         } else {
-            Arc::new(pricing::ModelPricing::default())
+            Arc::new(crate::pricing::ModelPricing::default())
         };
         let scan = match scanner.scan_result(days, ctx.now, &pricing, &ctx.cancel) {
             CodexScanResult::Complete(scan) => scan.unwrap_or_default(),

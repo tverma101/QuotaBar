@@ -1,9 +1,14 @@
-//! Codex-specific spend math (upstream OpenUsage 0.7.6 #995).
+//! Windows Codex cost adapter over the shared engine's Codex pricing rules.
 
 use crate::log_usage_types::TokenBreakdown;
-use crate::model_pricing::{ModelPricing, ModelRates, pricing_tokens};
+use crate::model_pricing::{ModelPricing, pricing_tokens};
 use chrono::{DateTime, Utc};
-use quotabar_engine::providers::codex::service_tier::codex_service_tier_multiplier;
+#[cfg(test)]
+use quotabar_engine::providers::codex::pricing::dated_base_model;
+use quotabar_engine::providers::codex::{
+    pricing::{codex_priority_multiplier, cost_dollars},
+    service_tier::codex_service_tier_multiplier,
+};
 
 pub struct CodexCostInput<'a> {
     pub model: &'a str,
@@ -13,63 +18,6 @@ pub struct CodexCostInput<'a> {
     pub is_fast: bool,
     /// Normalized service tier from the rollout; absent for older and Pi records.
     pub service_tier: Option<&'a str>,
-}
-
-fn all_ascii_digits(bytes: &[u8]) -> bool {
-    bytes.iter().all(u8::is_ascii_digit)
-}
-
-/// Trim a trailing `-YYYY-MM-DD` or `-YYYYMMDD` release date without allocating
-/// or compiling a regex on every priced event.
-fn strip_dated_suffix(model: &str) -> &str {
-    let bytes = model.as_bytes();
-    let mut end = bytes.len();
-    if end >= 11
-        && bytes[end - 11] == b'-'
-        && all_ascii_digits(&bytes[end - 10..end - 6])
-        && bytes[end - 6] == b'-'
-        && all_ascii_digits(&bytes[end - 5..end - 3])
-        && bytes[end - 3] == b'-'
-        && all_ascii_digits(&bytes[end - 2..end])
-    {
-        end -= 11;
-    }
-    if end >= 9 && bytes[end - 9] == b'-' && all_ascii_digits(&bytes[end - 8..end]) {
-        end -= 9;
-    }
-    &model[..end]
-}
-
-fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
-    match strip_dated_suffix(model) {
-        "gpt-5.5" | "gpt-5.5-pro" => 2.5,
-        "gpt-5.4" | "gpt-5.4-pro" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna"
-        | "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6-sol" | "gpt-6-luna" => 2.0,
-        _ if (rates.fast_multiplier - 1.0).abs() < f64::EPSILON => 2.0,
-        _ => rates.fast_multiplier,
-    }
-}
-
-fn codex_model_has_no_cache_discount(model: &str) -> bool {
-    matches!(strip_dated_suffix(model), "gpt-5.4-pro" | "gpt-5.5-pro")
-}
-
-fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
-    match strip_dated_suffix(model) {
-        "gpt-5.4" => Some((5.0, 22.5, 0.5)),
-        "gpt-5.4-pro" => Some((60.0, 270.0, 60.0)),
-        "gpt-5.5" => Some((10.0, 45.0, 1.0)),
-        "gpt-5.5-pro" => Some((60.0, 270.0, 60.0)),
-        "gpt-5.6-sol" => Some((10.0, 45.0, 1.0)),
-        "gpt-5.6-terra" => Some((4.0, 18.0, 0.4)),
-        "gpt-5.6-luna" => Some((0.4, 1.8, 0.04)),
-        // Above 272k: 2x input and cache, 1.5x output.
-        "gpt-6-astra" => Some((20.0, 75.0, 2.0)),
-        "gpt-6.1-sol" => Some((4.0, 15.0, 0.2)),
-        "gpt-6-sol" => Some((4.0, 15.0, 0.4)),
-        "gpt-6-luna" => Some((0.2, 0.75, 0.02)),
-        _ => None,
-    }
 }
 
 /// Non-cached input + explicit cache-read (or full input), output (including reasoning), 272k tier, priority mult.
@@ -102,24 +50,14 @@ pub fn estimated_cost_dollars_at(
     } else {
         event.is_fast
     };
-    let mut rates = (*base_rates.or_else(|| pricing.resolve(trimmed))?).clone();
+    let rates = base_rates.or_else(|| pricing.resolve(trimmed))?;
 
-    if let Some((input, output, cache_read)) = codex_long_context_rates(&rate_model) {
-        rates.input_above_200k_per_million = Some(input);
-        rates.output_above_200k_per_million = Some(output);
-        rates.cache_read_above_200k_per_million = Some(cache_read);
-        rates.long_context_threshold_tokens = 272_000;
-    }
-    if codex_model_has_no_cache_discount(&rate_model) || !rates.cache_read_is_explicit {
-        rates.cache_read_per_million = rates.input_per_million;
-        rates.cache_read_above_200k_per_million = rates.input_above_200k_per_million;
-    }
     let service_multiplier = codex_service_tier_multiplier(
         &rate_model,
         event.service_tier,
         timestamp.unwrap_or_else(Utc::now).timestamp() as f64,
     );
-    rates.fast_multiplier =
+    let multiplier =
         service_multiplier.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
 
     let non_cached = event.input.saturating_sub(event.cached).max(0);
@@ -131,7 +69,13 @@ pub fn estimated_cost_dollars_at(
         output: event.output,
         is_fast: service_multiplier.is_some() || applies_codex_fast,
     });
-    Some(rates.cost_dollars(&tokens, timestamp.map(|at| at.timestamp() as f64), true))
+    Some(cost_dollars(
+        &rates,
+        &rate_model,
+        &tokens,
+        multiplier,
+        timestamp.map(|at| at.timestamp() as f64),
+    ))
 }
 
 #[cfg(test)]
@@ -141,12 +85,12 @@ mod tests {
 
     #[test]
     fn dated_model_suffixes_strip_like_the_previous_regexes() {
-        assert_eq!(strip_dated_suffix("gpt-5.4-2026-03-05"), "gpt-5.4");
-        assert_eq!(strip_dated_suffix("gpt-5.4-20260305"), "gpt-5.4");
-        assert_eq!(strip_dated_suffix("gpt-5.4"), "gpt-5.4");
-        assert_eq!(strip_dated_suffix("gpt-5.4-2026-03-0"), "gpt-5.4-2026-03-0");
+        assert_eq!(dated_base_model("gpt-5.4-2026-03-05"), "gpt-5.4");
+        assert_eq!(dated_base_model("gpt-5.4-20260305"), "gpt-5.4");
+        assert_eq!(dated_base_model("gpt-5.4"), "gpt-5.4");
+        assert_eq!(dated_base_model("gpt-5.4-2026-03-0"), "gpt-5.4-2026-03-0");
         assert_eq!(
-            strip_dated_suffix("gpt-5.4-2026-03-05-20260306"),
+            dated_base_model("gpt-5.4-2026-03-05-20260306"),
             "gpt-5.4-2026-03-05"
         );
     }

@@ -127,10 +127,11 @@ The engine discards results when a refresh is cancelled, even if a provider fini
 operation before observing cancellation. Hermes SQLite queries observe the caller's cancellation
 and deadline while running, and cancelled scans do not populate its result cache.
 
-Windows Codex rollout accounting also reuses the engine's `providers::codex::service_tier` module
-for tier updates and model-specific multipliers. Both scanners distinguish a missing update from
-an invalid one, retain measured tokens when a tier is unknown, and apply recorded Flex/Batch and
-Ultrafast pricing consistently.
+Windows Codex rollout accounting reuses the engine's `providers::codex::service_tier` module for tier
+updates and model-specific multipliers, and its `providers::codex::pricing` module for dated model
+names, long-context rates, cache rules, priority multipliers and request costs. Both scanners
+distinguish a missing update from an invalid one, retain measured tokens when a tier is unknown, and
+apply recorded Flex/Batch and Ultrafast pricing consistently.
 
 ## What runs in Rust
 
