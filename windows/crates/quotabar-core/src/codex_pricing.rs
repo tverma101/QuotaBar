@@ -148,17 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn ultrafast_multipliers_follow_the_published_schedule() {
-        let at = |seconds| seconds as f64;
-        let end = 1_803_888_000_i64;
-        let multiplier = |model, at| codex_service_tier_multiplier(model, Some("ultrafast"), at);
-        assert_eq!(multiplier("gpt-6.1-sol", at(end - 1)), Some(6.0));
-        assert_eq!(multiplier("gpt-6.2-astra", at(end - 1)), Some(3.0));
-        assert_eq!(multiplier("gpt-6.2-sol", at(end)), Some(6.0));
-        assert_eq!(multiplier("gpt-6.1-terra", at(end)), None);
-    }
-
-    #[test]
     fn sol_long_context_is_two_times_input_and_1_5_output() {
         let pricing = ModelPricing::from_bundled();
         let short = estimated_cost_dollars(

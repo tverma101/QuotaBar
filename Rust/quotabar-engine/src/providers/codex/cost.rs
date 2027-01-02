@@ -3,7 +3,7 @@
 
 use crate::pricing::{ModelRates, TokenBreakdown};
 
-/// Trim a trailing `-YYYY-MM-DD` or `-YYYYMMDD` release date without allocating.
+/// Trim one trailing `-YYYY-MM-DD` or `-YYYYMMDD` release date without allocating.
 pub(super) fn dated_base_model(model: &str) -> &str {
     strip_dated_suffix(model, true)
         .or_else(|| strip_dated_suffix(model, false))
@@ -106,6 +106,10 @@ mod tests {
         assert_eq!(
             dated_base_model("gpt-5.4-2026-03-05-20260306"),
             "gpt-5.4-2026-03-05"
+        );
+        assert_eq!(
+            dated_base_model("gpt-5.4-20260305-2026-03-05"),
+            "gpt-5.4-20260305"
         );
     }
 

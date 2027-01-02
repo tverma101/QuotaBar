@@ -100,5 +100,6 @@ mod tests {
         assert_eq!(tier("gpt-6.2-astra", before), Some(3.0));
         assert_eq!(tier("gpt-6.2-sol", after), Some(6.0));
         assert_eq!(tier("gpt-6.1-terra", before), None);
+        assert_eq!(tier("gpt-6.1-terra", after), None);
     }
 }
