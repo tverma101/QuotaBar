@@ -4,13 +4,11 @@
 //! adds the shared incremental scanner, home/peer attribution, deduplication and the priced fold.
 
 use super::archive_owners::retain_account_files;
+pub(crate) use super::cost::codex_priority_multiplier;
+#[cfg(test)]
+use super::cost::{codex_long_context_rates, codex_model_has_no_cache_discount, dated_base_model};
 use super::event::Event;
 use super::physical_files::PhysicalFiles;
-pub(crate) use super::pricing::codex_priority_multiplier;
-#[cfg(test)]
-use super::pricing::{
-    codex_long_context_rates, codex_model_has_no_cache_discount, dated_base_model,
-};
 use super::rollout_parse::CodexLineParser;
 pub(crate) use super::service_tier::codex_service_tier_multiplier;
 #[cfg(test)]
@@ -807,7 +805,7 @@ pub(crate) fn cost(
     fast_tier: bool,
     fast_multiplier: f64,
 ) -> f64 {
-    super::pricing::cost_dollars(
+    super::cost::cost_dollars(
         rates,
         model,
         &TokenBreakdown {

@@ -1,6 +1,6 @@
 //! Codex service-tier updates and multipliers shared by macOS and Windows.
 
-use super::pricing::dated_base_model;
+use super::cost::dated_base_model;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -69,7 +69,7 @@ pub fn codex_service_tier_multiplier(
         .split('/')
         .filter(|s| !s.is_empty())
         .next_back()
-        .unwrap_or(&base);
+        .unwrap_or(base);
     let ultrafast = match slug {
         "gpt-6.1-sol" | "gpt-6-astra" => 6.0,
         "gpt-6.2-sol" | "gpt-6.2-astra" if timestamp < GPT62_ULTRAFAST_PROMOTION_END => 3.0,

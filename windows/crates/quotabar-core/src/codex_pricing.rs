@@ -1,12 +1,12 @@
-//! Windows Codex cost adapter over the shared engine's Codex pricing rules.
+//! Windows Codex cost adapter over the shared engine cost rules.
 
 use crate::log_usage_types::TokenBreakdown;
 use crate::model_pricing::{ModelPricing, pricing_tokens};
 use chrono::{DateTime, Utc};
 #[cfg(test)]
-use quotabar_engine::providers::codex::pricing::dated_base_model;
+use quotabar_engine::providers::codex::cost::dated_base_model;
 use quotabar_engine::providers::codex::{
-    pricing::{codex_priority_multiplier, cost_dollars},
+    cost::{codex_priority_multiplier, cost_dollars},
     service_tier::codex_service_tier_multiplier,
 };
 

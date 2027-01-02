@@ -3,14 +3,14 @@
 
 use crate::pricing::{ModelRates, TokenBreakdown};
 
-/// Trim a trailing `-YYYY-MM-DD` or `-YYYYMMDD` release date.
-pub fn dated_base_model(model: &str) -> String {
+/// Trim a trailing `-YYYY-MM-DD` or `-YYYYMMDD` release date without allocating.
+pub fn dated_base_model(model: &str) -> &str {
     strip_dated_suffix(model, true)
         .or_else(|| strip_dated_suffix(model, false))
-        .unwrap_or_else(|| model.to_string())
+        .unwrap_or(model)
 }
 
-fn strip_dated_suffix(model: &str, separated: bool) -> Option<String> {
+fn strip_dated_suffix(model: &str, separated: bool) -> Option<&str> {
     let bytes = model.as_bytes();
     let suffix_len = if separated { 11 } else { 9 };
     if bytes.len() < suffix_len {
@@ -33,12 +33,12 @@ fn strip_dated_suffix(model: &str, separated: bool) -> Option<String> {
     } else if !(1..=8).all(|offset| bytes[start + offset].is_ascii_digit()) {
         return None;
     }
-    Some(model[..start].to_string())
+    Some(&model[..start])
 }
 
 /// Priority/fast multiplier when no service-tier override applies.
 pub fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
-    match dated_base_model(model).as_str() {
+    match dated_base_model(model) {
         "gpt-5.5" | "gpt-5.5-pro" => 2.5,
         "gpt-5.4" | "gpt-5.4-pro" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna"
         | "gpt-6-sol" | "gpt-6-terra" | "gpt-6-luna" | "gpt-6-astra" | "gpt-6.1-sol" => 2.0,
@@ -48,15 +48,12 @@ pub fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
 }
 
 pub fn codex_model_has_no_cache_discount(model: &str) -> bool {
-    matches!(
-        dated_base_model(model).as_str(),
-        "gpt-5.4-pro" | "gpt-5.5-pro"
-    )
+    matches!(dated_base_model(model), "gpt-5.4-pro" | "gpt-5.5-pro")
 }
 
 /// Published long-context input, output and cache-read rates above 272k tokens.
 pub fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
-    match dated_base_model(model).as_str() {
+    match dated_base_model(model) {
         "gpt-5.4" => Some((5.0, 22.5, 0.5)),
         "gpt-5.4-pro" => Some((60.0, 270.0, 60.0)),
         "gpt-5.5" => Some((10.0, 45.0, 1.0)),
