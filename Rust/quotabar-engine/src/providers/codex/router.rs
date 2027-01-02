@@ -7,8 +7,10 @@
 //! history. The incremental scanner keeps an append-only parse checkpoint, and the priced fold is
 //! cached by the provider when the window and pricing token are unchanged.
 
+use super::cost::codex_priority_multiplier;
 use super::event::Event;
-use super::sessions::{codex_priority_multiplier, codex_service_tier_multiplier, cost};
+use super::service_tier::codex_service_tier_multiplier;
+use super::sessions::cost;
 use crate::accounting::{
     day_key, DailyUsageAccumulator, DayZone, LogUsageScan, RowOptions, SAVED_TOTALS_LAYOUT,
 };

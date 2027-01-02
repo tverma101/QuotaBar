@@ -1,5 +1,6 @@
 //! Codex service-tier updates and multipliers shared by macOS and Windows.
 
+use super::cost::dated_base_model;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -68,7 +69,7 @@ pub fn codex_service_tier_multiplier(
         .split('/')
         .filter(|s| !s.is_empty())
         .next_back()
-        .unwrap_or(&base);
+        .unwrap_or(base);
     let ultrafast = match slug {
         "gpt-6.1-sol" | "gpt-6-astra" => 6.0,
         "gpt-6.2-sol" | "gpt-6.2-astra" if timestamp < GPT62_ULTRAFAST_PROMOTION_END => 3.0,
@@ -83,34 +84,22 @@ pub fn codex_service_tier_multiplier(
     }
 }
 
-pub(super) fn dated_base_model(model: &str) -> String {
-    strip_dated_suffix(model, true)
-        .or_else(|| strip_dated_suffix(model, false))
-        .unwrap_or_else(|| model.to_string())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn strip_dated_suffix(model: &str, separated: bool) -> Option<String> {
-    let bytes = model.as_bytes();
-    let suffix_len = if separated { 11 } else { 9 };
-    if bytes.len() < suffix_len {
-        return None;
+    #[test]
+    fn ultrafast_schedule_handles_provider_prefixes_and_promotion_end() {
+        let tier = |model, at| codex_service_tier_multiplier(model, Some("ultrafast"), at);
+        let (before, after) = (
+            GPT62_ULTRAFAST_PROMOTION_END - 1.0,
+            GPT62_ULTRAFAST_PROMOTION_END,
+        );
+        assert_eq!(tier("gpt-6.1-sol", before), Some(6.0));
+        assert_eq!(tier("openai/gpt-6-astra", before), Some(6.0));
+        assert_eq!(tier("gpt-6.2-astra", before), Some(3.0));
+        assert_eq!(tier("gpt-6.2-sol", after), Some(6.0));
+        assert_eq!(tier("gpt-6.1-terra", before), None);
+        assert_eq!(tier("gpt-6.1-terra", after), None);
     }
-    let start = bytes.len() - suffix_len;
-    if bytes[start] != b'-' {
-        return None;
-    }
-    if separated {
-        for offset in 1..=10 {
-            if offset == 5 || offset == 8 {
-                if bytes[start + offset] != b'-' {
-                    return None;
-                }
-            } else if !bytes[start + offset].is_ascii_digit() {
-                return None;
-            }
-        }
-    } else if !(1..=8).all(|offset| bytes[start + offset].is_ascii_digit()) {
-        return None;
-    }
-    Some(model[..start].to_string())
 }

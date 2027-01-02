@@ -4,6 +4,7 @@
 mod archive_owners;
 pub mod auth;
 pub mod client;
+pub mod cost;
 pub mod event;
 mod local_history;
 pub mod mapper;

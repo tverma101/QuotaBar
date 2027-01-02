@@ -1,10 +1,10 @@
 use crate::limit_speed::{self, Activity, Tokens, Workload};
 use crate::pricing::ModelPricing;
+use crate::providers::codex::cost::codex_priority_multiplier;
 use crate::providers::codex::event::Event;
 use crate::providers::codex::router::RouterEvent;
-use crate::providers::codex::sessions::{
-    codex_priority_multiplier, codex_service_tier_multiplier, cost,
-};
+use crate::providers::codex::service_tier::codex_service_tier_multiplier;
+use crate::providers::codex::sessions::cost;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
