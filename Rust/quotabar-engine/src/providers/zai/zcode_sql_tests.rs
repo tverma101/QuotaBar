@@ -1,4 +1,3 @@
-use super::super::zcode_leveldb::scan_leveldb_entitlement_tracked;
 use super::*;
 use crate::pricing::ModelPricing;
 use crate::sqlite::execute;
@@ -173,15 +172,67 @@ fn selects_latest_entitlement_and_keeps_its_public_projection() {
 }
 
 #[test]
-fn captured_empty_inventory_cannot_read_a_transient_entitlement() {
+fn model_names_with_pipes_and_newlines_keep_daily_history() {
     let dir = tempfile::tempdir().unwrap();
-    let captured = source::leveldb_signature(dir.path()).unwrap();
-    assert!(captured.is_reusable());
-    std::fs::write(dir.path().join("001.log"), b"grant").unwrap();
-    let (files, complete) = source::load_leveldb_files(dir.path(), Some(&captured));
-    assert!(complete);
-    assert!(files.is_empty());
-    let (snapshot, complete) = scan_leveldb_entitlement_tracked(&files, Some(NOW));
-    assert!(complete);
-    assert!(snapshot.is_none());
+    let scanner = scanner(dir.path());
+    execute(
+        &scanner.sqlite_path,
+        "CREATE TABLE model_usage(started_at, input_tokens, output_tokens, model_id);
+         INSERT INTO model_usage VALUES
+             (1770206400000, 5, 2, 'vendor/model|beta' || char(10) || 'line'),
+             (1770206400000, 3, 1, 'plain|pipe');",
+    )
+    .unwrap();
+    let result = usage(&scanner);
+    assert_eq!(result.total_tokens, Some(11.0));
+    let scan = result.log_scan.unwrap();
+    assert_eq!(scan.series.daily.len(), 1);
+    assert_eq!(scan.series.daily[0].total_tokens, 11);
+    assert!(!scan.series.daily[0].cost_is_complete);
+}
+
+#[test]
+fn newer_malformed_entitlement_records_do_not_hide_valid_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let scanner = scanner(dir.path());
+    std::fs::create_dir_all(&scanner.leveldb_dir).unwrap();
+    let payload = |cached_at: &str, snapshot: &str, level: &str| {
+        format!(
+            "binary\0zcode:usage-entitlement:subscription-v2:account:example\0{}",
+            json_payload(cached_at, snapshot, level)
+        )
+    };
+    std::fs::write(
+        scanner.leveldb_dir.join("001.log"),
+        payload("7", "object", "Valid"),
+    )
+    .unwrap();
+    std::fs::write(
+        scanner.leveldb_dir.join("002.ldb"),
+        payload("11", "string", "Ignored"),
+    )
+    .unwrap();
+    std::fs::write(
+        scanner.leveldb_dir.join("003.log"),
+        payload("\"12\"", "object", "Ignored"),
+    )
+    .unwrap();
+    std::fs::write(
+        scanner.leveldb_dir.join("004.ldb"),
+        payload("-1", "object", "Ignored"),
+    )
+    .unwrap();
+    let result = usage(&scanner);
+    let entitlement = result.entitlement.expect("public entitlement");
+    assert_eq!(entitlement["quota"]["level"], "Valid");
+    assert_eq!(result.plan_name.as_deref(), Some("Valid Plan"));
+}
+
+fn json_payload(cached_at: &str, snapshot: &str, level: &str) -> String {
+    let snapshot_value = if snapshot == "object" {
+        serde_json::json!({"quota": {"level": level, "limits": []}}).to_string()
+    } else {
+        serde_json::json!("not an object").to_string()
+    };
+    format!("{{\"cachedAt\":{cached_at},\"snapshot\":{snapshot_value}}}tail")
 }

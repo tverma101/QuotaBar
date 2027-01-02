@@ -148,7 +148,13 @@ fn parse_entitlement_snapshot(
     else {
         return None;
     };
-    let cached_at = parse::number(root.get("cachedAt"))?;
+    if !root.get("snapshot").is_some_and(Value::is_object) {
+        return None;
+    }
+    let cached_at = root
+        .get("cachedAt")
+        .and_then(Value::as_i64)
+        .filter(|cached_at| *cached_at >= 0)? as f64;
     Some((root, cached_at))
 }
 
