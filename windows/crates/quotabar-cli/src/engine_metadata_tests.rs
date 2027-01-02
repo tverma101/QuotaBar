@@ -124,14 +124,12 @@ fn isolated_metadata_cases() {
             plugins.iter().any(|plugin| plugin.manifest.id == id),
             "missing {id}"
         );
-        assert!(
-            inventory
-                .app_data
-                .join("plugins")
-                .join(id)
-                .join("plugin.json")
-                .is_file()
-        );
+        assert!(inventory
+            .app_data
+            .join("plugins")
+            .join(id)
+            .join("plugin.json")
+            .is_file());
     }
     // The read path has a separate fallback, which must also install the full inventory.
     let read = paths(root, "read");
@@ -141,11 +139,10 @@ fn isolated_metadata_cases() {
         0
     );
     assert!(read.app_data.join("plugins/codex/plugin.json").is_file());
-    assert!(
-        read.app_data
-            .join("plugins/openrouter/plugin.json")
-            .is_file()
-    );
+    assert!(read
+        .app_data
+        .join("plugins/openrouter/plugin.json")
+        .is_file());
 
     // Keep an unrelated disk entry to bypass the empty-install fallback, then remove Hermes.
     let descriptor = read.app_data.join("plugins/hermes");

@@ -114,10 +114,7 @@ fn saved_aliases_and_warm_machine_history_stay_with_their_selected_accounts() {
             if account.instance_id == "zai" {
                 base_scanned = true;
                 assert!(
-                    accounts
-                        .path()
-                        .join("scanner-cache/zcode-usage.json")
-                        .is_file(),
+                    accounts.path().join("scanner-cache/zcode-usage.json").is_file(),
                     "the base cache must be warm before the next extra-account probe"
                 );
             } else if !base_scanned {
