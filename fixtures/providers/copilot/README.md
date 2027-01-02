@@ -96,9 +96,12 @@ following differences remain for a base account without a saved token on Windows
   The retained plugin repeats org discovery on every refresh.
 
 Credential discovery, missing saved tokens, cancellation, redaction and transport failures have
-separate provider/account tests. The saved-token fixture corpus and dispatch tests qualify explicit
-opt-in; live TLS/remote proxies, the default switch and plugin deletion remain separate cutover
-work.
+separate provider/account tests. Live TLS and remote HTTP, HTTPS and SOCKS5 proxy behavior were
+qualified on Windows 11 with a release CLI; the
+[qualification note](../../../docs/development/windows-copilot-qualification.md) records the
+scenarios, limits and default-cutover assessment. The opt-in ignored test
+`engine_bridge::copilot_live_tests::live_copilot_transport` repeats the saved-account path, and a
+live successful usage response still needs a licensed token.
 
 ## Run and update
 

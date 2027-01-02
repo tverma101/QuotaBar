@@ -78,7 +78,14 @@ malformed data, HTTP errors and saved base/extra accounts. Eleven documented leg
 remain explicit. Run the focused comparisons with `cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib copilot::fixture_support`
 and `cargo test --locked --manifest-path windows/Cargo.toml -p quotabar-core --lib copilot_fixtures_tests`;
 the account dispatch and rollout suites run as `copilot_dispatch_tests` and `copilot_rollout_tests`.
-No live requests, credential discovery, default cutover or provider TLS happen in these tests.
+No live requests, credential discovery, default cutover or provider TLS happen in these suites.
+The opt-in ignored test `engine_bridge::copilot_live_tests::live_copilot_transport` makes one live
+request through the saved-account path. Set `QUOTABAR_ENGINE_PROVIDERS=copilot`,
+`QUOTABAR_LIVE_COPILOT_TOKEN` and optionally `QUOTABAR_LIVE_PROXY_URL`; set
+`QUOTABAR_LIVE_EXPECT=transport` for a proxy or TLS failure or `success` for a licensed token
+(default `invalid-token`). It checks result classification and token redaction; verify routing
+with proxy logs or an unreachable-proxy case. See the module documentation and the
+[qualification note](windows-copilot-qualification.md). It does not run in normal suites.
 
 Z.ai account dispatch tests run the real provider through the ordinary runtime and acceptance path
 with encrypted temporary accounts, a fixed clock, fake HTTP, isolated pricing and synthetic ZCode

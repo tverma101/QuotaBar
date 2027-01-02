@@ -26,11 +26,15 @@ timeouts and cancellation. Process-isolated tests check that first configuration
 freezes policy. Proxy resolver tests exercise primary precedence and legacy fallback for missing,
 disabled, malformed and unreadable primary configuration.
 
-The tests use synthetic credentials and local listeners. They do not qualify live provider
-endpoints, remote proxy connectivity or TLS certificates. OpenRouter and Copilot also have
-process-isolated runtime tests using the production global engine and real HTTP client against a
-local proxy that rejects CONNECT. They verify failure routing, saved-account retention and restart
-rollback without opening TLS or contacting the provider. Hermes refreshes in the shared engine by
-default on Windows, OpenRouter and Copilot support explicit engine opt-in, and
-`QUOTABAR_ENGINE_PROVIDERS` overrides the selection; other providers still use their plugins by
-default.
+The tests use synthetic credentials and local listeners. OpenRouter's live endpoint and remote
+proxy behavior remain unqualified. Copilot's explicit preview was qualified separately on a
+Windows 11 VM with the release CLI against the live endpoint: direct TLS, authenticated remote
+HTTP CONNECT, HTTPS and SOCKS5 proxies, wrong proxy credentials, an unreachable proxy and rejection
+of untrusted TLS or HTTPS-proxy certificates; see the
+[qualification note](windows-copilot-qualification.md). A live successful response still needs a
+licensed token. OpenRouter and Copilot also have process-isolated runtime tests using the
+production global engine and real HTTP client against a local proxy that rejects CONNECT. They
+verify failure routing, saved-account retention and restart rollback without opening TLS or
+contacting the provider. Hermes refreshes in the shared engine by default on Windows, OpenRouter
+and Copilot support explicit engine opt-in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the
+selection; other providers still use their plugins by default.
