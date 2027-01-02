@@ -8,6 +8,7 @@ pub mod event;
 mod local_history;
 pub mod mapper;
 mod physical_files;
+pub mod pricing;
 pub mod proxy;
 mod quota_rollout;
 mod quota_speed;
@@ -39,7 +40,6 @@ use crate::model::{
     ErrorCategory, MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
 };
 use crate::paths;
-use crate::pricing;
 use crate::providers::pi::{PiScanResult, PiUsageScanner};
 use crate::qlog;
 use crate::time::format_iso8601;
@@ -623,7 +623,7 @@ impl CodexProvider {
         if ctx.is_cancelled() {
             return None;
         }
-        let pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
+        let pricing = crate::pricing::shared().current(ctx.skip_model_catalog_refresh);
         let days_back = UsageHistoryWindow::lifetime_days(ctx.now, DayZone::Local);
         let scanner = self.scanner(config);
         let native = match scanner.scan_result(days_back, ctx.now, &pricing, &ctx.cancel) {

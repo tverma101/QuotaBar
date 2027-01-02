@@ -1,5 +1,6 @@
 //! Codex service-tier updates and multipliers shared by macOS and Windows.
 
+use super::pricing::dated_base_model;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -81,36 +82,4 @@ pub fn codex_service_tier_multiplier(
         "ultrafast" => Some(ultrafast),
         _ => None,
     }
-}
-
-pub(super) fn dated_base_model(model: &str) -> String {
-    strip_dated_suffix(model, true)
-        .or_else(|| strip_dated_suffix(model, false))
-        .unwrap_or_else(|| model.to_string())
-}
-
-fn strip_dated_suffix(model: &str, separated: bool) -> Option<String> {
-    let bytes = model.as_bytes();
-    let suffix_len = if separated { 11 } else { 9 };
-    if bytes.len() < suffix_len {
-        return None;
-    }
-    let start = bytes.len() - suffix_len;
-    if bytes[start] != b'-' {
-        return None;
-    }
-    if separated {
-        for offset in 1..=10 {
-            if offset == 5 || offset == 8 {
-                if bytes[start + offset] != b'-' {
-                    return None;
-                }
-            } else if !bytes[start + offset].is_ascii_digit() {
-                return None;
-            }
-        }
-    } else if !(1..=8).all(|offset| bytes[start + offset].is_ascii_digit()) {
-        return None;
-    }
-    Some(model[..start].to_string())
 }

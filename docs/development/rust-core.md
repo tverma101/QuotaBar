@@ -66,21 +66,22 @@ so the app, CLI and local API read it in the same shape. `plugin.json` and the i
 provider, and one refresh uses the engine or the plugin, never both. If a selected provider has no
 installed descriptor, the host loads its compiled canonical manifest and writes its icon under
 `engine-providers/<id>/` in app data for notifications. Existing disk and development descriptors
-win. The metadata registry prepares Hermes, OpenRouter, Copilot and Z.ai; `serves()` decides which
+win. Metadata is prepared for Hermes, OpenRouter, Copilot and Z.ai; `serves()` decides which
 providers refresh in the engine. The CLI runs its existing embedded-plugin installation fallback first; `read` lists
 selected engine IDs without touching their assets until a refresh needs them. A failed metadata
 write is logged and cannot replace a valid installed provider or block an unrelated cached read.
 
-Hermes refreshes in the shared engine by default on Windows. OpenRouter and Copilot support
+Hermes refreshes in the shared engine by default on Windows. OpenRouter, Copilot and Z.ai support
 explicit engine opt-in, and every other provider stays on its plugin. `HERMES_HOME` still selects
 Hermes' data folder; without an override, Windows checks `%LOCALAPPDATA%\hermes\state.db` before
 `~/.hermes/state.db`, and macOS keeps `~/.hermes/state.db`. `QUOTABAR_ENGINE_PROVIDERS` is a
 comma-separated provider list limited to `PROVIDERS` in `engine_bridge.rs`. When unset, only the
 default Hermes selection uses the engine. When set, the list replaces that default: set
 `QUOTABAR_ENGINE_PROVIDERS=openrouter` to run only OpenRouter in the engine,
-`QUOTABAR_ENGINE_PROVIDERS=copilot` to run only Copilot, or
-`QUOTABAR_ENGINE_PROVIDERS=hermes,openrouter,copilot` to run all three. An empty value returns every
-provider to its plugin. Startup logs each provider that uses the engine, warns when an explicit list
+`QUOTABAR_ENGINE_PROVIDERS=copilot` to run only Copilot,
+`QUOTABAR_ENGINE_PROVIDERS=zai` to run only Z.ai, or
+`QUOTABAR_ENGINE_PROVIDERS=hermes,openrouter,copilot,zai` to run all four. An empty value returns
+every provider to its plugin. Startup logs each provider that uses the engine, warns when an explicit list
 removes a default provider, and warns about unsupported IDs.
 
 OpenRouter uses each card's saved key; only an unconfigured base card may discover config or
@@ -91,15 +92,21 @@ from the shared fixture corpus. Copilot uses each card's saved token; only an un
 card may discover Windows editor/GitHub credentials including the retained plugin caches and state
 file. It retries rejected discovery candidates, keeps org billing state per credential, writes no
 local history and does not rotate tokens. Its opt-in keeps the engine's saved-token diagnostics,
-HTTP categories, org pagination and count display as described in its fixture corpus. Live provider
-TLS and remote proxy behavior remain unverified. OpenRouter's and Copilot's bundled plugins and
-defaults remain in place pending their separate default cutovers; Hermes' retained plugin remains
-for rollback.
+HTTP categories, org pagination and count display as described in its fixture corpus. Z.ai uses
+each card's saved key; only an unconfigured base card may discover local config or environment
+keys. The base card keeps local ZCode history and entitlements, and extras never scan, cache or
+display machine history. Its subscription cache is keyed by the selected API key, and it writes or
+rotates no keys. Its opt-in keeps the engine's quota errors and plan handling described in its
+fixture corpus, including decimal numeric input and an explicit error for no Coding Plan.
+OpenRouter's and Z.ai's live endpoint and remote proxy behavior remain unverified.
+OpenRouter's, Copilot's and Z.ai's bundled plugins and defaults remain in place pending their
+separate default cutovers; Hermes' retained plugin remains for rollback.
 
 For rollback, set `QUOTABAR_ENGINE_PROVIDERS` to a list without the provider to return it to its
-retained plugin (for Hermes, `openrouter` or `copilot` or an empty value; for OpenRouter and
-Copilot, leave it out or unset it), then fully quit and restart the app or CLI. The retained plugin
-resumes using the same saved accounts and history; no credential or data migration is needed.
+retained plugin (for Hermes, `openrouter`, `copilot`, `zai` or an empty value; for OpenRouter,
+Copilot and Z.ai, leave it out or unset it), then fully quit and restart the app or CLI. The
+retained plugin resumes using the same saved accounts and history; no credential or data migration
+is needed.
 
 The desktop app collects Hermes daily history in its bounded deferred queue. It saves accepted successful results
 only when Save History is enabled and the account's probe generation is still current, preserving
@@ -127,10 +134,11 @@ The engine discards results when a refresh is cancelled, even if a provider fini
 operation before observing cancellation. Hermes SQLite queries observe the caller's cancellation
 and deadline while running, and cancelled scans do not populate its result cache.
 
-Windows Codex rollout accounting also reuses the engine's `providers::codex::service_tier` module
-for tier updates and model-specific multipliers. Both scanners distinguish a missing update from
-an invalid one, retain measured tokens when a tier is unknown, and apply recorded Flex/Batch and
-Ultrafast pricing consistently.
+Windows Codex rollout accounting reuses the engine's `providers::codex::service_tier` module for tier
+updates and model-specific multipliers, and its `providers::codex::pricing` module for dated model
+names, long-context rates, cache rules, priority multipliers and request costs. Both scanners
+distinguish a missing update from an invalid one, retain measured tokens when a tier is unknown, and
+apply recorded Flex/Batch and Ultrafast pricing consistently.
 
 ## What runs in Rust
 

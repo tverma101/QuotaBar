@@ -49,7 +49,7 @@ fn fresh_inventory_preserves_canonical_metadata_and_physical_icons_without_scrip
 fn unselected_entries_do_not_widen_production_rollout() {
     assert_eq!(
         crate::engine_bridge::PROVIDERS,
-        ["hermes", "openrouter", "copilot"]
+        ["hermes", "openrouter", "copilot", "zai"]
     );
     let data = tempfile::tempdir().unwrap();
     for id in ["openrouter", "copilot", "zai", "antigravity-ide", "missing"] {

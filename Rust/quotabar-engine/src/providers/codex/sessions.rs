@@ -7,8 +7,12 @@ use super::archive_owners::retain_account_files;
 use super::event::Event;
 use super::physical_files::PhysicalFiles;
 use super::rollout_parse::CodexLineParser;
+pub(crate) use super::pricing::codex_priority_multiplier;
+#[cfg(test)]
+use super::pricing::{
+    codex_long_context_rates, codex_model_has_no_cache_discount, dated_base_model,
+};
 pub(crate) use super::service_tier::codex_service_tier_multiplier;
-use super::service_tier::dated_base_model;
 #[cfg(test)]
 use super::service_tier::GPT62_ULTRAFAST_PROMOTION_END;
 use crate::accounting::{
@@ -803,19 +807,9 @@ pub(crate) fn cost(
     fast_tier: bool,
     fast_multiplier: f64,
 ) -> f64 {
-    let mut effective = rates.clone();
-    if let Some((input, output, cache_read)) = codex_long_context_rates(model) {
-        effective.input_above_200k_per_million = Some(input);
-        effective.output_above_200k_per_million = Some(output);
-        effective.cache_read_above_200k_per_million = Some(cache_read);
-        effective.long_context_threshold_tokens = 272_000;
-    }
-    if codex_model_has_no_cache_discount(model) || !rates.cache_read_is_explicit {
-        effective.cache_read_per_million = effective.input_per_million;
-        effective.cache_read_above_200k_per_million = effective.input_above_200k_per_million;
-    }
-    effective.fast_multiplier = fast_multiplier;
-    effective.cost_dollars(
+    super::pricing::cost_dollars(
+        rates,
+        model,
         &TokenBreakdown {
             input: (event.input - event.cached).max(0),
             cache_write_5m: 0,
@@ -824,47 +818,9 @@ pub(crate) fn cost(
             output: event.output,
             is_fast: fast_tier,
         },
+        fast_multiplier,
         None,
-        true,
     )
-}
-
-pub(crate) fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
-    match dated_base_model(model).as_str() {
-        "gpt-5.5" | "gpt-5.5-pro" => 2.5,
-        "gpt-5.4" | "gpt-5.4-pro" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna"
-        | "gpt-6-sol" | "gpt-6-terra" | "gpt-6-luna" | "gpt-6-astra" => 2.0,
-        _ => {
-            if rates.fast_multiplier == 1.0 {
-                2.0
-            } else {
-                rates.fast_multiplier
-            }
-        }
-    }
-}
-
-fn codex_model_has_no_cache_discount(model: &str) -> bool {
-    matches!(
-        dated_base_model(model).as_str(),
-        "gpt-5.4-pro" | "gpt-5.5-pro"
-    )
-}
-
-fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
-    match dated_base_model(model).as_str() {
-        "gpt-5.4" => Some((5.0, 22.5, 0.5)),
-        "gpt-5.4-pro" => Some((60.0, 270.0, 60.0)),
-        "gpt-5.5" => Some((10.0, 45.0, 1.0)),
-        "gpt-5.5-pro" => Some((60.0, 270.0, 60.0)),
-        "gpt-5.6-sol" => Some((10.0, 45.0, 1.0)),
-        "gpt-5.6-terra" | "gpt-6-terra" => Some((4.0, 18.0, 0.4)),
-        "gpt-5.6-luna" => Some((0.4, 1.8, 0.04)),
-        "gpt-6-sol" => Some((4.0, 15.0, 0.4)),
-        "gpt-6-astra" => Some((20.0, 75.0, 2.0)),
-        "gpt-6-luna" => Some((0.2, 0.75, 0.02)),
-        _ => None,
-    }
 }
 
 /// Convenience for the provider: fold pi's scan beside native events.

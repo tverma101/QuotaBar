@@ -119,7 +119,7 @@ fn isolated_metadata_cases() {
         &inventory.app_data,
         inventory.resource_dir.as_deref(),
     );
-    for id in ["hermes", "codex", "claude", "openrouter", "copilot"] {
+    for id in ["hermes", "codex", "claude", "openrouter", "copilot", "zai"] {
         assert!(
             plugins.iter().any(|plugin| plugin.manifest.id == id),
             "missing {id}"
@@ -218,7 +218,7 @@ fn isolated_metadata_cases() {
     unsafe { std::env::set_var("QUOTABAR_PLUGINS_DIR", &dev) };
     let custom =
         super::embedded_plugins::load_inventory(&read.app_data, read.resource_dir.as_deref());
-    assert_eq!(custom.len(), 3);
+    assert_eq!(custom.len(), 4);
     let hermes = custom
         .iter()
         .find(|plugin| plugin.manifest.id == "hermes")
@@ -239,6 +239,13 @@ fn isolated_metadata_cases() {
     assert_eq!(copilot.manifest.name, "Copilot");
     assert!(copilot.entry_script.is_empty());
     assert!(copilot.icon_file_path.is_file());
+    let zai = custom
+        .iter()
+        .find(|plugin| plugin.manifest.id == "zai")
+        .unwrap();
+    assert_eq!(zai.manifest.name, "Z.ai");
+    assert!(zai.entry_script.is_empty());
+    assert!(zai.icon_file_path.is_file());
     let discovered = quotabar_core::plugin_engine::discover_plugin_dirs(
         &read.app_data,
         read.resource_dir.as_deref(),
@@ -253,6 +260,6 @@ fn isolated_metadata_cases() {
     );
     assert!(quotabar_core::engine_bridge::serves("openrouter"));
     assert!(quotabar_core::engine_bridge::serves("copilot"));
-    assert!(!quotabar_core::engine_bridge::serves("zai"));
+    assert!(quotabar_core::engine_bridge::serves("zai"));
     println!("metadata cases completed");
 }
