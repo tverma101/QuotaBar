@@ -69,8 +69,10 @@ cache or state-file credentials. The base account can discover those sources, in
 retained plugin's cached token and state file, and retries rejected tokens in order.
 
 The preview keeps the engine's specific error messages and org billing pagination, shows fractional
-counts to one decimal, and remembers org billing state per saved account. Live provider TLS and
-remote proxy behavior have not been qualified for this preview. To roll back, leave Copilot out of
+counts to one decimal, and remembers org billing state per saved account. Live TLS and remote HTTP,
+HTTPS and SOCKS5 proxy refreshes were qualified on Windows 11 with the release CLI; see the
+[Windows Copilot qualification note](../development/windows-copilot-qualification.md) for the tested
+cases and remaining limits. The bundled plugin stays the default. To roll back, leave Copilot out of
 that environment setting (or unset it) and fully quit and restart the app or CLI. The bundled
 plugin resumes using the same saved accounts. No token or data migration is needed.
 

@@ -480,5 +480,9 @@ mod copilot_dispatch_tests;
 mod copilot_rollout_tests;
 
 #[cfg(test)]
+#[path = "engine_bridge/copilot_live_tests.rs"]
+mod copilot_live_tests;
+
+#[cfg(test)]
 #[path = "engine_bridge_tests.rs"]
 mod tests;

@@ -91,10 +91,11 @@ from the shared fixture corpus. Copilot uses each card's saved token; only an un
 card may discover Windows editor/GitHub credentials including the retained plugin caches and state
 file. It retries rejected discovery candidates, keeps org billing state per credential, writes no
 local history and does not rotate tokens. Its opt-in keeps the engine's saved-token diagnostics,
-HTTP categories, org pagination and count display as described in its fixture corpus. Live provider
-TLS and remote proxy behavior remain unverified. OpenRouter's and Copilot's bundled plugins and
-defaults remain in place pending their separate default cutovers; Hermes' retained plugin remains
-for rollback.
+HTTP categories, org pagination and count display as described in its fixture corpus. Live TLS and
+remote HTTP, HTTPS and SOCKS5 proxy behavior were qualified for Copilot on Windows 11 with the
+release CLI; see the [qualification note](windows-copilot-qualification.md). OpenRouter's live endpoint and remote
+proxy behavior remain unverified. OpenRouter's and Copilot's bundled plugins and defaults remain in
+place pending their separate default cutovers; Hermes' retained plugin remains for rollback.
 
 For rollback, set `QUOTABAR_ENGINE_PROVIDERS` to a list without the provider to return it to its
 retained plugin (for Hermes, `openrouter` or `copilot` or an empty value; for OpenRouter and

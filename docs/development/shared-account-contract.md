@@ -33,8 +33,8 @@ policy. Canonical descriptors and physical icons work independently of runtime p
 Process-isolated tests exercise the real global engine and HTTP client through a local rejecting
 proxy, then restart without the selection to prove JavaScript rollback against the same saved accounts.
 The explicit opt-in accepts the documented [fixture differences](../../fixtures/providers/openrouter/README.md#existing-legacy-differences).
-Live endpoint TLS and remote proxies remain unverified; default cutover and plugin deletion are
-separate work. The mapping is not a new account-store reader.
+OpenRouter's live endpoint TLS and remote proxies remain unverified; default cutover and plugin
+deletion are separate work. The mapping is not a new account-store reader.
 
 ## Copilot binding
 
@@ -66,8 +66,11 @@ rounding, plan labels, org pagination, missing quantities, no-data results, rate
 error wording. Process-isolated tests exercise the real global engine and HTTP client through a
 local rejecting proxy, then restart without the selection to prove JavaScript rollback against the
 same saved accounts. Canonical descriptors and physical icons work independently of runtime plugin
-assets. Live endpoint TLS and remote proxies remain unverified; default cutover and plugin deletion
-are separate work. The mapping is not a new account-store reader.
+assets. Live TLS and remote HTTP, HTTPS and SOCKS5 proxy behavior were qualified on Windows 11
+with the release CLI, and the opt-in live test covers the saved-account path; see the
+[qualification note](windows-copilot-qualification.md). A live successful response still needs a
+licensed token; default cutover, legacy cache ownership and plugin deletion are separate work. The
+mapping is not a new account-store reader.
 
 ## Z.ai binding
 

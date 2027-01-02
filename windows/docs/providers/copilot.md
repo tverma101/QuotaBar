@@ -45,7 +45,11 @@ Engine refresh uses the shared engine's Copilot-prefixed error messages and rate
 follows GitHub org pagination, and shows fractional counts to one decimal. To roll back, remove
 `copilot` from `QUOTABAR_ENGINE_PROVIDERS` (or unset the variable) and fully quit and restart the
 app or CLI. The bundled plugin resumes with the same saved accounts; no migration is needed. Live
-endpoint TLS and remote proxy behavior remain unqualified for the preview.
+TLS to GitHub and remote HTTP, HTTPS and SOCKS5 proxy routing were qualified on Windows 11 with
+the release CLI; proxy failures map to the shared connection error and untrusted certificates are
+rejected.
+See the [qualification note](../../../docs/development/windows-copilot-qualification.md) for the
+tested cases, limits and default-cutover assessment. The bundled plugin remains the default.
 
 ## API
 
