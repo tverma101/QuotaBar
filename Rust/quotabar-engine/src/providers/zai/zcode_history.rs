@@ -2,10 +2,14 @@
 
 use super::{SqlitePart, UNREADABLE_HISTORY_WARNING};
 use crate::accounting::{DailyUsageAccumulator, LogUsageScan, RowOptions};
-use crate::model::{DailyUsageEntry, DailyUsageSeries};
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::sqlite::{query_value, SqliteError};
+use serde_json::Value;
 use std::path::Path;
+
+const VALID_COUNTS: &str = "typeof(input_tokens) = 'integer' AND typeof(output_tokens) = 'integer' AND input_tokens >= 0 AND output_tokens >= 0";
+/// Numeric epoch-ms timestamps SQLite `date()` can represent (through 9999-12-31T23:59:59Z).
+const VALID_START: &str = "typeof(started_at) IN ('integer','real') AND started_at >= 0 AND started_at <= 253402300799999";
 
 pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePart {
     let mut part = SqlitePart {
@@ -17,15 +21,31 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
     };
 
     {
-        let totals_sql = "\
-                SELECT (SELECT CAST(COALESCE(SUM(CASE WHEN typeof(input_tokens) != 'integer' \
-                        OR typeof(output_tokens) != 'integer' OR input_tokens < 0 OR output_tokens < 0 \
-                        THEN 0 ELSE CAST(input_tokens AS REAL) + CAST(output_tokens AS REAL) END), 0) AS TEXT) \
-                    FROM model_usage) || '|' || \
-                    CAST((SELECT COUNT(*) FROM model_usage WHERE typeof(input_tokens) != 'integer' \
-                        OR typeof(output_tokens) != 'integer' OR input_tokens < 0 OR output_tokens < 0) AS TEXT) \
-                    || '|' || COALESCE((SELECT provider_id FROM model_usage WHERE provider_id LIKE 'account:zai%' ORDER BY started_at DESC LIMIT 1), '');";
-        match query_value(path, totals_sql) {
+        let columns = query_value(
+            path,
+            "SELECT group_concat(name) FROM pragma_table_info('model_usage')",
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        let has_column = |name: &str| columns.split(',').any(|column| column == name);
+        let plan_expr = if has_column("provider_id") {
+            format!(
+                "COALESCE((SELECT provider_id FROM model_usage \
+                 WHERE provider_id LIKE 'account:zai%' AND {VALID_START} \
+                 ORDER BY started_at DESC LIMIT 1), '')"
+            )
+        } else {
+            "''".to_string()
+        };
+        let totals_sql = format!(
+            "SELECT (SELECT CAST(COALESCE(SUM(CASE WHEN {VALID_COUNTS} AND {VALID_START} \
+                    THEN CAST(input_tokens AS REAL) + CAST(output_tokens AS REAL) ELSE 0 END), 0) AS TEXT) \
+                FROM model_usage) || '|' || \
+                CAST((SELECT COUNT(*) FROM model_usage WHERE NOT ({VALID_COUNTS} AND {VALID_START})) AS TEXT) \
+                || '|' || {plan_expr};"
+        );
+        match query_value(path, &totals_sql) {
             Ok(Some(raw)) => {
                 let parts: Vec<&str> = raw.split('|').collect();
                 if parts.len() < 2 {
@@ -43,7 +63,7 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
                                 part.plan_name = Some("Coding Plan".into());
                             }
                         }
-                        match read_daily_series(path, pricing) {
+                        match read_daily_series(path, pricing, &columns) {
                             Ok(scan) => part.log_scan = scan,
                             Err(error) => part.sqlite_error = Some(error.to_string()),
                         }
@@ -53,13 +73,13 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
                 } else if !parts[0].is_empty() {
                     part.sqlite_error = Some(UNREADABLE_HISTORY_WARNING.into());
                 } else {
-                    match read_daily_series(path, pricing) {
+                    match read_daily_series(path, pricing, &columns) {
                         Ok(scan) => part.log_scan = scan,
                         Err(error) => part.sqlite_error = Some(error.to_string()),
                     }
                 }
             }
-            Ok(None) => match read_daily_series(path, pricing) {
+            Ok(None) => match read_daily_series(path, pricing, &columns) {
                 Ok(scan) => part.log_scan = scan,
                 Err(error) => part.sqlite_error = Some(error.to_string()),
             },
@@ -82,148 +102,112 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
 fn read_daily_series(
     sqlite_path: &Path,
     pricing: &ModelPricing,
+    columns: &str,
 ) -> Result<Option<LogUsageScan>, SqliteError> {
-    read_daily_series_with(pricing, |sql| {
+    read_daily_series_with_columns(pricing, Some(columns), |sql| {
         crate::sqlite::query_text(sqlite_path, sql, true)
     })
 }
 
-fn read_daily_series_with(
+fn read_daily_series_with_columns(
     pricing: &ModelPricing,
+    columns: Option<&str>,
     query: impl Fn(&str) -> Result<Option<String>, SqliteError>,
 ) -> Result<Option<LogUsageScan>, SqliteError> {
-    let daily_sql = "\
-        SELECT date(started_at / 1000, 'unixepoch', 'localtime') || '|' || \
-               COALESCE(model_id, '') || '|' || \
-               CAST(SUM(input_tokens) AS TEXT) || '|' || \
-               CAST(SUM(output_tokens) AS TEXT) || '|' || \
-               CAST(SUM(cache_read_input_tokens) AS TEXT) || '|' || \
-               CAST(SUM(cache_creation_input_tokens) AS TEXT) \
-        FROM model_usage \
-        WHERE typeof(input_tokens) = 'integer' AND typeof(output_tokens) = 'integer' \
-            AND input_tokens >= 0 AND output_tokens >= 0 \
-        GROUP BY date(started_at / 1000, 'unixepoch', 'localtime'), model_id \
-        ORDER BY date(started_at / 1000, 'unixepoch', 'localtime') DESC;";
-    let detailed = match query(daily_sql) {
-        Ok(None) => return Ok(None),
-        Ok(Some(raw)) => Some(raw),
-        Err(SqliteError::Unreadable(message))
-            if [
-                "model_id",
-                "cache_read_input_tokens",
-                "cache_creation_input_tokens",
-            ]
-            .iter()
-            .any(|column| message.starts_with(&format!("no such column: {column}"))) =>
-        {
-            None
-        }
-        Err(error) => return Err(error),
+    let has =
+        |name: &str| columns.is_none_or(|columns| columns.split(',').any(|column| column == name));
+    let model = if has("model_id") {
+        "CASE WHEN typeof(model_id) = 'text' THEN model_id ELSE '' END"
+    } else {
+        "''"
     };
-    if let Some(raw) = detailed {
-        let mut acc = DailyUsageAccumulator::new();
-        for line in raw.lines() {
-            let parts: Vec<&str> = line.split('|').collect();
-            if parts.len() < 6 {
-                continue;
-            }
-            let day = parts[0];
-            let model = parts[1];
-            let (Ok(input), Ok(output), Ok(cache_read), Ok(cache_creation)) = (
-                parts[2].parse::<i64>(),
-                parts[3].parse::<i64>(),
-                parts[4].parse::<i64>(),
-                parts[5].parse::<i64>(),
-            ) else {
-                continue;
-            };
-            if input < 0 || output < 0 || cache_read < 0 || cache_creation < 0 {
-                continue;
-            }
-            let row_tokens = input.saturating_add(output);
-            if row_tokens <= 0 {
-                continue;
-            }
-            let uncached_input = input
-                .saturating_sub(cache_read)
-                .saturating_sub(cache_creation);
-            let tokens = TokenBreakdown {
-                input: uncached_input,
-                cache_write_5m: cache_creation,
-                cache_write_1h: 0,
-                cache_read,
-                output,
-                is_fast: false,
-            };
-            let cost = pricing.estimated_cost_dollars(model, &tokens, None, true);
-            let canonical = pricing
-                .canonical_name(model)
-                .unwrap_or_else(|| model.to_string());
-            acc.add_with(
-                day,
-                row_tokens,
-                cost,
-                model,
-                RowOptions {
-                    canonical: Some(&canonical),
-                    cost_is_complete: true,
-                    token_count_saturated: false,
-                },
-            );
-            if cost.is_some() {
-                acc.mark_estimated_cost(day);
-            }
-            acc.record_api_estimate(day, cost, row_tokens);
+    let cache_sum = |column: &str| {
+        if !has(column) {
+            return "0".to_string();
         }
-        let built = acc.build();
-        if !built.series.daily.is_empty() {
-            return Ok(Some(built));
+        format!(
+            "CAST(TOTAL(CASE WHEN typeof({column}) IN ('integer','real') AND {column} > 0 \
+             THEN CAST({column} AS INTEGER) ELSE 0 END) AS INTEGER)"
+        )
+    };
+    let day = "date(started_at / 1000, 'unixepoch', 'localtime')";
+    // JSON rows keep model names containing pipes or newlines intact.
+    let daily_sql = format!(
+        "SELECT json_array({day}, {model}, \
+               CAST(TOTAL(input_tokens) AS INTEGER), CAST(TOTAL(output_tokens) AS INTEGER), {}, {}) \
+        FROM model_usage \
+        WHERE {VALID_COUNTS} AND {VALID_START} AND {day} IS NOT NULL \
+        GROUP BY {day}, {model} \
+        ORDER BY {day} DESC;",
+        cache_sum("cache_read_input_tokens"),
+        cache_sum("cache_creation_input_tokens")
+    );
+    let Some(raw) = query(&daily_sql)? else {
+        return Ok(None);
+    };
+    let mut acc = DailyUsageAccumulator::new();
+    for line in raw.lines() {
+        let Ok(Value::Array(values)) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if values.len() < 6 {
+            continue;
         }
+        let Some(day) = values[0].as_str() else {
+            continue;
+        };
+        let model = values[1].as_str().unwrap_or("");
+        let (Some(input), Some(output), Some(cache_read), Some(cache_creation)) = (
+            values[2].as_i64(),
+            values[3].as_i64(),
+            values[4].as_i64(),
+            values[5].as_i64(),
+        ) else {
+            continue;
+        };
+        if input < 0 || output < 0 || cache_read < 0 || cache_creation < 0 {
+            continue;
+        }
+        let row_tokens = input.saturating_add(output);
+        if row_tokens <= 0 {
+            continue;
+        }
+        let uncached_input = input
+            .saturating_sub(cache_read)
+            .saturating_sub(cache_creation);
+        let tokens = TokenBreakdown {
+            input: uncached_input,
+            cache_write_5m: cache_creation,
+            cache_write_1h: 0,
+            cache_read,
+            output,
+            is_fast: false,
+        };
+        let cost = pricing.estimated_cost_dollars(model, &tokens, None, true);
+        let canonical = pricing
+            .canonical_name(model)
+            .unwrap_or_else(|| model.to_string());
+        acc.add_with(
+            day,
+            row_tokens,
+            cost,
+            model,
+            RowOptions {
+                canonical: Some(&canonical),
+                cost_is_complete: true,
+                token_count_saturated: false,
+            },
+        );
+        if cost.is_some() {
+            acc.mark_estimated_cost(day);
+        }
+        acc.record_api_estimate(day, cost, row_tokens);
+    }
+    let built = acc.build();
+    if built.series.daily.is_empty() {
         return Ok(None);
     }
-
-    let fallback_sql = "\
-        SELECT date(started_at / 1000, 'unixepoch', 'localtime') || ':' || CAST(SUM(input_tokens + output_tokens) AS TEXT) \
-        FROM model_usage \
-        WHERE typeof(input_tokens) = 'integer' AND typeof(output_tokens) = 'integer' \
-            AND input_tokens >= 0 AND output_tokens >= 0 \
-        GROUP BY date(started_at / 1000, 'unixepoch', 'localtime') \
-        ORDER BY date(started_at / 1000, 'unixepoch', 'localtime') DESC;";
-    if let Some(raw) = query(fallback_sql)? {
-        let mut entries = Vec::new();
-        for line in raw.lines() {
-            let Some((day, tok_str)) = line.split_once(':') else {
-                continue;
-            };
-            let Ok(tokens) = tok_str.parse::<i64>() else {
-                continue;
-            };
-            if tokens > 0 {
-                entries.push(DailyUsageEntry {
-                    date: day.to_string(),
-                    total_tokens: tokens,
-                    cost_usd: None,
-                    cost_is_complete: false,
-                    has_unexplained_incomplete_cost: Some(true),
-                    token_count_saturated: false,
-                    reported_cost: None,
-                    hours: None,
-                });
-            }
-        }
-        if !entries.is_empty() {
-            return Ok(Some(LogUsageScan {
-                series: DailyUsageSeries { daily: entries },
-                model_usage: None,
-                unknown_models_by_day: Default::default(),
-                api_estimate_by_day: Default::default(),
-                api_estimate_incomplete_days: Default::default(),
-                estimated_cost_days: Default::default(),
-                unmeasured_usage_days: Default::default(),
-            }));
-        }
-    }
-    Ok(None)
+    Ok(Some(built))
 }
 
 #[cfg(test)]
@@ -234,12 +218,12 @@ mod tests {
     #[test]
     fn transient_detailed_query_failure_does_not_become_cacheable_reduced_history() {
         let calls = Cell::new(0);
-        let result = read_daily_series_with(&ModelPricing::default(), |_| {
+        let result = read_daily_series_with_columns(&ModelPricing::default(), None, |_| {
             calls.set(calls.get() + 1);
             if calls.get() == 1 {
                 Err(SqliteError::Unreadable("database is locked".into()))
             } else {
-                Ok(Some("2026-11-08:120".into()))
+                Ok(Some("[]".into()))
             }
         });
         assert!(
@@ -247,30 +231,5 @@ mod tests {
             "transient failures must prevent cache admission"
         );
         assert_eq!(calls.get(), 1, "must not silently fall back");
-    }
-
-    #[test]
-    fn missing_optional_columns_still_allow_legacy_token_history() {
-        for column in [
-            "model_id",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        ] {
-            let calls = Cell::new(0);
-            let result = read_daily_series_with(&ModelPricing::default(), |_| {
-                calls.set(calls.get() + 1);
-                if calls.get() == 1 {
-                    Err(SqliteError::Unreadable(format!(
-                        "no such column: {column} in SELECT"
-                    )))
-                } else {
-                    Ok(Some("2026-11-08:120".into()))
-                }
-            })
-            .unwrap()
-            .unwrap();
-            assert_eq!(result.series.daily[0].total_tokens, 120);
-            assert_eq!(calls.get(), 2);
-        }
     }
 }

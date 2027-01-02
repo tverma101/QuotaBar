@@ -62,7 +62,9 @@ the caret and are not pinned by default. Damaged SQLite rows are skipped with a 
 
 QuotaBar reuses local history only while the database, its WAL and rollback journal, the pricing
 catalogue, and the local time zone stay unchanged. Build grants are cached separately by their
-individual LevelDB files. Recently changed files and incomplete reads are scanned again on the next
+individual LevelDB files. The shared cache is bounded and atomically replaced, and frequent source
+changes are coalesced to at most one disk write every five minutes while memory stays current;
+recently changed files and incomplete reads never enter it and are scanned again on the next
 refresh. Restarting the app preserves those checks and rechecks grant start and expiry times.
 
 ## Windows Shared Engine Preview

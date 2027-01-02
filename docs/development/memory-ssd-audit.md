@@ -53,6 +53,12 @@ been run inside an installed app.
   from a report older than the ten-minute read-ahead limit.
   The next popover open reads such a report again anyway, so the trim never causes an extra scan.
   Totals and model rows stay.
+- **Bounded shared ZCode cache** (`Rust/quotabar-engine/src/providers/zai/zcode.rs`): the scanner
+  keeps one in-memory record and one JSON cache file capped at 64 MiB. It writes the file only
+  after a stable source change, coalesces frequent changes to at most one disk write every five
+  minutes while memory stays current, never persists recently changed or incomplete reads, and
+  removes temporary files when an atomic write fails. The Windows Z.ai plugin adapter uses the
+  same cache as engine opt-in, so the two paths do not create separate cache copies.
 - **Fewer system calls** (`LogFile.append`): the post-write `fstat` is removed.
 
 ## Verification
@@ -64,6 +70,9 @@ been run inside an installed app.
   stay ignored as before.
 - `swift test -j 2 --disable-index-store --filter 'GenerationSpeedStoreTests|LogFileTests'`
   covers the Token Speed trim and read-ahead behavior and log rotation.
+- ZCode cache tests cover no writes on memory or disk hits, coalesced writes for frequent source
+  changes, no writes for recent or unstable sources, and schema invalidation. Atomic-write tests
+  cover temp-file cleanup on failure.
 - Not run: an installed-app run, memory measurements after a long session, or `malloc_history`
   attribution of the dirty allocator pages.
 

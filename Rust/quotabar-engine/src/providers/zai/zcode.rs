@@ -8,6 +8,7 @@ use crate::paths;
 use crate::pricing::ModelPricing;
 use crate::sqlite::{source_signature, SourceSignature, SqliteError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use source::{CalendarKey, LevelDbSignature};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -19,11 +20,17 @@ mod cache_tests;
 mod history;
 #[path = "zcode_source.rs"]
 pub mod source;
+#[cfg(test)]
+#[path = "zcode_sql_tests.rs"]
+mod sql_tests;
 
 pub const DEFAULT_SQLITE_PATH: &str = "~/.zcode/cli/db/db.sqlite";
 pub const UNREADABLE_HISTORY_WARNING: &str = "Couldn't read ZCode token usage.";
-const CACHE_SCHEMA: i32 = 2;
+const CACHE_SCHEMA: i32 = 3;
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Frequent source changes update memory immediately but persist at most once per interval so a
+/// large history cache cannot rewrite the SSD on every refresh.
+const DISK_CACHE_WRITE_INTERVAL_SECONDS: f64 = 300.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +41,8 @@ pub struct ZCodeUsageResult {
     pub weekend_build: Option<ZCodeAllowance>,
     pub damaged_rows: usize,
     pub sqlite_read_failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entitlement: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,8 +79,11 @@ struct ScannerCache {
     has_cached_entitlement: bool,
     leveldb_stamp: Option<LevelDbSignature>,
     scanned_at: Option<f64>,
+    last_disk_write: Option<f64>,
     #[cfg(test)]
     reads: (usize, usize),
+    #[cfg(test)]
+    disk_writes: usize,
 }
 
 #[derive(Clone)]
@@ -232,18 +244,21 @@ impl ZCodeUsageScanner {
             }
         }
         if sqlite_stable && leveldb_stable && (!sqlite_hit || !entitlement_hit) {
-            self.write_disk_cache(&DiskCacheRecord {
-                schema: CACHE_SCHEMA,
-                sqlite_path: self.sqlite_path.clone(),
-                leveldb_path: self.leveldb_dir.clone(),
-                sqlite_stamp,
-                leveldb_stamp: leveldb_stamp.expect("stable inventory"),
-                pricing_token: pricing_token.to_string(),
-                calendar: calendar.expect("stable calendar"),
-                scanned_at,
-                sqlite_part: sqlite_part.clone(),
-                entitlement: entitlement.clone(),
-            });
+            self.write_disk_cache(
+                &DiskCacheRecord {
+                    schema: CACHE_SCHEMA,
+                    sqlite_path: self.sqlite_path.clone(),
+                    leveldb_path: self.leveldb_dir.clone(),
+                    sqlite_stamp,
+                    leveldb_stamp: leveldb_stamp.expect("stable inventory"),
+                    pricing_token: pricing_token.to_string(),
+                    calendar: calendar.expect("stable calendar"),
+                    scanned_at,
+                    sqlite_part: sqlite_part.clone(),
+                    entitlement: entitlement.clone(),
+                },
+                now,
+            );
         }
         if sqlite_part.total_tokens.is_none()
             && sqlite_part.log_scan.is_none()
@@ -254,6 +269,9 @@ impl ZCodeUsageScanner {
             }
             return Ok(None);
         }
+        let public_entitlement = entitlement
+            .as_ref()
+            .and_then(|e| e.public_entitlement.clone());
         Ok(Some(ZCodeUsageResult {
             total_tokens: sqlite_part.total_tokens,
             plan_name: sqlite_part
@@ -263,6 +281,7 @@ impl ZCodeUsageScanner {
             weekend_build: entitlement.and_then(|e| e.weekend_build),
             damaged_rows: sqlite_part.damaged_rows,
             sqlite_read_failure: sqlite_part.sqlite_error,
+            entitlement: public_entitlement,
         }))
     }
 
@@ -273,28 +292,47 @@ impl ZCodeUsageScanner {
             .join("zcode-usage.json")
     }
 
-    fn read_disk_cache(&self) -> Option<DiskCacheRecord> {
+    fn read_cache_bytes(&self) -> Option<Vec<u8>> {
         use std::io::Read;
         let mut file = std::fs::File::open(self.cache_path())
             .ok()?
             .take((MAX_CACHE_BYTES + 1) as u64);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
-        if bytes.len() > MAX_CACHE_BYTES {
-            return None;
-        }
+        (bytes.len() <= MAX_CACHE_BYTES).then_some(bytes)
+    }
+
+    fn read_disk_cache(&self) -> Option<DiskCacheRecord> {
+        let bytes = self.read_cache_bytes()?;
         let record: DiskCacheRecord = serde_json::from_slice(&bytes).ok()?;
         (record.schema == CACHE_SCHEMA).then_some(record)
     }
 
-    fn write_disk_cache(&self, record: &DiskCacheRecord) {
+    fn write_disk_cache(&self, record: &DiskCacheRecord, now: f64) {
         let Ok(bytes) = serde_json::to_vec(record) else {
             return;
         };
-        if bytes.len() <= MAX_CACHE_BYTES {
-            if paths::write_atomic(&self.cache_path(), &bytes).is_err() {
-                crate::qlog!(Warn, "auth.zai", "Couldn't save ZCode usage cache.");
-            }
+        if bytes.len() > MAX_CACHE_BYTES {
+            return;
+        }
+        let deadline = {
+            let guard = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+            guard
+                .last_disk_write
+                .map(|last| last + DISK_CACHE_WRITE_INTERVAL_SECONDS)
+        };
+        if deadline.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        if paths::write_atomic(&self.cache_path(), &bytes).is_err() {
+            crate::qlog!(Warn, "auth.zai", "Couldn't save ZCode usage cache.");
+            return;
+        }
+        let mut guard = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+        guard.last_disk_write = Some(now);
+        #[cfg(test)]
+        {
+            guard.disk_writes += 1;
         }
     }
 }

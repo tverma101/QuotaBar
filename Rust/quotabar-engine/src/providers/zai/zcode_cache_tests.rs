@@ -152,6 +152,10 @@ fn reads(scanner: &ZCodeUsageScanner) -> (usize, usize) {
     scanner.cache.lock().unwrap().reads
 }
 
+fn disk_writes(scanner: &ZCodeUsageScanner) -> usize {
+    scanner.cache.lock().unwrap().disk_writes
+}
+
 #[test]
 fn settled_sources_hit_memory_and_restart_caches() {
     let dir = tempfile::tempdir().unwrap();
@@ -167,6 +171,51 @@ fn settled_sources_hit_memory_and_restart_caches() {
     assert_eq!(reads(&restarted), (0, 0), "must actually hit disk");
     assert_eq!(usage(&restarted), first);
     assert_eq!(reads(&restarted), (0, 0), "disk hydration must warm memory");
+}
+
+#[test]
+fn unchanged_scans_do_not_write_and_frequent_changes_coalesce_disk_cache_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let scanner = ready_fixture(dir.path());
+    settle();
+    let run = |scanner: &ZCodeUsageScanner, now| {
+        scanner
+            .usage(Some(now), &ModelPricing::default())
+            .unwrap()
+            .unwrap()
+    };
+    let first = run(&scanner, NOW);
+    assert_eq!(disk_writes(&scanner), 1);
+    assert_eq!(run(&scanner, NOW + 10.0), first);
+    assert_eq!(disk_writes(&scanner), 1, "memory hit must not write");
+    let restarted = self::scanner(dir.path());
+    assert_eq!(run(&restarted, NOW + 10.0), first);
+    assert_eq!(disk_writes(&restarted), 0, "disk hydration must not write");
+
+    crate::sqlite::execute(
+        &scanner.sqlite_path,
+        "UPDATE model_usage SET input_tokens=900;",
+    )
+    .unwrap();
+    settle();
+    assert_eq!(run(&scanner, NOW + 20.0).total_tokens, Some(920.0));
+    assert_eq!(
+        disk_writes(&scanner),
+        1,
+        "frequent source changes must stay in memory until the interval passes"
+    );
+
+    crate::sqlite::execute(
+        &scanner.sqlite_path,
+        "UPDATE model_usage SET input_tokens=950;",
+    )
+    .unwrap();
+    settle();
+    assert_eq!(run(&scanner, NOW + 400.0).total_tokens, Some(970.0));
+    assert_eq!(disk_writes(&scanner), 2);
+    let restarted = self::scanner(dir.path());
+    assert_eq!(run(&restarted, NOW + 400.0).total_tokens, Some(970.0));
+    assert_eq!(reads(&restarted), (0, 0), "coalesced cache must hydrate");
 }
 
 #[test]

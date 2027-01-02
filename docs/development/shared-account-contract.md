@@ -98,10 +98,12 @@ explicit. Process-isolated rollout tests drive the real global engine and HTTP c
 local proxy that rejects CONNECT, then restart without the selection to prove routing returns to
 the retained plugin while the same saved accounts remain; no live provider request is made. The
 production rollout case has empty ZCode sources, so engine history payload emission is covered by
-the synthetic dispatch tests. Full history fixture parity and live TLS and remote proxy
-qualification still gate default cutover. The deferred history adapter carries daily totals and
-coverage flags; model detail and input/output preservation still need qualification before default
-cutover treats Z.ai history persistence as qualified.
+the synthetic dispatch tests. The bundled Windows plugin's ZCode local history and entitlement
+adapter now uses the shared engine scanner and preserves the plugin JSON shape (`daily`, `plan`,
+`damagedRows`, `entitlement`, including the public entitlement projection). Full history fixture
+parity and live TLS and remote proxy qualification still gate default cutover. Model detail and
+input/output preservation still need qualification before default cutover treats Z.ai history
+persistence as qualified.
 
 ## Windows result acceptance
 

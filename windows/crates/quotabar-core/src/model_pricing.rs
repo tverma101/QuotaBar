@@ -91,6 +91,11 @@ impl ModelPricing {
         }
     }
 
+    /// Shared catalogue snapshot for adapters that call engine scanners directly.
+    pub(crate) fn engine_snapshot(&self) -> Arc<EngineModelPricing> {
+        self.current_snapshot()
+    }
+
     pub fn can_price(&self, model: &str) -> bool {
         self.resolve(model).is_some()
     }
