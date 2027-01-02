@@ -99,6 +99,10 @@ jobs:
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
 
+      - name: Lint Frontend
+        timeout-minutes: 5
+        run: bun run lint
+
       - name: Test Frontend and Providers
         timeout-minutes: 5
         run: bun run test

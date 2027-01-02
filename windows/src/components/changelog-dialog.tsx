@@ -200,8 +200,8 @@ function ChangelogDialogContent({ currentVersion, onBack, onClose, onRetry }: Ch
     return () => document.removeEventListener("keydown", handleKeyDown)
   }, [onClose])
 
-  const currentRelease = releases.find(r => 
-    r.tag_name === currentVersion || 
+  const currentRelease = releases.find(r =>
+    r.tag_name === currentVersion ||
     r.tag_name === `v${currentVersion}` ||
     r.name === currentVersion ||
     r.name === `v${currentVersion}`
@@ -261,7 +261,7 @@ function ChangelogDialogContent({ currentVersion, onBack, onClose, onRetry }: Ch
                   GitHub <ExternalLinkIcon className="w-3 h-3" />
                 </button>
               </div>
-              
+
               <div className="bg-muted/10 rounded-lg p-1">
                 <SimpleMarkdown content={currentRelease.body ?? ""} />
               </div>
@@ -270,7 +270,7 @@ function ChangelogDialogContent({ currentVersion, onBack, onClose, onRetry }: Ch
                 <div className="mt-8 pt-6 border-t border-dashed">
                   <p className="text-[10px] text-muted-foreground text-center">
                     Looking for older versions? Check the{" "}
-                    <button 
+                    <button
                       onClick={() => openUrl(`${FORK_REPO_URL}/releases`).catch(console.error)}
                       className="text-[#58a6ff] hover:underline"
                     >
@@ -284,7 +284,7 @@ function ChangelogDialogContent({ currentVersion, onBack, onClose, onRetry }: Ch
             <div className="h-full flex flex-col items-center justify-center text-center p-4 opacity-60">
               <span className="text-sm font-medium mb-1">No specific notes for v{currentVersion}</span>
               <span className="text-xs mb-4">This version might be a pre-release or local build.</span>
-              <button 
+              <button
                 onClick={() => openUrl(`${FORK_REPO_URL}/releases`).catch(console.error)}
                 className="text-xs text-[#58a6ff] hover:underline"
               >

@@ -23,6 +23,7 @@
     "tauri:dev:win": "cross-env RUST_LOG=info,ignore=warn,globset=warn,tauri_cli=warn npx --no tauri dev",
     "tauri:build": "tauri build",
     "preview": "vite preview",
+    "lint": "biome lint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage.enabled",
@@ -55,6 +56,7 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@tailwindcss/vite": "^4.1.18",
     "@tauri-apps/cli": "^2.10.0",
     "@testing-library/dom": "^10.4.0",
