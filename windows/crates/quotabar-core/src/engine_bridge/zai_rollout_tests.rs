@@ -64,24 +64,28 @@ impl Host for IsolatedHost {
         self.inner.log_level()
     }
 
-    fn secure_read(&self, request: &SecureReadRequest) -> SecureReadOutcome {
-        self.inner.secure_read(request)
+    fn secure_read(&self, _request: &SecureReadRequest) -> SecureReadOutcome {
+        SecureReadOutcome::NotFound
     }
 
-    fn secure_write(&self, request: &SecureWriteRequest) -> SecureWriteOutcome {
-        self.inner.secure_write(request)
+    fn secure_write(&self, _request: &SecureWriteRequest) -> SecureWriteOutcome {
+        SecureWriteOutcome::Failed {
+            message: "isolated test host has no credential store".into(),
+        }
     }
 
-    fn secure_delete(&self, request: &SecureDeleteRequest) -> SecureDeleteOutcome {
-        self.inner.secure_delete(request)
+    fn secure_delete(&self, _request: &SecureDeleteRequest) -> SecureDeleteOutcome {
+        SecureDeleteOutcome::Failed {
+            message: "isolated test host has no credential store".into(),
+        }
     }
 
-    fn secure_exists(&self, service: &str) -> Option<bool> {
-        self.inner.secure_exists(service)
+    fn secure_exists(&self, _service: &str) -> Option<bool> {
+        Some(false)
     }
 
-    fn env_var(&self, name: &str) -> Option<String> {
-        self.inner.env_var(name)
+    fn env_var(&self, _name: &str) -> Option<String> {
+        None
     }
 
     fn roaming_app_data(&self) -> Option<PathBuf> {
