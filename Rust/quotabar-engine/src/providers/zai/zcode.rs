@@ -8,6 +8,7 @@ use crate::paths;
 use crate::pricing::ModelPricing;
 use crate::sqlite::{source_signature, SourceSignature, SqliteError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use source::{CalendarKey, LevelDbSignature};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -19,10 +20,13 @@ mod cache_tests;
 mod history;
 #[path = "zcode_source.rs"]
 pub mod source;
+#[cfg(test)]
+#[path = "zcode_sql_tests.rs"]
+mod sql_tests;
 
 pub const DEFAULT_SQLITE_PATH: &str = "~/.zcode/cli/db/db.sqlite";
 pub const UNREADABLE_HISTORY_WARNING: &str = "Couldn't read ZCode token usage.";
-const CACHE_SCHEMA: i32 = 2;
+const CACHE_SCHEMA: i32 = 3;
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +38,8 @@ pub struct ZCodeUsageResult {
     pub weekend_build: Option<ZCodeAllowance>,
     pub damaged_rows: usize,
     pub sqlite_read_failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entitlement: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,6 +260,9 @@ impl ZCodeUsageScanner {
             }
             return Ok(None);
         }
+        let public_entitlement = entitlement
+            .as_ref()
+            .and_then(|e| e.public_entitlement.clone());
         Ok(Some(ZCodeUsageResult {
             total_tokens: sqlite_part.total_tokens,
             plan_name: sqlite_part
@@ -263,6 +272,7 @@ impl ZCodeUsageScanner {
             weekend_build: entitlement.and_then(|e| e.weekend_build),
             damaged_rows: sqlite_part.damaged_rows,
             sqlite_read_failure: sqlite_part.sqlite_error,
+            entitlement: public_entitlement,
         }))
     }
 

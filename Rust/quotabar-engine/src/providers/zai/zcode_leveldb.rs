@@ -8,7 +8,7 @@ use super::mapper::MAXIMUM_RESET_HORIZON_SECS;
 use crate::parse;
 use crate::time::parse_iso8601;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
@@ -35,6 +35,8 @@ pub struct ZCodeAllowance {
 pub struct ZCodeEntitlementSnapshot {
     pub plan_name: Option<String>,
     pub weekend_build: Option<ZCodeAllowance>,
+    #[serde(default)]
+    pub public_entitlement: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,7 +156,8 @@ fn entitlement_from_root(
     root: &Map<String, Value>,
     now: Option<f64>,
 ) -> Option<ZCodeEntitlementSnapshot> {
-    let snapshot = root.get("snapshot")?.as_object()?;
+    let snapshot_value = root.get("snapshot")?;
+    let snapshot = snapshot_value.as_object()?;
     let plan_name = snapshot
         .get("quota")
         .and_then(Value::as_object)
@@ -345,6 +348,67 @@ fn entitlement_from_root(
     Some(ZCodeEntitlementSnapshot {
         plan_name,
         weekend_build: selected,
+        public_entitlement: Some(public_entitlement(snapshot_value)),
+    })
+}
+
+fn public_entitlement(snapshot: &Value) -> Value {
+    let pick = |value: &Value, fields: &[&str]| -> Value {
+        Value::Object(
+            fields
+                .iter()
+                .filter_map(|field| {
+                    value
+                        .get(field)
+                        .filter(|value| value.is_string() || value.is_number())
+                        .map(|value| ((*field).to_string(), value.clone()))
+                })
+                .collect(),
+        )
+    };
+    let rows = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let quota = &snapshot["quota"];
+    let limits: Vec<_> = rows(&quota["limits"])
+        .iter()
+        .map(|limit| {
+            pick(
+                limit,
+                &[
+                    "planId",
+                    "period",
+                    "unit",
+                    "usage",
+                    "remaining",
+                    "nextResetTime",
+                ],
+            )
+        })
+        .collect();
+    let details: Vec<_> = rows(&snapshot["subscription"]["details"])
+        .iter()
+        .map(|detail| {
+            let mut output = pick(
+                detail,
+                &[
+                    "productId",
+                    "productName",
+                    "billingCycle",
+                    "expireTime",
+                    "beginTime",
+                ],
+            );
+            output["entitlements"] = Value::Array(
+                rows(&detail["entitlements"])
+                    .iter()
+                    .map(|entry| pick(entry, &["effectiveTime"]))
+                    .collect(),
+            );
+            output
+        })
+        .collect();
+    json!({
+        "quota": { "level": quota["level"].as_str(), "limits": limits },
+        "subscription": { "details": details }
     })
 }
 

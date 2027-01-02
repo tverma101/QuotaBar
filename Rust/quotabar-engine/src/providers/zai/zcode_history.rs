@@ -7,6 +7,10 @@ use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::sqlite::{query_value, SqliteError};
 use std::path::Path;
 
+const VALID_COUNTS: &str = "typeof(input_tokens) = 'integer' AND typeof(output_tokens) = 'integer' AND input_tokens >= 0 AND output_tokens >= 0";
+/// Numeric epoch-ms timestamps SQLite `date()` can represent (through 9999-12-31T23:59:59Z).
+const VALID_START: &str = "typeof(started_at) IN ('integer','real') AND started_at >= 0 AND started_at <= 253402300799999";
+
 pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePart {
     let mut part = SqlitePart {
         total_tokens: None,
@@ -17,15 +21,31 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
     };
 
     {
-        let totals_sql = "\
-                SELECT (SELECT CAST(COALESCE(SUM(CASE WHEN typeof(input_tokens) != 'integer' \
-                        OR typeof(output_tokens) != 'integer' OR input_tokens < 0 OR output_tokens < 0 \
-                        THEN 0 ELSE CAST(input_tokens AS REAL) + CAST(output_tokens AS REAL) END), 0) AS TEXT) \
-                    FROM model_usage) || '|' || \
-                    CAST((SELECT COUNT(*) FROM model_usage WHERE typeof(input_tokens) != 'integer' \
-                        OR typeof(output_tokens) != 'integer' OR input_tokens < 0 OR output_tokens < 0) AS TEXT) \
-                    || '|' || COALESCE((SELECT provider_id FROM model_usage WHERE provider_id LIKE 'account:zai%' ORDER BY started_at DESC LIMIT 1), '');";
-        match query_value(path, totals_sql) {
+        let columns = query_value(
+            path,
+            "SELECT group_concat(name) FROM pragma_table_info('model_usage')",
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        let has_column = |name: &str| columns.split(',').any(|column| column == name);
+        let plan_expr = if has_column("provider_id") {
+            format!(
+                "COALESCE((SELECT provider_id FROM model_usage \
+                 WHERE provider_id LIKE 'account:zai%' AND {VALID_START} \
+                 ORDER BY started_at DESC LIMIT 1), '')"
+            )
+        } else {
+            "''".to_string()
+        };
+        let totals_sql = format!(
+            "SELECT (SELECT CAST(COALESCE(SUM(CASE WHEN {VALID_COUNTS} AND {VALID_START} \
+                    THEN CAST(input_tokens AS REAL) + CAST(output_tokens AS REAL) ELSE 0 END), 0) AS TEXT) \
+                FROM model_usage) || '|' || \
+                CAST((SELECT COUNT(*) FROM model_usage WHERE NOT ({VALID_COUNTS} AND {VALID_START})) AS TEXT) \
+                || '|' || {plan_expr};"
+        );
+        match query_value(path, &totals_sql) {
             Ok(Some(raw)) => {
                 let parts: Vec<&str> = raw.split('|').collect();
                 if parts.len() < 2 {
@@ -43,7 +63,7 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
                                 part.plan_name = Some("Coding Plan".into());
                             }
                         }
-                        match read_daily_series(path, pricing) {
+                        match read_daily_series(path, pricing, &columns) {
                             Ok(scan) => part.log_scan = scan,
                             Err(error) => part.sqlite_error = Some(error.to_string()),
                         }
@@ -53,13 +73,13 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
                 } else if !parts[0].is_empty() {
                     part.sqlite_error = Some(UNREADABLE_HISTORY_WARNING.into());
                 } else {
-                    match read_daily_series(path, pricing) {
+                    match read_daily_series(path, pricing, &columns) {
                         Ok(scan) => part.log_scan = scan,
                         Err(error) => part.sqlite_error = Some(error.to_string()),
                     }
                 }
             }
-            Ok(None) => match read_daily_series(path, pricing) {
+            Ok(None) => match read_daily_series(path, pricing, &columns) {
                 Ok(scan) => part.log_scan = scan,
                 Err(error) => part.sqlite_error = Some(error.to_string()),
             },
@@ -82,29 +102,53 @@ pub(super) fn read_sqlite_part(path: &Path, pricing: &ModelPricing) -> SqlitePar
 fn read_daily_series(
     sqlite_path: &Path,
     pricing: &ModelPricing,
+    columns: &str,
 ) -> Result<Option<LogUsageScan>, SqliteError> {
-    read_daily_series_with(pricing, |sql| {
+    read_daily_series_with_columns(pricing, Some(columns), |sql| {
         crate::sqlite::query_text(sqlite_path, sql, true)
     })
 }
 
+#[cfg(test)]
 fn read_daily_series_with(
     pricing: &ModelPricing,
     query: impl Fn(&str) -> Result<Option<String>, SqliteError>,
 ) -> Result<Option<LogUsageScan>, SqliteError> {
-    let daily_sql = "\
-        SELECT date(started_at / 1000, 'unixepoch', 'localtime') || '|' || \
-               COALESCE(model_id, '') || '|' || \
-               CAST(SUM(input_tokens) AS TEXT) || '|' || \
-               CAST(SUM(output_tokens) AS TEXT) || '|' || \
-               CAST(SUM(cache_read_input_tokens) AS TEXT) || '|' || \
-               CAST(SUM(cache_creation_input_tokens) AS TEXT) \
+    read_daily_series_with_columns(pricing, None, query)
+}
+
+fn read_daily_series_with_columns(
+    pricing: &ModelPricing,
+    columns: Option<&str>,
+    query: impl Fn(&str) -> Result<Option<String>, SqliteError>,
+) -> Result<Option<LogUsageScan>, SqliteError> {
+    let has =
+        |name: &str| columns.is_none_or(|columns| columns.split(',').any(|column| column == name));
+    let model = if has("model_id") {
+        "CASE WHEN typeof(model_id) = 'text' THEN model_id ELSE '' END"
+    } else {
+        "''"
+    };
+    let cache_sum = |column: &str| {
+        if !has(column) {
+            return "0".to_string();
+        }
+        format!(
+            "CAST(TOTAL(CASE WHEN typeof({column}) IN ('integer','real') AND {column} > 0 \
+             THEN CAST({column} AS INTEGER) ELSE 0 END) AS INTEGER)"
+        )
+    };
+    let daily_sql = format!(
+        "SELECT date(started_at / 1000, 'unixepoch', 'localtime') AS day, {model}, \
+               CAST(TOTAL(input_tokens) AS INTEGER), CAST(TOTAL(output_tokens) AS INTEGER), {}, {} \
         FROM model_usage \
-        WHERE typeof(input_tokens) = 'integer' AND typeof(output_tokens) = 'integer' \
-            AND input_tokens >= 0 AND output_tokens >= 0 \
-        GROUP BY date(started_at / 1000, 'unixepoch', 'localtime'), model_id \
-        ORDER BY date(started_at / 1000, 'unixepoch', 'localtime') DESC;";
-    let detailed = match query(daily_sql) {
+        WHERE {VALID_COUNTS} AND {VALID_START} AND day IS NOT NULL \
+        GROUP BY day, {model} \
+        ORDER BY day DESC;",
+        cache_sum("cache_read_input_tokens"),
+        cache_sum("cache_creation_input_tokens")
+    );
+    let detailed = match query(&daily_sql) {
         Ok(None) => return Ok(None),
         Ok(Some(raw)) => Some(raw),
         Err(SqliteError::Unreadable(message))
@@ -182,14 +226,15 @@ fn read_daily_series_with(
         return Ok(None);
     }
 
-    let fallback_sql = "\
-        SELECT date(started_at / 1000, 'unixepoch', 'localtime') || ':' || CAST(SUM(input_tokens + output_tokens) AS TEXT) \
+    let day = "date(started_at / 1000, 'unixepoch', 'localtime')";
+    let fallback_sql = format!(
+        "SELECT {day} || ':' || CAST(TOTAL(input_tokens + output_tokens) AS INTEGER) \
         FROM model_usage \
-        WHERE typeof(input_tokens) = 'integer' AND typeof(output_tokens) = 'integer' \
-            AND input_tokens >= 0 AND output_tokens >= 0 \
-        GROUP BY date(started_at / 1000, 'unixepoch', 'localtime') \
-        ORDER BY date(started_at / 1000, 'unixepoch', 'localtime') DESC;";
-    if let Some(raw) = query(fallback_sql)? {
+        WHERE {VALID_COUNTS} AND {VALID_START} AND {day} IS NOT NULL \
+        GROUP BY {day} \
+        ORDER BY {day} DESC;"
+    );
+    if let Some(raw) = query(&fallback_sql)? {
         let mut entries = Vec::new();
         for line in raw.lines() {
             let Some((day, tok_str)) = line.split_once(':') else {

@@ -158,6 +158,10 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
   sources through the batch path; the Swift scanner survives as a test oracle.
 - Muse and pi local scanners are engine modules: pi folds into the Claude and Codex histories, and
   Muse folds into OpenCode's gateway history. Neither has a standalone provider wrapper.
+- The Windows Z.ai plugin's ZCode local history and entitlement scan is a thin adapter over the
+  engine `providers/zai/zcode` scanner. It preserves the plugin JSON shape (`daily`, `plan`,
+  `damagedRows`, `entitlement`) while using the shared SQLite queries, LevelDB parsing, pricing,
+  source signatures and persistent scan cache.
 - The cancellable `generationSpeedScan` method folds local TPS samples by provider, model, and period.
   Swift supplies the local-calendar boundaries. Sources are read on parallel threads, and
   Antigravity's conversation databases are read on up to six worker threads, so a cold scan waits

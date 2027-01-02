@@ -316,7 +316,8 @@ impl ProviderRuntime for ZAIProvider {
             || usage.weekend_build.is_some()
             || usage.log_scan.is_some()
             || usage.damaged_rows > 0
-            || usage.plan_name.is_some();
+            || usage.plan_name.is_some()
+            || usage.entitlement.is_some();
         if !has_content {
             return quota;
         }
