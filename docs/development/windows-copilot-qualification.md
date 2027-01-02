@@ -1,6 +1,10 @@
 # Windows Copilot engine qualification
 
-Qualification date: 2027-01-02. Commit: `e9e23d2a453886ce542385a7b94ec1895cd54a34`.
+Qualification date: 2027-01-02. Base commit: `e9e23d2a453886ce542385a7b94ec1895cd54a34`.
+The CLI runs used that base. The saved-account live test used that base plus the
+`copilot_live_tests` module added by this PR; after test-input hardening, the direct live case and
+the full release `quotabar-core` suite also passed at commit
+`48358c582920731cbb0fb788268dd2bb115c9baa` on the same VM.
 
 This note records live TLS and remote proxy results for the Windows/CLI Copilot engine preview.
 The preview stays explicit opt-in (`QUOTABAR_ENGINE_PROVIDERS=copilot`); the bundled plugin stays
@@ -10,8 +14,9 @@ the default and rollback path. No default-selection change was made for this qua
 
 - Windows 11 Pro 10.0.26300 QA VM with private address `10.0.0.5` and no public address. The VM was
   deallocated after the run.
-- Release `quotabar-cli` and release `quotabar-core` test binary built from the commit above on the
-  VM. Each scenario ran in a fresh process because the shared HTTP policy freezes at first use.
+- Release `quotabar-cli` built from the base commit on the VM. The release `quotabar-core` test
+  binary built the same base plus this PR's `copilot_live_tests` module. Each scenario ran in a
+  fresh process because the shared HTTP policy freezes at first use.
 - Synthetic GitHub CLI token in a temporary `GH_CONFIG_DIR\hosts.yml` for the CLI probe and
   `QUOTABAR_LIVE_COPILOT_TOKEN` for the live test. It is not a licensed Copilot credential.
 - Separate Node proxy process bound only to `10.0.0.5`: HTTP CONNECT (port 18080, Basic auth),
@@ -50,6 +55,11 @@ expected proxy events (2 each for HTTP, SOCKS5 and interception), and the test a
 proxy use by itself; proxy routing was verified through the proxy logs and unreachable-proxy case.
 The release CLI exercised the HTTPS proxy scheme separately because trusting the test CA on the
 test host is a setup step.
+
+After the test-input hardening (trimmed token, early expectation validation and broader output
+leak checks), the direct saved-account scenario passed again on the same VM at commit
+`48358c58`. The full release `quotabar-core` library suite also passed there with provider
+overrides unset: 504 passed, 4 ignored.
 
 ## Limits
 
