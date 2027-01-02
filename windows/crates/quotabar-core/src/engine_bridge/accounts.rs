@@ -2,6 +2,7 @@
 
 use crate::provider_accounts::ProviderAccountContext;
 use quotabar_engine::context::{ACCOUNT_SETUP_CHANGED_ERROR, AccountCredentials};
+use quotabar_engine::providers::copilot::auth::SAVED_TOKEN_MISSING_MSG;
 use quotabar_engine::providers::openrouter::auth::MISSING_ACCOUNT_KEY_ERROR;
 
 pub(super) fn credentials(
@@ -19,6 +20,29 @@ pub(super) fn credentials(
         "hermes" => Err(
             "Extra Hermes accounts need a separate Hermes login. QuotaBar reads only this PC's local Hermes history.",
         ),
+        "copilot" => {
+            let token = account
+                .and_then(|account| account.credential.as_ref())
+                .and_then(|credential| {
+                    credential
+                        .access_token
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .or_else(|| {
+                            credential
+                                .session_key
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                        })
+                });
+            match token {
+                Some(token) => Ok(Some(AccountCredentials::CopilotToken(token.to_string()))),
+                None if instance_id == provider_id => Ok(None),
+                None => Err(SAVED_TOKEN_MISSING_MSG),
+            }
+        }
         "openrouter" | "zai" => {
             let key = account
                 .and_then(|account| account.credential.as_ref())
@@ -60,3 +84,7 @@ mod tests;
 #[cfg(test)]
 #[path = "zai_accounts_tests.rs"]
 mod zai_tests;
+
+#[cfg(test)]
+#[path = "copilot_accounts_tests.rs"]
+mod copilot_tests;

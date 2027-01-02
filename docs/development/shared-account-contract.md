@@ -6,8 +6,8 @@ select the card and saved history. Do not reinterpret Windows IDs such as `openr
 engine's identity-checked Claude/Codex `@` card IDs.
 
 Hermes refreshes in the shared Windows engine by default. `QUOTABAR_ENGINE_PROVIDERS` overrides
-the selection: it opts OpenRouter in, and listing a subset (or an empty value) rolls Hermes back to
-its retained plugin. Z.ai remains gated. See the
+the selection: it opts OpenRouter or Copilot in, and listing a subset (or an empty value) rolls
+Hermes back to its retained plugin. Z.ai remains gated. See the
 [rollout and rollback steps](rust-core.md#refreshing-a-windows-provider-in-the-engine).
 
 ## OpenRouter binding
@@ -35,6 +35,39 @@ proxy, then restart without the selection to prove JavaScript rollback against t
 The explicit opt-in accepts the documented [fixture differences](../../fixtures/providers/openrouter/README.md#existing-legacy-differences).
 Live endpoint TLS and remote proxies remain unverified; default cutover and plugin deletion are
 separate work. The mapping is not a new account-store reader.
+
+## Copilot binding
+
+The bridge checks that the supplied account has the requested instance and provider family. A saved
+access token (or the existing session-key alias) becomes a typed, per-refresh
+`AccountCredentials::CopilotToken`. Its debug output is redacted; it is not serialized into
+`RefreshContext.config` or copied into process environment. Renaming the card changes its label,
+not its token. Each alias is trimmed before selection, so a blank access token cannot hide a usable
+session key in an older account store.
+
+A saved token is exclusive, for both base and extra accounts. Invalid, empty or cancelled explicit
+tokens never retry through machine discovery. An extra account without a usable saved token fails
+with a friendly saved-token error. Only the base account without a usable saved token may discover
+Windows editor, GitHub CLI, keychain-cache and plugin state-file credentials in the retained
+plugin's order; rejected candidates are retried and duplicates skipped. The engine does not write
+or clear legacy Copilot caches; the retained plugin keeps those writes and clears until cutover.
+
+Explicit saved tokens report the saved-token-invalid message on 401 and non-rate-limit 403
+responses and a rate-limit error on GitHub's 403 secondary rate limits. Machine discovery reports
+mixed 401/403 rejections as an invalid token and a 403-only rejection as denied access. Org billing
+state is stored per credential fingerprint, so saved accounts never share remembered orgs or
+cooldowns. Copilot has no local daily history; the engine neither reads nor writes one.
+
+Synthetic tests cover saved-token binding, extra-account failures without discovery, two-account
+isolation, cancellation, redaction and acceptance fences. The shared
+[fixture corpus](../../fixtures/providers/copilot/README.md) compares engine facts and Windows
+plugin presentation twice per saved account and records every legacy difference, including count
+rounding, plan labels, org pagination, missing quantities, no-data results, rate-limit handling and
+error wording. Process-isolated tests exercise the real global engine and HTTP client through a
+local rejecting proxy, then restart without the selection to prove JavaScript rollback against the
+same saved accounts. Canonical descriptors and physical icons work independently of runtime plugin
+assets. Live endpoint TLS and remote proxies remain unverified; default cutover and plugin deletion
+are separate work. The mapping is not a new account-store reader.
 
 ## Z.ai binding
 
@@ -96,8 +129,9 @@ engine cutovers.
 
 ## Provider matrix
 
-This table records the behavior that Windows engine refresh must preserve. Hermes, OpenRouter and
-the prepared Z.ai binding have implemented mappings; other rows are requirements for later work.
+This table records the behavior that Windows engine refresh must preserve. Hermes, OpenRouter,
+Copilot and the prepared Z.ai binding have implemented mappings; other rows are requirements for
+later work.
 All saved-account rotations must use the existing expected-credential update operation. A late
 refresh must not recreate a removed account or overwrite a replacement credential.
 
@@ -106,7 +140,7 @@ refresh must not recreate a removed account or overwrite a replacement credentia
 | Antigravity | Local conversation history, plus `agy usage --json` on macOS | Extras are folders the user registered, shown on the one card; no Google credential binding | None | Machine-local base only; retain all public Google gates |
 | Claude | Existing CLI, Keychain, Desktop and environment sources | Saved access/session and optional refresh token; bind account/org identity before history | Saved account store, or the exact local source; Desktop/environment stay read-only | Verified account/org; disable unattributed machine sessions and Pi history for extras |
 | Codex | Registered home first, then saved token, then base discovery | Registered home must match its account; pasted extras must not borrow machine auth | Registered/local home or item, or saved account store | Registered-home ownership and verified identity; no unattributed shared rollouts for pasted extras |
-| Copilot | Selected editor/GitHub account and existing plugin caches | Saved access/session token is exclusive | Source-specific cache only; never clear an injected account key as a machine cache | No local daily history; keep org cache account scoped |
+| Copilot | Selected editor/GitHub account, existing plugin caches and Windows retry discovery | Saved access/session token is exclusive; missing extra fails without discovery | Source-specific cache only (still in the legacy plugin); never clear an injected account key as a machine cache | No local daily history; org cache scoped per credential |
 | Cursor | Selected Stable/Nightly DB; Stable also has CLI Keychain/file discovery | Saved access/session plus refresh token; no borrowing Stable/Nightly login | Saved account store, or exact DB/Keychain source; preserve read-only sources | Token-derived identity; local augmentation base-only and variant roots/caches separate |
 | Devin | Saved key, otherwise CLI TOML/IDE DB | Explicit saved key required | No token rotation | Machine history base-only, including accounting-only scopes |
 | Grok | Saved token, otherwise local auth file | Saved access/refresh token required | Saved account store including expiry, or matching file entry with conflict check | Machine CLI history base-only; plan cache account scoped |

@@ -54,7 +54,7 @@ fn assert_base_history(output: &PluginOutput, payloads: &[String]) {
 #[test]
 #[serial]
 fn saved_aliases_and_warm_machine_history_stay_with_their_selected_accounts() {
-    assert_eq!(PROVIDERS, ["hermes", "openrouter"]);
+    assert_eq!(PROVIDERS, ["hermes", "openrouter", "copilot"]);
     assert!(!serves("zai"));
     let accounts = Accounts::new();
     // Cache admission requires settled filesystem revisions. Establish that state
@@ -114,7 +114,10 @@ fn saved_aliases_and_warm_machine_history_stay_with_their_selected_accounts() {
             if account.instance_id == "zai" {
                 base_scanned = true;
                 assert!(
-                    accounts.path().join("scanner-cache/zcode-usage.json").is_file(),
+                    accounts
+                        .path()
+                        .join("scanner-cache/zcode-usage.json")
+                        .is_file(),
                     "the base cache must be warm before the next extra-account probe"
                 );
             } else if !base_scanned {

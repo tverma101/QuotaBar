@@ -81,7 +81,10 @@ fn saved_zai_keys_are_exclusive_and_only_the_base_card_can_use_machine_history()
         credentials("zai", "zai:work", Some(&wrong)).unwrap_err(),
         ACCOUNT_SETUP_CHANGED_ERROR
     );
-    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes", "openrouter"]);
+    assert_eq!(
+        crate::engine_bridge::PROVIDERS,
+        ["hermes", "openrouter", "copilot"]
+    );
     assert!(!crate::engine_bridge::selects("zai,hermes", "zai"));
 }
 

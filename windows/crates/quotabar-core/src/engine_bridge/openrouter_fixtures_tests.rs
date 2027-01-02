@@ -31,7 +31,7 @@ fn shared_openrouter_fixtures_match_bridge_and_retained_plugin_twice() {
     let plugin = isolated_plugin();
     assert_eq!(
         PROVIDERS,
-        ["hermes", "openrouter"],
+        ["hermes", "openrouter", "copilot"],
         "fixtures must preserve the explicit opt-in allowlist"
     );
     for case in fixtures::cases() {

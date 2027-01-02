@@ -27,9 +27,10 @@ freezes policy. Proxy resolver tests exercise primary precedence and legacy fall
 disabled, malformed and unreadable primary configuration.
 
 The tests use synthetic credentials and local listeners. They do not qualify live provider
-endpoints, remote proxy connectivity or TLS certificates. OpenRouter also has a process-isolated
-runtime test using the production global engine and real HTTP client against a local proxy that
-rejects CONNECT. It verifies failure routing, saved-account retention and restart rollback without
-opening TLS or contacting OpenRouter. Hermes refreshes in the shared engine by default on Windows,
-OpenRouter supports explicit engine opt-in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the selection;
-other providers still use their plugins by default.
+endpoints, remote proxy connectivity or TLS certificates. OpenRouter and Copilot also have
+process-isolated runtime tests using the production global engine and real HTTP client against a
+local proxy that rejects CONNECT. They verify failure routing, saved-account retention and restart
+rollback without opening TLS or contacting the provider. Hermes refreshes in the shared engine by
+default on Windows, OpenRouter and Copilot support explicit engine opt-in, and
+`QUOTABAR_ENGINE_PROVIDERS` overrides the selection; other providers still use their plugins by
+default.

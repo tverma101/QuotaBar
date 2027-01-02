@@ -115,7 +115,10 @@ fn mismatched_account_context_is_rejected_before_refresh() {
 fn hermes_still_rejects_extras_and_openrouter_requires_explicit_opt_in() {
     assert!(credentials("hermes", "hermes", None).unwrap().is_none());
     assert!(credentials("hermes", "hermes:work", None).is_err());
-    assert_eq!(crate::engine_bridge::PROVIDERS, ["hermes", "openrouter"]);
+    assert_eq!(
+        crate::engine_bridge::PROVIDERS,
+        ["hermes", "openrouter", "copilot"]
+    );
     assert!(crate::engine_bridge::selects(
         "openrouter,hermes",
         "openrouter"

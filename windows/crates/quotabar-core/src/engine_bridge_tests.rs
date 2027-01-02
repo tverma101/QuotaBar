@@ -27,12 +27,16 @@ fn default_and_explicit_selection_choose_engine_providers() {
     assert!(!selects("cursor", "cursor"));
     assert!(serves_setting(None, "hermes"));
     assert!(!serves_setting(None, "openrouter"));
+    assert!(!serves_setting(None, "copilot"));
     assert!(!serves_setting(None, "zai"));
     assert!(serves_setting(Some("openrouter"), "openrouter"));
     assert!(!serves_setting(Some("openrouter"), "hermes"));
     assert!(!serves_setting(Some(""), "hermes"));
     assert!(serves_setting(Some("hermes,openrouter"), "hermes"));
     assert!(serves_setting(Some("hermes,openrouter"), "openrouter"));
+    assert!(serves_setting(Some("copilot"), "copilot"));
+    assert!(!serves_setting(Some("copilot"), "hermes"));
+    assert!(selects("hermes,openrouter,copilot", "copilot"));
     assert!(!serves_setting(Some("zai"), "zai"));
     for id in PROVIDERS {
         assert!(Engine::global().provider(id).is_some(), "{id}");
@@ -278,8 +282,16 @@ fn a_cancelled_refresh_returns_no_partial_result() {
 #[test]
 fn a_refresh_that_runs_out_of_time_says_so() {
     let usage = std::rc::Rc::new(std::cell::RefCell::new(
-        crate::plugin_engine::host_api::DeferredUsageBuffer::default()));
-    let output = probe(&hermes(), "hermes", "Hermes", None, Duration::ZERO, Some(usage.clone()));
+        crate::plugin_engine::host_api::DeferredUsageBuffer::default(),
+    ));
+    let output = probe(
+        &hermes(),
+        "hermes",
+        "Hermes",
+        None,
+        Duration::ZERO,
+        Some(usage.clone()),
+    );
     assert_eq!(
         crate::limits_export::probe_error_message(&output),
         Some("probe timed out after 0s")

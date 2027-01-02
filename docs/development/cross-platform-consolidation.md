@@ -10,7 +10,7 @@ its React frontend consumes the canonical `customization_catalog.json` and runs 
 mirrors verified against the cross-platform golden fixtures in `fixtures/customization/cases/`. Its
 QuickJS provider runtime and other scanners remain platform-owned. Hermes uses the
 [engine's refresh](rust-core.md#refreshing-a-windows-provider-in-the-engine) by default on Windows,
-OpenRouter can explicitly opt in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the selection for rollback.
+OpenRouter and Copilot can explicitly opt in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the selection for rollback.
 
 - **macOS shell:** SwiftUI/AppKit, `NSStatusItem`/custom `NSPanel`, Keychain, Apple notifications, iCloud, Sparkle later.
 - **Windows shell:** Tauri/React/WebView2, Win32 tray/window behavior, Windows credential mechanisms, Tauri updater.

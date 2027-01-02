@@ -20,7 +20,7 @@ fn cli_inventory_and_read_preserve_install_fallbacks_and_lazy_metadata() {
         }
     }
     let _cleanup = Cleanup(root.clone());
-    for (index, selection) in [Some(""), None, Some("hermes,openrouter,zai")]
+    for (index, selection) in [Some(""), None, Some("hermes,openrouter,copilot,zai")]
         .into_iter()
         .enumerate()
     {
@@ -119,17 +119,19 @@ fn isolated_metadata_cases() {
         &inventory.app_data,
         inventory.resource_dir.as_deref(),
     );
-    for id in ["hermes", "codex", "claude", "openrouter"] {
+    for id in ["hermes", "codex", "claude", "openrouter", "copilot"] {
         assert!(
             plugins.iter().any(|plugin| plugin.manifest.id == id),
             "missing {id}"
         );
-        assert!(inventory
-            .app_data
-            .join("plugins")
-            .join(id)
-            .join("plugin.json")
-            .is_file());
+        assert!(
+            inventory
+                .app_data
+                .join("plugins")
+                .join(id)
+                .join("plugin.json")
+                .is_file()
+        );
     }
     // The read path has a separate fallback, which must also install the full inventory.
     let read = paths(root, "read");
@@ -139,10 +141,11 @@ fn isolated_metadata_cases() {
         0
     );
     assert!(read.app_data.join("plugins/codex/plugin.json").is_file());
-    assert!(read
-        .app_data
-        .join("plugins/openrouter/plugin.json")
-        .is_file());
+    assert!(
+        read.app_data
+            .join("plugins/openrouter/plugin.json")
+            .is_file()
+    );
 
     // Keep an unrelated disk entry to bypass the empty-install fallback, then remove Hermes.
     let descriptor = read.app_data.join("plugins/hermes");
@@ -218,7 +221,7 @@ fn isolated_metadata_cases() {
     unsafe { std::env::set_var("QUOTABAR_PLUGINS_DIR", &dev) };
     let custom =
         super::embedded_plugins::load_inventory(&read.app_data, read.resource_dir.as_deref());
-    assert_eq!(custom.len(), 2);
+    assert_eq!(custom.len(), 3);
     let hermes = custom
         .iter()
         .find(|plugin| plugin.manifest.id == "hermes")
@@ -232,6 +235,13 @@ fn isolated_metadata_cases() {
     assert_eq!(openrouter.manifest.name, "OpenRouter");
     assert!(openrouter.entry_script.is_empty());
     assert!(openrouter.icon_file_path.is_file());
+    let copilot = custom
+        .iter()
+        .find(|plugin| plugin.manifest.id == "copilot")
+        .unwrap();
+    assert_eq!(copilot.manifest.name, "Copilot");
+    assert!(copilot.entry_script.is_empty());
+    assert!(copilot.icon_file_path.is_file());
     let discovered = quotabar_core::plugin_engine::discover_plugin_dirs(
         &read.app_data,
         read.resource_dir.as_deref(),
@@ -245,6 +255,7 @@ fn isolated_metadata_cases() {
         0
     );
     assert!(quotabar_core::engine_bridge::serves("openrouter"));
+    assert!(quotabar_core::engine_bridge::serves("copilot"));
     assert!(!quotabar_core::engine_bridge::serves("zai"));
     println!("metadata cases completed");
 }
