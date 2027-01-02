@@ -117,7 +117,7 @@ fn hermes_still_rejects_extras_and_openrouter_requires_explicit_opt_in() {
     assert!(credentials("hermes", "hermes:work", None).is_err());
     assert_eq!(
         crate::engine_bridge::PROVIDERS,
-        ["hermes", "openrouter", "copilot"]
+        ["hermes", "openrouter", "copilot", "zai"]
     );
     assert!(crate::engine_bridge::selects(
         "openrouter,hermes",

@@ -6,10 +6,10 @@ through the host: a process value wins over a supported directory setting saved 
 Secrets are not read from persisted environment settings.
 
 This matrix records the shared engine and the existing Windows implementation. It is a migration
-checklist; Hermes refreshes in the shared engine by default on Windows, OpenRouter and Copilot can
-explicitly opt in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the selection for rollback. Other providers keep
-their existing Windows implementations until their credential, history, and fixture work is
-complete.
+checklist; Hermes refreshes in the shared engine by default on Windows, OpenRouter, Copilot and Z.ai
+can explicitly opt in, and `QUOTABAR_ENGINE_PROVIDERS` overrides the selection for rollback. Other
+providers keep their existing Windows implementations until their credential, history, and fixture
+work is complete.
 
 ## Root names
 
@@ -40,7 +40,7 @@ this primary root.
 | Hermes | HERMES_HOME/state.db, otherwise Home/.hermes/state.db. | Shared discovery matches: explicit HERMES_HOME, then existing LOCALAPPDATA/hermes/state.db (Home/AppData/Local if unset), then Home/.hermes/state.db. A missing explicit override stays missing. |
 | OpenCode | OPENCODE_DATA_DIR, XDG_DATA_HOME/opencode, or Home/.local/share/opencode for the primary auth/history folder. | Shared provider history uses the existing Windows locator, including Local/opencode fallback, QUOTABAR_OPENCODE_HISTORY_DIRS, and OPENCODE_DB. Explicit data or XDG roots suppress the default fallbacks. History-only roots never supply credentials. |
 | OpenRouter | Home/.config/quotabar/openrouter.json, legacy openusage/openrouter.json, openrouter/key.json; then OPENROUTER_API_KEY/OPENROUTER_KEY. | Shared discovery now checks each filename through App Support search, then its original Unix path, before the next filename. |
-| Z.ai | The OpenRouter config order with zai.json and zai/key.json; then ZAI_API_KEY/GLM_API_KEY. ZCode CLI SQLite stays under Home/.zcode; entitlement LevelDB uses the platform support root. | Shared API-key discovery now uses the same per-filename search as OpenRouter. ZCode's primary LevelDB root uses the Roaming known folder; home SQLite stays unchanged. |
+| Z.ai | The OpenRouter config order with zai.json and zai/key.json; then ZAI_API_KEY/GLM_API_KEY. ZCode CLI SQLite stays under Home/.zcode; entitlement LevelDB uses the platform support root. | Shared API-key discovery now uses the same per-filename search as OpenRouter. ZCode's primary LevelDB root uses the Roaming known folder; home SQLite stays unchanged. Z.ai supports explicit engine opt-in; the bundled plugin remains the default. |
 
 ## Configuration precedence and writes
 
@@ -97,7 +97,7 @@ before acceptance also rejects it. Debug output omits tokens, credential fingerp
 
 This prepares credential discovery only. Saved-account binding, identity-safe history publication
 and complete provider fixtures still block Cursor cutover. The shared engine currently serves Hermes
-by default and OpenRouter and Copilot on explicit opt-in.
+by default and OpenRouter, Copilot and Z.ai on explicit opt-in.
 
 Path tests use temporary homes and fake redirected known folders. They run Windows search branches
 on macOS and Linux as well as Windows, including conflicting editor/config files, missing explicit

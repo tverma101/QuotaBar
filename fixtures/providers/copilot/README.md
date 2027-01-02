@@ -10,7 +10,7 @@ Copilot JavaScript plugin in QuickJS through its ordinary account runtime and mo
 paths replay every case twice for each of two synthetic saved tokens. The plugin uses base and extra
 account IDs and a saved token; local credential discovery is disabled. No live probe runs both
 implementations. The fixtures do not change provider selection. Hermes refreshes in the shared
-engine by default on Windows; OpenRouter and Copilot support explicit engine opt-in, and
+engine by default on Windows; OpenRouter, Copilot and Z.ai support explicit engine opt-in, and
 `QUOTABAR_ENGINE_PROVIDERS` overrides the selection for rollback.
 
 Windows core tests also send every case twice through saved base and extra accounts, runtime

@@ -65,6 +65,24 @@ catalogue, and the local time zone stay unchanged. Build grants are cached separ
 individual LevelDB files. Recently changed files and incomplete reads are scanned again on the next
 refresh. Restarting the app preserves those checks and rechecks grant start and expiry times.
 
+## Windows Shared Engine Preview
+
+Windows and the Rust CLI still use the bundled Z.ai plugin by default; Hermes is the only provider
+that uses the shared engine without a setting. To opt into the same Z.ai provider engine used by
+macOS, set `QUOTABAR_ENGINE_PROVIDERS=zai` before starting the app or CLI. That explicit list
+replaces the default selection, so Hermes returns to its plugin unless you use `hermes,zai` to run
+both. Each saved account uses its own key; an extra account without a usable saved key never
+borrows this machine's config or local ZCode history. The base card can use local config,
+environment keys, ZCode history and entitlements.
+
+The preview keeps the engine's quota errors and plan handling. It accepts decimal numeric strings
+but rejects hexadecimal input, and reports no Coding Plan as an error rather than a warning badge.
+The [Z.ai fixture guide](../../fixtures/providers/zai/README.md#existing-legacy-differences)
+records these differences. Live provider TLS and remote proxy behavior have not been qualified
+for this preview, and full local history parity still gates default cutover. To roll back, leave
+Z.ai out of that environment setting (or unset it) and fully quit and restart the app or CLI. The
+bundled plugin resumes using the same saved accounts. No key or data migration is needed.
+
 ## Under the hood
 
 Two undocumented internal endpoints Z.ai's own subscription UI uses (stable in practice):

@@ -54,7 +54,7 @@ fn assert_base_history(output: &PluginOutput, payloads: &[String]) {
 #[test]
 #[serial]
 fn saved_aliases_and_warm_machine_history_stay_with_their_selected_accounts() {
-    assert_eq!(PROVIDERS, ["hermes", "openrouter", "copilot"]);
+    assert_eq!(PROVIDERS, ["hermes", "openrouter", "copilot", "zai"]);
     assert!(!serves("zai"));
     let accounts = Accounts::new();
     // Cache admission requires settled filesystem revisions. Establish that state
